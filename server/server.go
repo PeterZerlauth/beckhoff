@@ -16,7 +16,8 @@ type Server struct {
 	conn *ams.Connection
 	name string
 
-	state ads.ADSState
+	state       ads.ADSState
+	deviceState uint16
 
 	mu sync.RWMutex
 
@@ -88,6 +89,28 @@ func (s *Server) Start() error {
 // TcpPort. Must be called before Start.
 func (s *Server) SetRouterAddress(addr string) {
 	s.conn.SetRouterAddress(addr)
+}
+
+// SetState sets the ADS state this server reports to ReadState requests
+// (ads.CmdReadState); the default is ads.STATE_RUN. Invalid states
+// (>= ads.STATE_MAXSTATES) are ignored. Use it to simulate different device
+// states, the Go counterpart of the C# OnReadDeviceStateAsync override.
+func (s *Server) SetState(state ads.ADSState) {
+	if state >= ads.STATE_MAXSTATES {
+		return
+	}
+	s.mu.Lock()
+	s.state = state
+	s.mu.Unlock()
+}
+
+// SetDeviceState sets the device state word reported alongside the ADS state
+// by ReadState requests; the default is 0. The meaning of the word is
+// device-specific (in TwinCAT it reflects the controller state).
+func (s *Server) SetDeviceState(deviceState uint16) {
+	s.mu.Lock()
+	s.deviceState = deviceState
+	s.mu.Unlock()
 }
 
 func (s *Server) Stop() {
@@ -422,6 +445,17 @@ func (s *Server) handleDeleteDeviceNotification(header *ams.Header, req []byte) 
 
 	s.log.Info("Device notification deleted", "handle", handle)
 	return buildDeleteNotificationResponse(header, ads.NoError)
+}
+
+// NotifyChange fires the on-change device notifications registered for the
+// given index group/offset. Call it when the server's own data changes — for
+// example a background task updating a process image — so subscribers receive
+// a push; writes from clients already fire this automatically. It mirrors the
+// valueChanged-driven notification pushes of the C# AdsSymbolicServerSample.
+// Notifications in SERVERCYCLE mode are unaffected: their ticker keeps
+// pushing regardless.
+func (s *Server) NotifyChange(indexGroup, indexOffset uint32) {
+	s.checkNotifications(indexGroup, indexOffset)
 }
 
 // checkNotifications fires all on-change notifications monitoring the given

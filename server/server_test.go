@@ -281,6 +281,28 @@ func TestHandlePacketReadState(t *testing.T) {
 	}
 }
 
+func TestSetStateAndDeviceState(t *testing.T) {
+	srv := newTestServer(t, "Test")
+
+	srv.SetState(ads.STATE_CONFIG)
+	srv.SetDeviceState(0x1234)
+
+	_, body := handle(t, srv, buildReq(ads.CmdReadState, 1, nil))
+	if state := ads.ADSState(binary.LittleEndian.Uint16(body[4:6])); state != ads.STATE_CONFIG {
+		t.Errorf("state = %d, want STATE_CONFIG (%d)", state, ads.STATE_CONFIG)
+	}
+	if dev := binary.LittleEndian.Uint16(body[6:8]); dev != 0x1234 {
+		t.Errorf("device state = 0x%04X, want 0x1234", dev)
+	}
+
+	// Invalid states are ignored, the valid device state word remains.
+	srv.SetState(ads.STATE_MAXSTATES)
+	_, body = handle(t, srv, buildReq(ads.CmdReadState, 2, nil))
+	if state := ads.ADSState(binary.LittleEndian.Uint16(body[4:6])); state != ads.STATE_CONFIG {
+		t.Errorf("state = %d, want STATE_CONFIG (%d) after invalid SetState", state, ads.STATE_CONFIG)
+	}
+}
+
 func TestHandlePacketWriteControl(t *testing.T) {
 	srv := newTestServer(t, "Test")
 

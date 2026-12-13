@@ -1,0 +1,11 @@
+.git
+.github
+.vscode
+
+# Docs and container files themselves.
+*.md
+Dockerfile
+.dockerignore
+
+# Test files are never needed by go build.
+*_test.go

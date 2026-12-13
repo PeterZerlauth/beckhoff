@@ -218,3 +218,58 @@ func decodeWString(buf []byte) string {
 	}
 	return string(utf16.Decode(units))
 }
+
+/* ===================== STRING ENCODING ===================== */
+
+// EncodeString encodes s for writing to a symbol of the given data type,
+// honoring the symbol's buffer size (the write-side counterpart of
+// DecodeValue): ADST_STRING becomes the raw bytes of s plus a NUL terminator,
+// ADST_WSTRING becomes UTF-16LE plus a NUL code unit (see EncodeWString).
+// Strings longer than the buffer are truncated so the terminator always
+// fits. Any other data type is an error.
+func EncodeString(dt ads.DataType, s string, sizeBytes uint32) ([]byte, error) {
+	switch dt {
+	case ads.DtString:
+		if sizeBytes < 1 {
+			return nil, fmt.Errorf("ads string: symbol size %d too small for a terminated string", sizeBytes)
+		}
+		payload := []byte(s)
+		if uint32(len(payload)) > sizeBytes-1 {
+			payload = payload[:sizeBytes-1]
+		}
+		return append(payload, 0), nil
+	case ads.DtWString:
+		return EncodeWString(s, sizeBytes)
+	default:
+		return nil, fmt.Errorf("ads: data type %d is not a string type", dt)
+	}
+}
+
+// EncodeWString encodes s as a UTF-16LE string terminated with a NUL code
+// unit, the official wire format for ADST_WSTRING (WSTRING(n) symbols carry
+// 2*n+2 bytes). Strings too long for the buffer are truncated at a code unit
+// boundary — never splitting a surrogate pair — so the terminator always
+// fits. Symbols smaller than 2 bytes cannot hold a terminated string and are
+// an error.
+func EncodeWString(s string, sizeBytes uint32) ([]byte, error) {
+	if sizeBytes < 2 {
+		return nil, fmt.Errorf("ads wstring: symbol size %d too small for a terminated string", sizeBytes)
+	}
+
+	// Room for the payload plus the terminating NUL code unit.
+	maxUnits := int(sizeBytes-2) / 2
+	units := utf16.Encode([]rune(s))
+	if len(units) > maxUnits {
+		units = units[:maxUnits]
+		// Truncation must not end on a lone high surrogate (D800–DBFF).
+		if last := rune(units[len(units)-1]); last >= 0xD800 && last <= 0xDBFF {
+			units = units[:len(units)-1]
+		}
+	}
+
+	buf := make([]byte, 0, len(units)*2+2)
+	for _, r := range units {
+		buf = binary.LittleEndian.AppendUint16(buf, r)
+	}
+	return append(buf, 0, 0), nil
+}

@@ -220,11 +220,15 @@ func (c *Client) ReadValueByName(name string) (any, error) {
 
 // ReadValueAs reads the value of the given symbol and returns it as T — the
 // Go counterpart of the C# AdsClient.ReadValue<T>(ISymbol) generic overload.
+// It is a package-level function because Go only allows type parameters on
+// functions (methods became generic-capable in Go 1.27), so the client is
+// passed explicitly: ReadValueAs[uint32](c, info).
+//
 // T must be the Go type the symbol's data type decodes to (int16 for an INT
 // symbol, uint32 for a UDINT, float32 for a REAL, bool for a BOOL, string
 // for a STRING, ...); a mismatch between the decoded type and T is reported
 // as an error rather than a panic.
-func (c *Client) ReadValueAs[T any](info *SymbolInfo) (T, error) {
+func ReadValueAs[T any](c *Client, info *SymbolInfo) (T, error) {
 	v, err := c.ReadValue(info)
 	if err != nil {
 		var zero T
@@ -244,13 +248,46 @@ func (c *Client) ReadValueAs[T any](info *SymbolInfo) (T, error) {
 // against the names the server exposes (TwinCAT uses fully-qualified instance
 // paths such as "MAIN.prog.var"); T must be the Go type the symbol's data type
 // decodes to, and a mismatch is reported as an error rather than a panic.
-func (c *Client) ReadValueByNameAs[T any](name string) (T, error) {
+func ReadValueByNameAs[T any](c *Client, name string) (T, error) {
 	info, err := c.SymbolInfoByName(name)
 	if err != nil {
 		var zero T
 		return zero, err
 	}
-	return c.ReadValueAs[T](info)
+	return ReadValueAs[T](c, info)
+}
+
+/* ===================== STRING WRITES ===================== */
+
+// WriteString writes a Go string to the given symbol, encoded according to
+// its DataType — the write-side counterpart of ReadValue: ADST_STRING becomes
+// the raw bytes plus a NUL terminator, ADST_WSTRING becomes UTF-16LE plus a
+// NUL code unit (see symbol.EncodeString). The string is truncated to fit the
+// symbol's size; the terminator always fits. Like ReadValue, a resolved info
+// with an address is written in a single round trip; without one the
+// handle-based name flow is used.
+func (c *Client) WriteString(info *SymbolInfo, s string) error {
+	if info == nil {
+		return errors.New("ads writestring: nil symbol")
+	}
+	data, err := symbol.EncodeString(info.DataType, s, info.Size)
+	if err != nil {
+		return err
+	}
+	if info.IndexGroup != 0 {
+		return c.Write(info.IndexGroup, info.IndexOffset, data)
+	}
+	return c.WriteByName(info.Name, data)
+}
+
+// WriteStringByName resolves the symbol name with SymbolInfoByName and writes
+// a Go string to it, encoded and truncated like Client.WriteString.
+func (c *Client) WriteStringByName(name, s string) error {
+	info, err := c.SymbolInfoByName(name)
+	if err != nil {
+		return err
+	}
+	return c.WriteString(info, s)
 }
 
 /* ===================== CACHED SYMBOLS ===================== */
@@ -305,6 +342,16 @@ func (s *Symbol) Write(data []byte) error {
 		return err
 	}
 	return s.c.WriteByHandle(h, data)
+}
+
+// WriteString writes a Go string to the symbol, encoded according to its
+// DataType (see symbol.EncodeString) and truncated to its size.
+func (s *Symbol) WriteString(str string) error {
+	data, err := symbol.EncodeString(s.info.DataType, str, s.info.Size)
+	if err != nil {
+		return err
+	}
+	return s.Write(data)
 }
 
 // ReadWrite writes data to the symbol and reads the response back into

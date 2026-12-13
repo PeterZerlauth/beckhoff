@@ -85,13 +85,14 @@ func (s *Server) buildReadDeviceInfo(h *ams.Header, name string, major, minor by
 func (s *Server) buildReadState(h *ams.Header) []byte {
 	s.mu.RLock()
 	state := s.state
+	deviceState := s.deviceState
 	s.mu.RUnlock()
 
 	var body [8]byte
 
 	binary.LittleEndian.PutUint32(body[0:4], uint32(ads.NoError))
 	binary.LittleEndian.PutUint16(body[4:6], uint16(state))
-	binary.LittleEndian.PutUint16(body[6:8], 0)
+	binary.LittleEndian.PutUint16(body[6:8], deviceState)
 
 	return buildAms(h, ads.CmdReadState, body[:])
 }

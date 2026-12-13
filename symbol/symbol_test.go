@@ -143,3 +143,83 @@ func TestDecodeValue(t *testing.T) {
 		})
 	}
 }
+
+func TestEncodeString(t *testing.T) {
+	// STRING: raw bytes plus NUL terminator.
+	got, err := EncodeString(ads.DtString, "hi", 8)
+	if err != nil {
+		t.Fatalf("EncodeString: %v", err)
+	}
+	if string(got) != "hi\x00" {
+		t.Errorf("EncodeString = %q, want %q", got, "hi\x00")
+	}
+
+	// Truncation keeps the terminator.
+	got, err = EncodeString(ads.DtString, "hello world", 5)
+	if err != nil {
+		t.Fatalf("EncodeString(truncate): %v", err)
+	}
+	if string(got) != "hell\x00" {
+		t.Errorf("EncodeString(truncate) = %q, want %q", got, "hell\x00")
+	}
+
+	// Empty string: just the terminator.
+	got, err = EncodeString(ads.DtString, "", 4)
+	if err != nil {
+		t.Fatalf("EncodeString(empty): %v", err)
+	}
+	if string(got) != "\x00" {
+		t.Errorf("EncodeString(empty) = %q, want %q", got, "\x00")
+	}
+
+	// Size 0 cannot hold a terminated string.
+	if _, err := EncodeString(ads.DtString, "x", 0); err == nil {
+		t.Error("EncodeString(size 0) err = nil, want error")
+	}
+
+	// Non-string types are rejected.
+	if _, err := EncodeString(ads.DtInt16, "x", 4); err == nil {
+		t.Error("EncodeString(Int16) err = nil, want error")
+	}
+}
+
+func TestEncodeWString(t *testing.T) {
+	// UTF-16LE plus NUL code unit; round trips through DecodeValue.
+	got, err := EncodeWString("hi", 8)
+	if err != nil {
+		t.Fatalf("EncodeWString: %v", err)
+	}
+	if len(got) != 6 || binary.LittleEndian.Uint16(got) != 'h' ||
+		binary.LittleEndian.Uint16(got[2:]) != 'i' ||
+		binary.LittleEndian.Uint16(got[4:]) != 0 {
+		t.Errorf("EncodeWString = % X, want 68 00 69 00 00 00", got)
+	}
+	if v := DecodeValue(ads.DtWString, got); v != "hi" {
+		t.Errorf("round trip = %v, want hi", v)
+	}
+
+	// Truncation at a code unit boundary, terminator preserved.
+	got, err = EncodeWString("abcdef", 6) // 2 units + NUL
+	if err != nil {
+		t.Fatalf("EncodeWString(truncate): %v", err)
+	}
+	if v := DecodeValue(ads.DtWString, got); v != "ab" {
+		t.Errorf("truncated round trip = %q, want %q", v, "ab")
+	}
+
+	// A truncated string must not end on a lone high surrogate: encode a
+	// rune outside the BMP ("😀" = surrogate pair) into a buffer that fits
+	// only one unit of the pair, and check the result decodes cleanly.
+	got, err = EncodeWString("\U0001F600x", 4) // 1 unit + NUL
+	if err != nil {
+		t.Fatalf("EncodeWString(surrogate): %v", err)
+	}
+	if v := DecodeValue(ads.DtWString, got); v != "" {
+		t.Errorf("surrogate truncation = %q, want empty (pair dropped)", v)
+	}
+
+	// Symbols smaller than 2 bytes cannot hold a terminated string.
+	if _, err := EncodeWString("x", 1); err == nil {
+		t.Error("EncodeWString(size 1) err = nil, want error")
+	}
+}

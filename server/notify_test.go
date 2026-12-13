@@ -377,3 +377,85 @@ drain:
 	srv.Stop()
 	fr.expectNoFrame(t, 350*time.Millisecond)
 }
+
+// startInternalChangeServer starts a server that keeps its own uint16 at
+// (1,7). The test mutates it through the returned setter (OnRead reads it
+// under the same lock), simulating a server-internal data change — the
+// scenario NotifyChange exists for.
+func startInternalChangeServer(t *testing.T, fr *fakeRouter) (*server.Server, func(uint16)) {
+	t.Helper()
+	logger.GetLogger(t.TempDir(), 7)
+
+	var (
+		mu sync.Mutex
+		v  uint16
+	)
+	srv := server.NewServer(25000, "InternalChangeTest")
+	srv.SetRouterAddress(fr.addr())
+	srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 7 && len(buf) >= 2 {
+			mu.Lock()
+			binary.LittleEndian.PutUint16(buf, v)
+			mu.Unlock()
+			return ads.NoError
+		}
+		return ads.SymbolNotFound
+	}
+
+	if err := srv.Start(); err != nil {
+		t.Fatalf("server start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+
+	setV := func(n uint16) {
+		mu.Lock()
+		v = n
+		mu.Unlock()
+	}
+	return srv, setV
+}
+
+func TestNotifyChange(t *testing.T) {
+	fr := newFakeRouter(t)
+	srv, setV := startInternalChangeServer(t, fr)
+
+	_, body := handle(t, srv, notifReq(1, 7, 2, ads.AdsTransServerOnCha, 0, 0))
+	h := binary.LittleEndian.Uint32(body[4:8])
+	if h == 0 {
+		t.Fatal("notification handle = 0, want non-zero")
+	}
+
+	// Registering snapshots the baseline; nothing is pushed yet.
+	fr.expectNoFrame(t, 100*time.Millisecond)
+
+	// An internal change plus NotifyChange pushes the new sample.
+	setV(0x0102)
+	srv.NotifyChange(1, 7)
+	hdr, payload := parsePushedFrame(t, fr.nextFrame(t))
+	if hdr.CommandID != ads.CmdNotification {
+		t.Errorf("CommandID = 0x%04X, want 0x%04X", hdr.CommandID, ads.CmdNotification)
+	}
+	if got := binary.LittleEndian.Uint32(payload[0:4]); got != h {
+		t.Errorf("notification handle = %d, want %d", got, h)
+	}
+	if !bytes.Equal(payload[16:18], []byte{0x02, 0x01}) {
+		t.Errorf("sample = % X, want 02 01", payload[16:18])
+	}
+
+	// NotifyChange without an actual change must not push (on-change
+	// semantics, like the write path).
+	srv.NotifyChange(1, 7)
+	fr.expectNoFrame(t, 200*time.Millisecond)
+
+	// An address without a notification must not push.
+	setV(0x0304)
+	srv.NotifyChange(1, 8)
+	fr.expectNoFrame(t, 200*time.Millisecond)
+
+	// The changed value is pushed once the monitored address is notified.
+	srv.NotifyChange(1, 7)
+	_, payload = parsePushedFrame(t, fr.nextFrame(t))
+	if !bytes.Equal(payload[16:18], []byte{0x04, 0x03}) {
+		t.Errorf("sample = % X, want 04 03", payload[16:18])
+	}
+}

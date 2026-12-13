@@ -26,11 +26,42 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
   * File
 * ADS client with a `TcAdsClient`-style API (see [Ads client](#ads-client))
 
-## Open Points
+## Known limitations
 
-* ADS symbol file upload/download (ADSIGRP_SYM_UPLOAD/DOWNLOAD) — name-based
-  symbol access itself is implemented (see `SymbolicServer`)
-* ADS router for standalone operation on linux
+* **No symbol file upload/download** (ADSIGRP_SYM_UPLOAD/DOWNLOAD): clients
+  cannot enumerate a server's symbol table, only look up exact names (see
+  `SymbolicServer`). Official discovery tooling (`Get-TcSymbol`,
+  `Read-TcValue -path`) therefore cannot browse this server's symbols yet.
+* **No ADS type system**: symbols are flat name → address records. Structs,
+  arrays and enums are not described to clients (their values come back as
+  opaque raw bytes), and nested instance paths (`MAIN.myStruct.name`,
+  `MAIN.myArray[0]`) cannot be addressed.
+* **No RPC method invocation** (`InvokeRpcMethod`); PLC method calls can only
+  be emulated with Read/Write on `ADSIGRP_SYM_VALBYHND`.
+* **ADS router for standalone operation on linux** is experimental.
+
+## Demo
+
+The repository root contains a runnable demo (`main.go`): an ADS router plus
+a `SymbolicServer` exposing UDINT/REAL/BOOL/STRING/WSTRING symbols, with a
+background task that mutates the data once a second and pushes on-change
+notifications. Run it from the repository root (the router reads
+`settings.json` from the working directory):
+
+```batch
+go run .
+```
+
+Or build the container image (static binary, `scratch` runtime):
+
+```batch
+docker build -t beckhoff-demo .
+docker run --rm --network host beckhoff-demo
+```
+
+`--network host` is needed because the router binds loopback by default; set
+`ListenAddress` to `0.0.0.0` in `settings.json` instead if you prefer port
+mapping.
 
 ## Get started
 ```batch
@@ -40,6 +71,10 @@ cd ads-client
 go mod init ads-client
 go get github.com/PeterZerlauth/beckhoff
 ```
+
+Requires **Go 1.26 or newer** — the module's minimum supported version; CI
+tests against 1.26 and 1.27 (the two versions the Go project currently
+supports).
 
 ## Router configuration
 
@@ -71,6 +106,7 @@ routers**:
 | `Name` | Router name (informational). |
 | `NetId` | AMS NetId of this machine; all local devices share it. |
 | `TcpPort` | Optional AMS/TCP listen port; `0` or absent selects the standard port **48898** (`0xBF02`), matching the official router default. Remote connections are always reached on 48898 — the official route schema carries no per-route port. |
+| `ListenAddress` | Optional local bind address; empty selects loopback (`127.0.0.1`), the development default. Set it (e.g. to `0.0.0.0`) to accept connections from other hosts — needed when running in a container. The official router ignores the unknown field, so the same file keeps working with both routers. |
 | `RemoteConnections` | Other AMS systems reachable over TCP/IP. `Address` may be a hostname or an IP address. Entries with a `Type` other than `TCP_IP` are skipped, like the official router does. |
 
 Official files with extra sections (e.g. `Logging`) load as-is — unknown keys
@@ -270,6 +306,12 @@ Notes:
 * Name-based registration (the C# `AddDeviceNotification("MAIN.nCounter", ...)`
   overload) is available through `AddDeviceNotificationByName` when the server
   is a `SymbolicServer` (see [Named symbols](#named-symbols)).
+* On-change notifications fire automatically after successful client writes.
+  When the **server's own data** changes (a background task updating the
+  process image), call `srv.NotifyChange(indexGroup, indexOffset)` after
+  modifying it — the Go counterpart of the C# sample's valueChanged-driven
+  pushes. The repo's `main.go` demo bumps a counter and toggles a bool every
+  second and notifies both, so subscribers see a live change stream.
 
 ## Named symbols
 
@@ -371,13 +413,20 @@ value, err := c.ReadValue(info) // info from SymbolInfoByName above
 // "MAIN.prog.var").
 value, err = c.ReadValueByName("MAIN.nCounter")
 
-// Typed variant with a compile-time type (the C# ReadValue<T>(ISymbol)
-// counterpart); a mismatched type is an error, not a panic.
-counter, err := c.ReadValueAs[uint32](info)
+// Typed variants with a compile-time type (the C# ReadValue<T>(ISymbol) /
+// ReadValue<T>(instancePath) counterparts); a mismatched type is an error,
+// not a panic. They are package-level functions rather than methods, because
+// the minimum supported Go version (1.26) has no generic methods — the
+// client is passed explicitly.
+counter, err := client.ReadValueAs[uint32](c, info)
+counter, err = client.ReadValueByNameAs[uint32](c, "MAIN.nCounter")
 
-// Typed variant resolved by name (the C# ReadValue<T>(instancePath)
-// counterpart).
-counter, err = c.ReadValueByNameAs[uint32]("MAIN.nCounter")
+// Write a Go string to a STRING/WSTRING symbol, encoded per the symbol's
+// data type and truncated to its size (the write-side counterpart of
+// ReadValue): STRING -> raw bytes + NUL, WSTRING -> UTF-16LE + NUL code unit.
+err = c.WriteString(info, "hello")
+err = c.WriteStringByName("MAIN.sGreeting", "hello")
+err = sym.WriteString("hello") // cached-symbol variant
 
 // Lower-level handle access, if you want to reuse a handle across calls.
 handle, err := c.SymbolHandleByName("MAIN.nCounter")
@@ -398,9 +447,10 @@ handle, err = c.AddDeviceNotificationByName("MAIN.nCounter",
 
 `server.Symbol` and `client.SymbolInfo` are the same record, shared through
 the `symbol` package — which also holds the `AdsSymbolEntry` wire codec
-(`BuildEntry`/`ParseEntry`), the symbol-name wire format and the value
-marshalling (`DecodeValue`) — so symbol metadata is consistent between client
-and server.
+(`BuildEntry`/`ParseEntry`), the symbol-name wire format, and value
+marshalling in both directions (`DecodeValue` / `EncodeString`,
+`EncodeWString`) — so symbol metadata and string encodings are consistent
+between client and server.
 
 Symbol names are matched exactly (case-sensitive). A plain `Server` does not
 serve symbol commands; use `SymbolicServer` when you need name-based access.

@@ -70,7 +70,13 @@ func (r *Router) Start() error {
 		port = ams.RouterTcpPort
 	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	// ListenAddress is optional; empty binds loopback only.
+	addr := cfg.AmsRouter.ListenAddress
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+
+	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", addr, port))
 	if err != nil {
 		if errors.Is(err, syscall.Errno(10013)) {
 			r.log.Warn("Ads Router disabled: port bind failed")

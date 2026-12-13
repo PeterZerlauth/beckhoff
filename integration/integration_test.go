@@ -919,7 +919,7 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SymbolInfoByName: %v", err)
 		}
-		i, err := c.ReadValueAs[int16](nvInfo)
+		i, err := client.ReadValueAs[int16](c, nvInfo)
 		if err != nil {
 			t.Fatalf("ReadValueAs[int16]: %v", err)
 		}
@@ -928,12 +928,12 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 		}
 
 		// A mismatched ReadValueAs type must fail, not panic.
-		if _, err := c.ReadValueAs[uint64](nvInfo); err == nil {
+		if _, err := client.ReadValueAs[uint64](c, nvInfo); err == nil {
 			t.Error("ReadValueAs[uint64] on an INT symbol: err = nil, want error")
 		}
 
 		// ReadValueByNameAs reads by name with a compile-time type.
-		u32, err := c.ReadValueByNameAs[uint32]("MAIN.nCounter")
+		u32, err := client.ReadValueByNameAs[uint32](c, "MAIN.nCounter")
 		if err != nil {
 			t.Fatalf("ReadValueByNameAs[uint32]: %v", err)
 		}
@@ -942,7 +942,7 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 		}
 
 		// A mismatched ReadValueByNameAs type must fail, not panic.
-		if _, err := c.ReadValueByNameAs[int64]("MAIN.nCounter"); err == nil {
+		if _, err := client.ReadValueByNameAs[int64](c, "MAIN.nCounter"); err == nil {
 			t.Error("ReadValueByNameAs[int64] on a UDINT symbol: err = nil, want error")
 		}
 
@@ -953,7 +953,7 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 		if _, err := c.ReadValueByName("MAIN.missing"); err == nil {
 			t.Error("ReadValueByName(unknown) err = nil, want error")
 		}
-		if _, err := c.ReadValueByNameAs[uint32]("MAIN.missing"); err == nil {
+		if _, err := client.ReadValueByNameAs[uint32](c, "MAIN.missing"); err == nil {
 			t.Error("ReadValueByNameAs(unknown) err = nil, want error")
 		}
 	})
@@ -1046,7 +1046,7 @@ func TestStructSymbolEndToEnd(t *testing.T) {
 		if !bytes.Equal(raw, point[:]) {
 			t.Errorf("value = % X, want % X", raw, point)
 		}
-		if _, err := c.ReadValueAs[uint64](info); err == nil {
+		if _, err := client.ReadValueAs[uint64](c, info); err == nil {
 			t.Error("ReadValueAs[uint64] on a BIGTYPE symbol: err = nil, want error")
 		}
 	})

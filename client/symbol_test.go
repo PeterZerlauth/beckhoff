@@ -325,6 +325,178 @@ func TestReadWriteByNameFlow(t *testing.T) {
 	}
 }
 
+func TestWriteStringDirectAddress(t *testing.T) {
+	// An info carrying an address must be written with a single Write at
+	// that address — no handle flow.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	info := &SymbolInfo{Name: "MAIN.sName", IndexGroup: 1, IndexOffset: 16, Size: 8, DataType: ads.DtString}
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.WriteString(info, "hi") }()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdWrite {
+		t.Fatalf("CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != 1 {
+		t.Errorf("indexGroup = %d, want 1", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 16 {
+		t.Errorf("indexOffset = %d, want 16", got)
+	}
+	// STRING "hi": raw bytes plus NUL terminator.
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 3 {
+		t.Errorf("write length = %d, want 3", got)
+	}
+	if !bytes.Equal(req[12:15], []byte("hi\x00")) {
+		t.Errorf("data = % X, want 68 69 00", req[12:15])
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("WriteString: %v", err)
+	}
+}
+
+func TestWriteStringByNameFlow(t *testing.T) {
+	// A WSTRING symbol without an address (served via symbol callbacks)
+	// goes through the name flow; the value is UTF-16LE terminated.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.WriteStringByName("MAIN.sWide", "hi") }()
+
+	// Step 1: INFOBYNAMEEX -> entry without an address.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymInfoByNameEx {
+		t.Fatalf("group = 0x%04X, want INFOBYNAMEEX", got)
+	}
+	entry := symbolEntry("MAIN.sWide", "WSTRING(3)", "", 0, 0, 8, ads.DtWString, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	// Step 2: HNDBYNAME -> handle 5.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(5)))
+
+	// Step 3: VALBYHND write at handle 5 with the encoded WSTRING.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("step 3 CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 5 {
+		t.Errorf("step 3 offset = %d, want handle 5", got)
+	}
+	want := []byte{0x68, 0x00, 0x69, 0x00, 0x00, 0x00} // "hi" + NUL code unit
+	if !bytes.Equal(req[12:12+len(want)], want) {
+		t.Errorf("step 3 data = % X, want % X", req[12:12+len(want)], want)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	// Step 4: RELEASEHND.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymReleaseHandle {
+		t.Errorf("step 4 group = 0x%04X, want RELEASEHND", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("WriteStringByName: %v", err)
+	}
+}
+
+func TestSymbolWriteString(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// Resolve: INFOBYNAMEEX -> STRING(3) at (1,2).
+	symCh := make(chan *Symbol, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		sym, err := c.NewSymbol("MAIN.sName")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		symCh <- sym
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	entry := symbolEntry("MAIN.sName", "STRING(3)", "", 1, 2, 4, ads.DtString, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	var sym *Symbol
+	select {
+	case sym = <-symCh:
+	case err := <-errCh:
+		t.Fatalf("NewSymbol: %v", err)
+	}
+	defer func() { _ = sym.Release() }()
+
+	// First WriteString: HNDBYNAME -> handle 6, then the encoded write.
+	writeCh := make(chan error, 1)
+	go func() { writeCh <- sym.WriteString("hi") }()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+		t.Fatalf("group = 0x%04X, want HNDBYNAME", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(6)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 6 {
+		t.Errorf("offset = %d, want handle 6", got)
+	}
+	if !bytes.Equal(req[12:15], []byte("hi\x00")) {
+		t.Errorf("data = % X, want 68 69 00", req[12:15])
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	if err := <-writeCh; err != nil {
+		t.Fatalf("Symbol.WriteString: %v", err)
+	}
+}
+
+func TestWriteStringErrors(t *testing.T) {
+	// All failures happen client-side, before anything hits the wire.
+	c, _ := newPipeClient(t)
+
+	// Nil symbol.
+	if err := c.WriteString(nil, "x"); err == nil {
+		t.Error("WriteString(nil) err = nil, want error")
+	}
+
+	// Non-string data type.
+	info := &SymbolInfo{Name: "MAIN.n", Size: 2, DataType: ads.DtInt16}
+	if err := c.WriteString(info, "x"); err == nil {
+		t.Error("WriteString(Int16) err = nil, want error")
+	}
+
+	// String symbol too small for a terminator.
+	info = &SymbolInfo{Name: "MAIN.s", Size: 0, DataType: ads.DtString}
+	if err := c.WriteString(info, "x"); err == nil {
+		t.Error("WriteString(size 0) err = nil, want error")
+	}
+}
+
 // asStatusError is errors.As without importing errors in every test.
 func asStatusError(err error, target **StatusError) bool {
 	se, ok := err.(*StatusError)
@@ -573,7 +745,7 @@ func TestReadValueByNameAsFlow(t *testing.T) {
 	}
 	okCh := make(chan okResult, 1)
 	go func() {
-		v, err := c.ReadValueByNameAs[uint32]("MAIN.nCounter")
+		v, err := ReadValueByNameAs[uint32](c, "MAIN.nCounter")
 		okCh <- okResult{v, err}
 	}()
 
@@ -600,7 +772,7 @@ func TestReadValueByNameAsFlow(t *testing.T) {
 	// Type mismatch: the same UDINT requested as int32 must be an error.
 	mmCh := make(chan error, 1)
 	go func() {
-		_, err := c.ReadValueByNameAs[int32]("MAIN.nCounter")
+		_, err := ReadValueByNameAs[int32](c, "MAIN.nCounter")
 		mmCh <- err
 	}()
 
@@ -620,7 +792,7 @@ func TestReadValueByNameAsFlow(t *testing.T) {
 	// Symbol not found: resolution fails before any value read.
 	nfCh := make(chan error, 1)
 	go func() {
-		_, err := c.ReadValueByNameAs[uint32]("MAIN.missing")
+		_, err := ReadValueByNameAs[uint32](c, "MAIN.missing")
 		nfCh <- err
 	}()
 
@@ -646,7 +818,7 @@ func TestReadValueAs(t *testing.T) {
 	}
 	okCh := make(chan okResult, 1)
 	go func() {
-		v, err := c.ReadValueAs[uint32](&SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
+		v, err := ReadValueAs[uint32](c, &SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
 		okCh <- okResult{v, err}
 	}()
 
@@ -667,7 +839,7 @@ func TestReadValueAs(t *testing.T) {
 	// decoded type instead of panicking or silently converting.
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.ReadValueAs[int32](&SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
+		_, err := ReadValueAs[int32](c, &SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
 		errCh <- err
 	}()
 
@@ -684,7 +856,7 @@ func TestReadValueAs(t *testing.T) {
 	// A read failure must propagate unchanged.
 	failCh := make(chan error, 1)
 	go func() {
-		_, err := c.ReadValueAs[uint32](&SymbolInfo{Name: "MAIN.missing", Size: 4, DataType: ads.DtUInt32})
+		_, err := ReadValueAs[uint32](c, &SymbolInfo{Name: "MAIN.missing", Size: 4, DataType: ads.DtUInt32})
 		failCh <- err
 	}()
 
