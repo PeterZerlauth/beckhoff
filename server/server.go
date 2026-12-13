@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/binary"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
 	"github.com/PeterZerlauth/beckhoff/ams"
@@ -14,6 +16,8 @@ type Server struct {
 	conn *ams.Connection
 	name string
 
+	state ads.ADSState
+
 	mu sync.RWMutex
 
 	log *slog.Logger
@@ -21,14 +25,48 @@ type Server struct {
 	OnRead      func(uint32, uint32, []byte) ads.ErrorCode
 	OnWrite     func(uint32, uint32, []byte) ads.ErrorCode
 	OnReadWrite func(uint32, uint32, []byte, []byte) ads.ErrorCode
+
+	// Device notifications registered by connected clients, guarded by
+	// notifMu.
+	notifMu    sync.Mutex
+	notifs     map[uint32]*deviceNotification
+	nextHandle uint32
+}
+
+// deviceNotification is one registered AddDeviceNotification. Samples are
+// read back through the server's OnRead callback and pushed to the client
+// that registered the notification (identified by its AMS source address).
+type deviceNotification struct {
+	handle    uint32
+	group     uint32
+	offset    uint32
+	length    uint32
+	transMode ads.AdsTransMode
+	cycleTime time.Duration // SERVERCYCLE only
+
+	targetNetId ams.NetId
+	targetPort  uint16
+
+	// baseline is the last sample sent, used for change detection in
+	// SERVERONCHA mode.
+	baseline    []byte
+	hasBaseline bool
+
+	// stopped guards the one-time teardown (ticker + done) so the delete
+	// handler and Stop cannot double-close.
+	stopped bool
+	done    chan struct{}
+	ticker  *time.Ticker
 }
 
 func NewServer(port uint16, name string) *Server {
 	log := logger.GetLogger("", 7).Log()
 
 	s := &Server{
-		name: name,
-		log:  log,
+		name:   name,
+		state:  ads.STATE_RUN,
+		log:    log,
+		notifs: make(map[uint32]*deviceNotification),
 	}
 
 	s.conn = ams.NewConnection(port, s, s.log)
@@ -45,20 +83,68 @@ func (s *Server) Start() error {
 	return nil
 }
 
+// SetRouterAddress overrides the AMS router endpoint (host:port) this server
+// connects to. Use it when the router is configured with a non-default
+// TcpPort. Must be called before Start.
+func (s *Server) SetRouterAddress(addr string) {
+	s.conn.SetRouterAddress(addr)
+}
+
 func (s *Server) Stop() {
 	s.log.Info("Ads server stop")
-	if s.conn != nil {
-		s.conn.Close()
-		s.conn = nil
+	s.stopAllNotifications()
+
+	// Snapshot and clear the connection under s.mu so a concurrent
+	// notification push cannot race with the nil assignment; closing the
+	// connection itself happens outside the lock.
+	s.mu.Lock()
+	conn := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+	if conn != nil {
+		conn.Close()
 	}
+
 	logger.GetLogger("", 7).Close()
+}
+
+// stopAllNotifications tears down every registered device notification
+// (cycle tickers included). Used by Stop.
+func (s *Server) stopAllNotifications() {
+	s.notifMu.Lock()
+	defer s.notifMu.Unlock()
+	for _, n := range s.notifs {
+		s.teardownLocked(n)
+	}
+	s.notifs = make(map[uint32]*deviceNotification)
+}
+
+// teardownLocked stops the notification's cycle ticker and unblocks its push
+// goroutine. The caller must hold notifMu; teardownLocked is idempotent.
+func (s *Server) teardownLocked(n *deviceNotification) {
+	if n.stopped {
+		return
+	}
+	n.stopped = true
+	if n.ticker != nil {
+		n.ticker.Stop()
+	}
+	if n.done != nil {
+		close(n.done)
+	}
 }
 
 func (s *Server) Close() {
 	s.log.Info("Ads server close")
-	if s.conn != nil {
-		s.conn.Close()
+
+	s.mu.Lock()
+	conn := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+	if conn != nil {
+		conn.Close()
 	}
+
 	logger.GetLogger("", 7).Close()
 }
 
@@ -95,6 +181,15 @@ func (s *Server) HandlePacket(amsPackage []byte) ([]byte, error) {
 
 	case ads.CmdReadWrite:
 		return s.handleReadWrite(header, req), nil
+
+	case ads.CmdWriteControl:
+		return s.handleWriteControl(header, req), nil
+
+	case ads.CmdAddNotification:
+		return s.handleAddDeviceNotification(header, req), nil
+
+	case ads.CmdDeleteNotification:
+		return s.handleDeleteDeviceNotification(header, req), nil
 	}
 
 	s.log.Warn("unknown command", "cmd", header.CommandID)
@@ -104,6 +199,10 @@ func (s *Server) HandlePacket(amsPackage []byte) ([]byte, error) {
 /* ===================== COMMAND HANDLERS ===================== */
 
 func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
+	if len(req) < 12 {
+		return buildReadResponse(header, ads.InvalidParameter, nil)
+	}
+
 	indexGroup := binary.LittleEndian.Uint32(req[0:4])
 	indexOffset := binary.LittleEndian.Uint32(req[4:8])
 	length := binary.LittleEndian.Uint32(req[8:12])
@@ -124,9 +223,17 @@ func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
 }
 
 func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
+	if len(req) < 12 {
+		return buildWriteResponse(header, ads.InvalidParameter)
+	}
+
 	indexGroup := binary.LittleEndian.Uint32(req[0:4])
 	indexOffset := binary.LittleEndian.Uint32(req[4:8])
 	length := binary.LittleEndian.Uint32(req[8:12])
+
+	if uint64(length) > uint64(len(req)-12) {
+		return buildWriteResponse(header, ads.InvalidParameter)
+	}
 
 	data := req[12 : 12+length]
 
@@ -140,16 +247,26 @@ func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
 	}
 	s.mu.Unlock()
 
+	// Fire on-change device notifications monitoring the written address.
+	if err == ads.NoError {
+		s.checkNotifications(indexGroup, indexOffset)
+	}
+
 	return buildWriteResponse(header, err)
 }
 
 func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
+	if len(req) < 16 {
+		return buildReadWriteResponse(header, ads.InvalidParameter, nil)
+	}
+
 	indexGroup := binary.LittleEndian.Uint32(req[0:4])
 	indexOffset := binary.LittleEndian.Uint32(req[4:8])
 	readLen := binary.LittleEndian.Uint32(req[8:12])
 	writeLen := binary.LittleEndian.Uint32(req[12:16])
 
-	if int(16+writeLen) > len(req) {
+	// readLen bounds the response allocation, writeLen the request slice.
+	if readLen > ams.MaxPacketSize || uint64(writeLen) > uint64(len(req)-16) {
 		return buildReadWriteResponse(header, ads.InvalidParameter, nil)
 	}
 
@@ -166,5 +283,277 @@ func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
 	}
 	s.mu.Unlock()
 
+	// Fire on-change device notifications monitoring the written address.
+	if err == ads.NoError {
+		s.checkNotifications(indexGroup, indexOffset)
+	}
+
 	return buildReadWriteResponse(header, err, readData)
+}
+
+func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
+	if len(req) < 2 {
+		return buildWriteControlResponse(header, ads.InvalidParameter)
+	}
+
+	state := ads.ADSState(binary.LittleEndian.Uint16(req[0:2]))
+
+	s.mu.Lock()
+	var err ads.ErrorCode
+	if state < ads.STATE_MAXSTATES {
+		s.state = state
+		err = ads.NoError
+	} else {
+		err = ads.InvalidParameter
+	}
+	s.mu.Unlock()
+
+	return buildWriteControlResponse(header, err)
+}
+
+/* ===================== DEVICE NOTIFICATIONS ===================== */
+
+// handleAddDeviceNotification implements the server side of ADS Add Device
+// Notification (command 0x0006).
+//
+// Request layout (official ADS documentation):
+//
+//	Index Group      4 bytes
+//	Index Offset     4 bytes
+//	Length           4 bytes
+//	TransMode        4 bytes   (ADSTRANSMODE)
+//	Max Delay        4 bytes   (ms; advisory, see below)
+//	Cycle Time       4 bytes   (ms; SERVERCYCLE only)
+//	reserved        16 bytes   (must be zero; not enforced)
+//
+// The response carries the result code and the notification handle. Samples
+// are read back through OnRead and pushed to the registering client's AMS
+// source address. SERVERONCHA fires when the monitored data changes (checked
+// after every successful write to it); SERVERCYCLE fires every cycle time.
+func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []byte {
+	if len(req) < 24 {
+		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+	}
+
+	group := binary.LittleEndian.Uint32(req[0:4])
+	offset := binary.LittleEndian.Uint32(req[4:8])
+	length := binary.LittleEndian.Uint32(req[8:12])
+	transMode := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16]))
+	// Max delay (req[16:20]) and cycle time (req[20:24]) in milliseconds.
+	cycleMS := binary.LittleEndian.Uint32(req[20:24])
+
+	if length == 0 || length > ams.MaxPacketSize {
+		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+	}
+
+	switch transMode {
+	case ads.AdsTransNoTrans, ads.AdsTransServerCycle, ads.AdsTransServerOnCha:
+	default:
+		// Client-driven modes are not supported by this server.
+		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+	}
+	if transMode == ads.AdsTransServerCycle && cycleMS == 0 {
+		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+	}
+
+	n := &deviceNotification{
+		group:       group,
+		offset:      offset,
+		length:      length,
+		transMode:   transMode,
+		cycleTime:   time.Duration(cycleMS) * time.Millisecond,
+		targetNetId: header.SourceNetId,
+		targetPort:  header.SourcePort,
+	}
+
+	s.notifMu.Lock()
+	s.nextHandle++
+	n.handle = s.nextHandle
+	s.notifs[n.handle] = n
+	s.notifMu.Unlock()
+
+	// On-change mode: snapshot the current value as the baseline without
+	// sending anything, so the first push happens on the first real change.
+	if transMode == ads.AdsTransServerOnCha {
+		if buf, code := s.readSample(n); code == ads.NoError {
+			s.notifMu.Lock()
+			n.baseline = buf
+			n.hasBaseline = true
+			s.notifMu.Unlock()
+		}
+	}
+
+	// Cycle mode: push a sample every cycle time.
+	if transMode == ads.AdsTransServerCycle {
+		s.startCyclePush(n)
+	}
+
+	s.log.Info("Device notification registered",
+		"handle", n.handle,
+		"ig", group,
+		"io", offset,
+		"len", length,
+		"mode", uint32(transMode),
+	)
+
+	return buildAddNotificationResponse(header, ads.NoError, n.handle)
+}
+
+// handleDeleteDeviceNotification implements the server side of ADS Delete
+// Device Notification (command 0x0007): the request carries the notification
+// handle, the response only a result code.
+func (s *Server) handleDeleteDeviceNotification(header *ams.Header, req []byte) []byte {
+	if len(req) < 4 {
+		return buildDeleteNotificationResponse(header, ads.InvalidParameter)
+	}
+	handle := binary.LittleEndian.Uint32(req[0:4])
+
+	s.notifMu.Lock()
+	n, ok := s.notifs[handle]
+	if ok {
+		delete(s.notifs, handle)
+		s.teardownLocked(n)
+	}
+	s.notifMu.Unlock()
+
+	if !ok {
+		return buildDeleteNotificationResponse(header, ads.InvalidParameter)
+	}
+
+	s.log.Info("Device notification deleted", "handle", handle)
+	return buildDeleteNotificationResponse(header, ads.NoError)
+}
+
+// checkNotifications fires all on-change notifications monitoring the given
+// index group/offset: it reads the current sample through OnRead and pushes
+// it when it differs from the last sample sent.
+func (s *Server) checkNotifications(group, offset uint32) {
+	type pending struct {
+		n    *deviceNotification
+		data []byte
+	}
+
+	s.notifMu.Lock()
+	var toPush []pending
+	for _, n := range s.notifs {
+		if n.transMode != ads.AdsTransServerOnCha || n.group != group || n.offset != offset {
+			continue
+		}
+		buf, code := s.readSample(n)
+		if code != ads.NoError {
+			continue
+		}
+		if n.hasBaseline && bytes.Equal(n.baseline, buf) {
+			continue
+		}
+		n.baseline = buf
+		n.hasBaseline = true
+		toPush = append(toPush, pending{n: n, data: buf})
+	}
+	s.notifMu.Unlock()
+
+	for _, p := range toPush {
+		s.pushNotification(p.n, p.data)
+	}
+}
+
+// startCyclePush runs the periodic push goroutine of a SERVERCYCLE
+// notification.
+func (s *Server) startCyclePush(n *deviceNotification) {
+	n.ticker = time.NewTicker(n.cycleTime)
+	n.done = make(chan struct{})
+
+	go func() {
+		for {
+			select {
+			case <-n.done:
+				return
+			case <-n.ticker.C:
+				buf, code := s.readSample(n)
+				if code != ads.NoError {
+					continue
+				}
+				s.pushNotification(n, buf)
+			}
+		}
+	}()
+}
+
+// readSample reads n.length bytes of the monitored data through OnRead.
+// OnRead runs under s.mu.RLock, like the regular read path, so it is
+// serialized against concurrent OnWrite callbacks.
+func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
+	buf := make([]byte, n.length)
+
+	s.mu.RLock()
+	onRead := s.OnRead
+	var err ads.ErrorCode
+	if onRead != nil {
+		err = onRead(n.group, n.offset, buf)
+	} else {
+		err = ads.InvalidIndexOffset
+	}
+	s.mu.RUnlock()
+
+	if err != ads.NoError {
+		return nil, err
+	}
+	return buf, ads.NoError
+}
+
+// pushNotification sends one sample to the client that registered the
+// notification, as an official ADS Device Notification (command 0x0008)
+// carrying an AdsNotificationHeader:
+//
+//	hNotification  4 bytes
+//	nTimeStamp     8 bytes   (Windows FILETIME, 100ns since 1601-01-01)
+//	cbSampleSize   4 bytes
+//	data           n bytes
+//
+// A failed push (the client's route vanished, e.g. it disconnected) removes
+// the notification so it cannot leak.
+func (s *Server) pushNotification(n *deviceNotification, data []byte) {
+	s.notifMu.Lock()
+	_, stillRegistered := s.notifs[n.handle]
+	s.notifMu.Unlock()
+	if !stillRegistered {
+		return
+	}
+
+	payload := make([]byte, 16+len(data))
+	binary.LittleEndian.PutUint32(payload[0:4], n.handle)
+	binary.LittleEndian.PutUint64(payload[4:12], filetimeNow())
+	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(data)))
+	copy(payload[16:], data)
+
+	// Snapshot the connection under s.mu: Stop may nil it concurrently.
+	// Pushing on an already closed connection just fails below, which
+	// deletes the notification.
+	s.mu.RLock()
+	conn := s.conn
+	s.mu.RUnlock()
+	if conn == nil {
+		return
+	}
+	frame := buildNotificationFrame(n.targetNetId, n.targetPort, conn.NetId(), conn.Port(), payload)
+	if err := conn.Push(frame); err != nil {
+		s.log.Warn("Device notification push failed, deleting notification",
+			"handle", n.handle,
+			"error", err,
+		)
+		s.notifMu.Lock()
+		if cur, ok := s.notifs[n.handle]; ok && cur == n {
+			delete(s.notifs, n.handle)
+			s.teardownLocked(n)
+		}
+		s.notifMu.Unlock()
+	}
+}
+
+// filetimeNow returns the current time as a Windows FILETIME: the number of
+// 100-nanosecond intervals since 1601-01-01 UTC, the timestamp format of the
+// official AdsNotificationHeader.
+func filetimeNow() uint64 {
+	const windowsToUnix = 116444736000000000 // 100ns ticks between 1601 and 1970
+	return uint64(time.Now().UnixNano()/100) + windowsToUnix
 }

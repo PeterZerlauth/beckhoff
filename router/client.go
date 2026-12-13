@@ -11,7 +11,7 @@ import (
 	"github.com/PeterZerlauth/beckhoff/ams"
 )
 
-// client 
+// client
 type Client struct {
 	conn   net.Conn
 	router *Router
@@ -44,80 +44,130 @@ func (c *Client) RunWithoutRegister() {
 	c.readLoop()
 }
 
+// readPacket reads one AMS/TCP frame: the 6-byte header (command word +
+// LE32 length) followed by length bytes of body. It returns the command
+// word, the raw header and the body.
+func (c *Client) readPacket() (command uint16, header []byte, body []byte, err error) {
+	var tcp [ams.TcpHeaderSize]byte
+	if _, err = io.ReadFull(c.conn, tcp[:]); err != nil {
+		return
+	}
+
+	command = binary.LittleEndian.Uint16(tcp[0:2])
+	length := binary.LittleEndian.Uint32(tcp[2:6])
+	if length > ams.MaxPacketSize {
+		return 0, nil, nil, fmt.Errorf("packet too large: %d", length)
+	}
+
+	body = make([]byte, length)
+	if _, err = io.ReadFull(c.conn, body); err != nil {
+		return
+	}
+
+	return command, tcp[:], body, nil
+}
+
 func (c *Client) readLoop() {
 	for {
-		header := make([]byte, 38)
-
-		_, err := io.ReadFull(c.conn, header)
+		command, header, body, err := c.readPacket()
 		if err != nil {
 			return
 		}
 
-		length := binary.LittleEndian.Uint32(header[2:6])
+		switch command {
+		case ams.AmsTcpCmdPacket:
+			if len(body) < ams.HeaderSize {
+				log.Println("AMS packet too short:", len(body))
+				return
+			}
+			c.routeAMS(header, body)
 
-		payload := make([]byte, length)
-		_, err = io.ReadFull(c.conn, payload)
-		if err != nil {
+		case ams.AmsTcpCmdPortClose:
+			// The peer releases its AMS port. Returning from readLoop
+			// triggers the deferred shutdown, which unregisters the route
+			// and closes the connection.
+			log.Printf("Port close: %v:%d\n", c.netId, c.port)
 			return
+
+		default:
+			log.Println("Unsupported AMS/TCP command:", command)
 		}
-
-		c.handlePacket(header, payload)
 	}
 }
 
-// handshake
-func (c *Client) handleRegister() error {
-	var req [8]byte
+// routeAMS forwards one AMS packet (body = 32-byte AMS header + ADS data)
+// to the device named by the AMS target NetId and target port.
+func (c *Client) routeAMS(header, body []byte) {
+	dest := ams.NetId(body[0:6])
+	destPort := binary.LittleEndian.Uint16(body[6:8])
 
-	_, err := io.ReadFull(c.conn, req[:])
-	if err != nil {
-		return err
-	}
+	full := make([]byte, 0, ams.TcpHeaderSize+len(body))
+	full = append(full, header...)
+	full = append(full, body...)
 
-	if req[1] != 0x10 || req[2] != 0x02 {
-		return fmt.Errorf("invalid register command")
-	}
-
-	c.port = binary.LittleEndian.Uint16(req[6:8])
-
-	c.netId = c.router.localNetId
-
-	var res [14]byte
-	res[1] = 0x10
-	res[2] = 0x02
-
-	copy(res[6:12], c.netId[:])
-	binary.LittleEndian.PutUint16(res[12:14], c.port)
-
-	_, err = c.conn.Write(res[:])
-	if err != nil {
-		return err
-	}
-
-	c.router.Register(c.netId, c)
-
-	log.Printf("Registered client: %v port=%d\n", c.netId, c.port)
-
-	return nil
-}
-
-func (c *Client) handlePacket(header, payload []byte) {
-	dest := ams.NetId(header[12:18])
-	full := append(header, payload...)
-
-	if err := c.router.Forward(dest, full); err != nil {
+	if err := c.router.Forward(dest, destPort, full); err != nil {
 		log.Println("Forward error:", err)
 	}
 }
 
+// handleRegister performs the router side of the official PortConnect
+// handshake: the peer sends [cmd=0x1000][len=2][port (LE16)] and the router
+// answers with [cmd=0x1000][len=8][netid (6)][port (LE16)], registering a
+// route. Local devices (servers and clients alike) share the router's NetId
+// and are told apart by their AMS port. A requested port of 0 (UNFIXEDPORT)
+// asks the router to assign a free dynamic port, as official TwinCAT clients
+// do.
+func (c *Client) handleRegister() error {
+	command, _, body, err := c.readPacket()
+	if err != nil {
+		return err
+	}
+
+	if command != ams.AmsTcpCmdPortConnect {
+		return fmt.Errorf("expected PortConnect (0x1000), got 0x%04X", command)
+	}
+	if len(body) < 2 {
+		return fmt.Errorf("PortConnect request too short: %d bytes", len(body))
+	}
+
+	requested := binary.LittleEndian.Uint16(body[0:2])
+	c.netId = c.router.localNetId
+
+	// Register before answering, so the reply carries the (possibly
+	// auto-assigned) port and a failed registration never leaves the peer
+	// with a route it cannot use.
+	port, err := c.router.Register(c.netId, requested, c)
+	if err != nil {
+		return err
+	}
+	c.port = port
+
+	var res [14]byte
+	binary.LittleEndian.PutUint16(res[0:2], ams.AmsTcpCmdPortConnect)
+	binary.LittleEndian.PutUint32(res[2:6], 8) // netid (6) + port (2)
+	copy(res[6:12], c.netId[:])
+	binary.LittleEndian.PutUint16(res[12:14], c.port)
+
+	if _, err := c.conn.Write(res[:]); err != nil {
+		return err
+	}
+
+	log.Printf("Registered client: %v port=%d (requested %d)\n", c.netId, c.port, requested)
+
+	return nil
+}
+
 func (c *Client) Send(data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	_, err := c.conn.Write(data)
 	return err
 }
 
 func (c *Client) shutdown() {
 	if c.netId != (ams.NetId{}) {
-		c.router.Unregister(c.netId, c)
+		c.router.Unregister(c.netId, c.port, c)
 	}
 	c.router.RemoveClient(c)
 	c.conn.Close()

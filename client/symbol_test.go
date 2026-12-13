@@ -1,0 +1,1178 @@
+package client
+
+import (
+	"bytes"
+	"encoding/binary"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
+	"github.com/PeterZerlauth/beckhoff/symbol"
+)
+
+// readBody assembles a read-style response body: err(4) + length(4) + data.
+func readBody(errCode uint32, data []byte) []byte {
+	body := make([]byte, 8+len(data))
+	binary.LittleEndian.PutUint32(body[0:4], errCode)
+	binary.LittleEndian.PutUint32(body[4:8], uint32(len(data)))
+	copy(body[8:], data)
+	return body
+}
+
+// writeBody assembles a write-style response body: err(4).
+func writeBody(errCode uint32) []byte {
+	return le32(errCode)
+}
+
+// symbolEntry builds an AdsSymbolEntry byte slice for a test response, using
+// the shared symbol codec.
+func symbolEntry(name, typ, comment string, group, offset, size uint32, dt ads.DataType, flags uint32) []byte {
+	return symbol.BuildEntry(&symbol.Symbol{
+		Name:        name,
+		Type:        typ,
+		Comment:     comment,
+		IndexGroup:  group,
+		IndexOffset: offset,
+		Size:        size,
+		DataType:    dt,
+		Flags:       flags,
+	})
+}
+
+func TestSymbolHandleByNameRequest(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	type result struct {
+		h   uint32
+		err error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		h, err := c.SymbolHandleByName("MAIN.nCounter")
+		errCh <- result{h, err}
+	}()
+
+	// Verify the ReadWrite request: group HNDBYNAME, offset 0, readLen 4,
+	// write data = NUL-terminated name.
+	body := readRequestFrame(t, peer)
+	hdr, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if hdr.CommandID != ads.CmdReadWrite {
+		t.Errorf("CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+		t.Errorf("indexGroup = 0x%04X, want HNDBYNAME", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
+		t.Errorf("indexOffset = %d, want 0", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4 {
+		t.Errorf("readLen = %d, want 4", got)
+	}
+	if got := string(req[16:]); got != "MAIN.nCounter\x00" {
+		t.Errorf("write data = %q, want NUL-terminated name", got)
+	}
+
+	// Respond with handle 42.
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(42)))
+
+	res := <-errCh
+	if res.err != nil {
+		t.Fatalf("SymbolHandleByName: %v", res.err)
+	}
+	if res.h != 42 {
+		t.Errorf("handle = %d, want 42", res.h)
+	}
+}
+
+func TestSymbolHandleByNameServerError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.SymbolHandleByName("MAIN.missing")
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8), readBody(uint32(ads.SymbolNotFound), nil))
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) {
+		t.Fatalf("err = %v, want *StatusError", err)
+	}
+	if se.Code != ads.SymbolNotFound {
+		t.Errorf("code = 0x%04X, want SymbolNotFound", se.Code)
+	}
+}
+
+func TestSymbolInfoByNameRequest(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	type result struct {
+		info *SymbolInfo
+		err  error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		info, err := c.SymbolInfoByName("MAIN.greeting")
+		errCh <- result{info, err}
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymInfoByNameEx {
+		t.Errorf("indexGroup = 0x%04X, want INFOBYNAMEEX", got)
+	}
+	if got := string(req[16:]); got != "MAIN.greeting\x00" {
+		t.Errorf("write data = %q, want NUL-terminated name", got)
+	}
+
+	entry := symbolEntry("MAIN.greeting", "STRING", "a test string", 1000, 6, 16, ads.DtString, ads.SymbolFlagReadOnly)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	res := <-errCh
+	if res.err != nil {
+		t.Fatalf("SymbolInfoByName: %v", res.err)
+	}
+	info := res.info
+	if info.Name != "MAIN.greeting" || info.Type != "STRING" || info.Comment != "a test string" {
+		t.Errorf("info = %+v, want name/type/comment mismatch", info)
+	}
+	if info.IndexGroup != 1000 || info.IndexOffset != 6 || info.Size != 16 {
+		t.Errorf("addr = (%d,%d) size %d, want (1000,6) size 16", info.IndexGroup, info.IndexOffset, info.Size)
+	}
+	if info.DataType != ads.DtString || info.Flags != ads.SymbolFlagReadOnly {
+		t.Errorf("dataType = %d, flags = %d, want DtString/ReadOnly", info.DataType, info.Flags)
+	}
+}
+
+func TestReadByNameFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	buf := make([]byte, 2)
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.ReadByName("MAIN.value", buf) }()
+
+	// Step 1: HNDBYNAME -> handle 7.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+		t.Fatalf("step 1 group = 0x%04X, want HNDBYNAME", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	// Step 2: VALBYHND read at handle 7.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdRead {
+		t.Errorf("step 2 CommandID = 0x%04X, want Read", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 7 {
+		t.Errorf("step 2 offset = %d, want handle 7", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 10), readBody(0, []byte{0x2A, 0x00}))
+
+	// Step 3: RELEASEHND at handle 7.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("step 3 CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
+		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != 7 {
+		t.Errorf("step 3 handle = %d, want 7", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("ReadByName: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 42 {
+		t.Errorf("value = %d, want 42", got)
+	}
+}
+
+func TestWriteByNameFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.WriteByName("MAIN.value", []byte{0x34, 0x12}) }()
+
+	// Step 1: HNDBYNAME -> handle 9.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(9)))
+
+	// Step 2: VALBYHND write at handle 9.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("step 2 CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 9 {
+		t.Errorf("step 2 offset = %d, want handle 9", got)
+	}
+	if got := binary.LittleEndian.Uint16(req[12:14]); got != 0x1234 {
+		t.Errorf("step 2 data = 0x%04X, want 0x1234", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	// Step 3: RELEASEHND at handle 9.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
+		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != 9 {
+		t.Errorf("step 3 handle = %d, want 9", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("WriteByName: %v", err)
+	}
+}
+
+func TestReadWriteByNameFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	readBuf := make([]byte, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- c.ReadWriteByName("MAIN.method", readBuf, []byte{0x01, 0x00, 0x00, 0x00})
+	}()
+
+	// Step 1: HNDBYNAME -> handle 11.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(11)))
+
+	// Step 2: VALBYHND via Read/Write at handle 11 — the official method-call
+	// command (TcRpcEnable): group VALBYHND, offset = handle, read/write
+	// lengths and the write data.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdReadWrite {
+		t.Errorf("step 2 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 11 {
+		t.Errorf("step 2 offset = %d, want handle 11", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4 {
+		t.Errorf("step 2 readLen = %d, want 4", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != 4 {
+		t.Errorf("step 2 writeLen = %d, want 4", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[16:20]); got != 1 {
+		t.Errorf("step 2 writeData = %d, want 1", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(1234)))
+
+	// Step 3: RELEASEHND at handle 11.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("step 3 CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
+		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != 11 {
+		t.Errorf("step 3 handle = %d, want 11", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("ReadWriteByName: %v", err)
+	}
+	if got := binary.LittleEndian.Uint32(readBuf); got != 1234 {
+		t.Errorf("read value = %d, want 1234", got)
+	}
+}
+
+// asStatusError is errors.As without importing errors in every test.
+func asStatusError(err error, target **StatusError) bool {
+	se, ok := err.(*StatusError)
+	if ok {
+		*target = se
+	}
+	return ok
+}
+
+func TestReadValueFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	info := &SymbolInfo{Name: "MAIN.nCounter", Size: 2, DataType: ads.DtInt16}
+	type result struct {
+		val any
+		err error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := c.ReadValue(info)
+		resCh <- result{val: v, err: err}
+	}()
+
+	// Step 1: HNDBYNAME -> handle 5.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdReadWrite {
+		t.Errorf("step 1 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+		t.Errorf("step 1 group = 0x%04X, want HNDBYNAME", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(5)))
+
+	// Step 2: VALBYHND read at handle 5 -> int16 value 42.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdRead {
+		t.Errorf("step 2 CommandID = 0x%04X, want Read", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 5 {
+		t.Errorf("step 2 offset = %d, want handle 5", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 2 {
+		t.Errorf("step 2 read length = %d, want 2 (the symbol size)", got)
+	}
+	data := binary.LittleEndian.AppendUint16(nil, 42)
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, data))
+
+	// Step 3: RELEASEHND at handle 5.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
+		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("ReadValue: %v", res.err)
+	}
+	v, ok := res.val.(int16)
+	if !ok {
+		t.Fatalf("value type = %T, want int16", res.val)
+	}
+	if v != 42 {
+		t.Errorf("value = %d, want 42", v)
+	}
+}
+
+func TestReadValueBitSizeZero(t *testing.T) {
+	// Bit symbols report size 0; ReadValue must still read one byte and
+	// decode it to a bool.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	info := &SymbolInfo{Name: "MAIN.flag", Size: 0, DataType: ads.DtBit}
+	type result struct {
+		val any
+		err error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := c.ReadValue(info)
+		resCh <- result{val: v, err: err}
+	}()
+
+	// Step 1: HNDBYNAME -> handle 3.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(3)))
+
+	// Step 2: VALBYHND read of exactly one byte.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 1 {
+		t.Errorf("read length = %d, want 1", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{1}))
+
+	// Step 3: RELEASEHND.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("ReadValue: %v", res.err)
+	}
+	if b, ok := res.val.(bool); !ok || !b {
+		t.Errorf("value = %v (%T), want true", res.val, res.val)
+	}
+}
+
+// scriptValueRead answers the last two steps of a name-based symbol read:
+// the VALBYHND read at the given handle (verified against the expected value
+// bytes) and the RELEASEHND that follows it.
+func scriptValueRead(t *testing.T, peer net.Conn, handle uint32, value []byte) {
+	t.Helper()
+
+	// VALBYHND read at handle.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdRead {
+		t.Fatalf("VALBYHND command = 0x%04X, want Read", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Fatalf("VALBYHND group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != handle {
+		t.Fatalf("VALBYHND offset = %d, want handle %d", got, handle)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); int(got) != len(value) {
+		t.Fatalf("read length = %d, want %d", got, len(value))
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, value))
+
+	// RELEASEHND at handle.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
+		t.Fatalf("release group = 0x%04X, want RELEASEHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != handle {
+		t.Fatalf("release handle = %d, want %d", got, handle)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+}
+
+func TestReadValueByNameFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	type result struct {
+		val any
+		err error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := c.ReadValueByName("MAIN.nCounter")
+		resCh <- result{val: v, err: err}
+	}()
+
+	// Step 1: INFOBYNAMEEX -> symbol entry (UDINT, 4 bytes at (1,5)).
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdReadWrite {
+		t.Fatalf("step 1 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
+	}
+	if got := string(body[ams.HeaderSize+16:]); got != "MAIN.nCounter\x00" {
+		t.Errorf("step 1 name = %q, want NUL-terminated MAIN.nCounter", got)
+	}
+	entry := symbolEntry("MAIN.nCounter", "UDINT", "", 1, 5, 4, ads.DtUInt32, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	// Step 2: the info carries the address, so the value is read with a
+	// single Read at (1,5) — no handle flow.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdRead {
+		t.Fatalf("step 2 CommandID = 0x%04X, want Read", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != 1 {
+		t.Errorf("step 2 indexGroup = %d, want 1 (from the symbol entry)", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 5 {
+		t.Errorf("step 2 indexOffset = %d, want 5 (from the symbol entry)", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4 {
+		t.Errorf("step 2 read length = %d, want 4 (the symbol size)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12),
+		readBody(0, []byte{0x78, 0x56, 0x34, 0x12}))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("ReadValueByName: %v", res.err)
+	}
+	u, ok := res.val.(uint32)
+	if !ok || u != 0x12345678 {
+		t.Errorf("value = %v (%T), want uint32(0x12345678)", res.val, res.val)
+	}
+}
+
+func TestReadValueByNameNotFound(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.ReadValueByName("MAIN.missing")
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
+		readBody(uint32(ads.SymbolNotFound), nil))
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
+		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	}
+}
+
+func TestReadValueByNameAsFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// Success: a UDINT symbol read by name as a typed uint32.
+	type okResult struct {
+		v   uint32
+		err error
+	}
+	okCh := make(chan okResult, 1)
+	go func() {
+		v, err := c.ReadValueByNameAs[uint32]("MAIN.nCounter")
+		okCh <- okResult{v, err}
+	}()
+
+	// Step 1: INFOBYNAMEEX -> symbol entry (UDINT, 4 bytes at (1,5)).
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	entry := symbolEntry("MAIN.nCounter", "UDINT", "", 1, 5, 4, ads.DtUInt32, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	// Step 2: direct Read at the resolved address (1,5).
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12),
+		readBody(0, []byte{0x78, 0x56, 0x34, 0x12}))
+
+	res := <-okCh
+	if res.err != nil {
+		t.Fatalf("ReadValueByNameAs[uint32]: %v", res.err)
+	}
+	if res.v != 0x12345678 {
+		t.Errorf("value = 0x%08X, want 0x12345678", res.v)
+	}
+
+	// Type mismatch: the same UDINT requested as int32 must be an error.
+	mmCh := make(chan error, 1)
+	go func() {
+		_, err := c.ReadValueByNameAs[int32]("MAIN.nCounter")
+		mmCh <- err
+	}()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	entry = symbolEntry("MAIN.nCounter", "UDINT", "", 1, 5, 4, ads.DtUInt32, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{1, 2, 3, 4}))
+
+	if err := <-mmCh; err == nil || !strings.Contains(err.Error(), "decodes to uint32, want int32") {
+		t.Errorf("mismatch err = %v, want type mismatch naming uint32 and int32", err)
+	}
+
+	// Symbol not found: resolution fails before any value read.
+	nfCh := make(chan error, 1)
+	go func() {
+		_, err := c.ReadValueByNameAs[uint32]("MAIN.missing")
+		nfCh <- err
+	}()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
+		readBody(uint32(ads.SymbolNotFound), nil))
+
+	var se *StatusError
+	if err := <-nfCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
+		t.Errorf("not-found err = %v, want StatusError{SymbolNotFound}", err)
+	}
+}
+
+func TestReadValueAs(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// Success: a UDINT symbol read as uint32.
+	type okResult struct {
+		v   uint32
+		err error
+	}
+	okCh := make(chan okResult, 1)
+	go func() {
+		v, err := c.ReadValueAs[uint32](&SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
+		okCh <- okResult{v, err}
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(8)))
+	scriptValueRead(t, peer, 8, []byte{0x78, 0x56, 0x34, 0x12})
+
+	res := <-okCh
+	if res.err != nil {
+		t.Fatalf("ReadValueAs[uint32]: %v", res.err)
+	}
+	if res.v != 0x12345678 {
+		t.Errorf("value = 0x%08X, want 0x12345678", res.v)
+	}
+
+	// Mismatch: the same UDINT value requested as int32 must report the
+	// decoded type instead of panicking or silently converting.
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.ReadValueAs[int32](&SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
+		errCh <- err
+	}()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(9)))
+	scriptValueRead(t, peer, 9, []byte{1, 2, 3, 4})
+
+	err := <-errCh
+	if err == nil || !strings.Contains(err.Error(), "decodes to uint32, want int32") {
+		t.Errorf("err = %v, want type mismatch naming uint32 and int32", err)
+	}
+
+	// A read failure must propagate unchanged.
+	failCh := make(chan error, 1)
+	go func() {
+		_, err := c.ReadValueAs[uint32](&SymbolInfo{Name: "MAIN.missing", Size: 4, DataType: ads.DtUInt32})
+		failCh <- err
+	}()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
+		readBody(uint32(ads.SymbolNotFound), nil))
+
+	var se *StatusError
+	if err := <-failCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
+		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	}
+}
+
+func TestReadValueNilSymbol(t *testing.T) {
+	c, _ := newPipeClient(t)
+	if _, err := c.ReadValue(nil); err == nil {
+		t.Error("ReadValue(nil) err = nil, want error")
+	}
+}
+
+func TestReadValueServerError(t *testing.T) {
+	// A SymbolNotFound from the handle resolution must propagate.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	info := &SymbolInfo{Name: "MAIN.missing", Size: 2, DataType: ads.DtInt16}
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.ReadValue(info)
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
+		readBody(uint32(ads.SymbolNotFound), nil))
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
+		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	}
+}
+
+func TestReadValueDirectAddress(t *testing.T) {
+	// An info carrying an address must be read with a single Read at that
+	// address — no handle flow.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	info := &SymbolInfo{Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5, Size: 2, DataType: ads.DtInt16}
+	type result struct {
+		val any
+		err error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := c.ReadValue(info)
+		resCh <- result{val: v, err: err}
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdRead {
+		t.Fatalf("CommandID = 0x%04X, want Read", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != 1 {
+		t.Errorf("indexGroup = %d, want 1", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 5 {
+		t.Errorf("indexOffset = %d, want 5", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 2 {
+		t.Errorf("read length = %d, want 2 (the symbol size)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{0x2A, 0x00}))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("ReadValue: %v", res.err)
+	}
+	if v, ok := res.val.(int16); !ok || v != 42 {
+		t.Errorf("value = %v (%T), want int16(42)", res.val, res.val)
+	}
+}
+
+func TestSymbolCachedHandleFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// NewSymbol resolves the name: INFOBYNAMEEX -> entry (1,2), size 2, INT.
+	symCh := make(chan *Symbol, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		sym, err := c.NewSymbol("BENCH.sym")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		symCh <- sym
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymInfoByNameEx {
+		t.Fatalf("group = 0x%04X, want INFOBYNAMEEX", got)
+	}
+	entry := symbolEntry("BENCH.sym", "INT", "", 1, 2, 2, ads.DtInt16, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	var sym *Symbol
+	select {
+	case sym = <-symCh:
+	case err := <-errCh:
+		t.Fatalf("NewSymbol: %v", err)
+	}
+	if sym.Info().Name != "BENCH.sym" || sym.Info().IndexGroup != 1 || sym.Info().Size != 2 {
+		t.Errorf("Info() = %+v, want the resolved entry", sym.Info())
+	}
+	defer func() { _ = sym.Release() }()
+
+	// First Read: HNDBYNAME -> handle 7, then VALBYHND read at handle 7.
+	readCh := make(chan error, 1)
+	buf := make([]byte, 2)
+	go func() { readCh <- sym.Read(buf) }()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+		t.Fatalf("first Read group = 0x%04X, want HNDBYNAME", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdRead ||
+		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymValueByHandle ||
+		binary.LittleEndian.Uint32(req[4:8]) != 7 {
+		t.Fatalf("first Read: want VALBYHND read at handle 7, got cmd 0x%04X", hdr.CommandID)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{0x2A, 0x00}))
+	if err := <-readCh; err != nil {
+		t.Fatalf("first Read: %v", err)
+	}
+	if v := binary.LittleEndian.Uint16(buf); v != 42 {
+		t.Errorf("first Read value = %d, want 42", v)
+	}
+
+	// Second Read: the handle is cached — VALBYHND only, no HNDBYNAME.
+	go func() { readCh <- sym.Read(buf) }()
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdRead {
+		t.Fatalf("second Read CommandID = 0x%04X, want Read (cached handle)", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("second Read group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 7 {
+		t.Errorf("second Read offset = %d, want cached handle 7", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{0x34, 0x12}))
+	if err := <-readCh; err != nil {
+		t.Fatalf("second Read: %v", err)
+	}
+
+	// Write: cached handle, VALBYHND write.
+	writeCh := make(chan error, 1)
+	go func() { writeCh <- sym.Write([]byte{0x01, 0x00}) }()
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite ||
+		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymValueByHandle ||
+		binary.LittleEndian.Uint32(req[4:8]) != 7 {
+		t.Fatalf("Write: want VALBYHND write at handle 7, got cmd 0x%04X", hdr.CommandID)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+	if err := <-writeCh; err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	// Value: cached handle read, marshalled to int16.
+	valCh := make(chan any, 1)
+	go func() {
+		v, err := sym.Value()
+		if err != nil {
+			valCh <- err
+			return
+		}
+		valCh <- v
+	}()
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{0x78, 0x56}))
+	v := <-valCh
+	if i, ok := v.(int16); !ok || i != 0x5678 {
+		t.Errorf("Value() = %v (%T), want int16(0x5678)", v, v)
+	}
+
+	// ReadWrite: cached handle, VALBYHND via the Read/Write command.
+	rwCh := make(chan error, 1)
+	readBuf := make([]byte, 4)
+	go func() { rwCh <- sym.ReadWrite(readBuf, []byte{0x2A, 0x00, 0x00, 0x00}) }()
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdReadWrite ||
+		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymValueByHandle ||
+		binary.LittleEndian.Uint32(req[4:8]) != 7 {
+		t.Fatalf("ReadWrite: want VALBYHND Read/Write at handle 7, got cmd 0x%04X", hdr.CommandID)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(1234)))
+	if err := <-rwCh; err != nil {
+		t.Fatalf("ReadWrite: %v", err)
+	}
+	if got := binary.LittleEndian.Uint32(readBuf); got != 1234 {
+		t.Errorf("ReadWrite read value = %d, want 1234", got)
+	}
+
+	// Release: RELEASEHND at handle 7; a second Release is a no-op.
+	relCh := make(chan error, 1)
+	go func() { relCh <- sym.Release() }()
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite ||
+		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymReleaseHandle ||
+		binary.LittleEndian.Uint32(req[12:16]) != 7 {
+		t.Fatalf("Release: want RELEASEHND at handle 7, got cmd 0x%04X", hdr.CommandID)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+	if err := <-relCh; err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if err := sym.Release(); err != nil {
+		t.Errorf("second Release: %v, want nil (no-op)", err)
+	}
+
+	// A Read after Release acquires a fresh handle.
+	go func() { readCh <- sym.Read(buf) }()
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+		t.Fatalf("Read after Release group = 0x%04X, want HNDBYNAME", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(8)))
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{0x01, 0x00}))
+	if err := <-readCh; err != nil {
+		t.Fatalf("Read after Release: %v", err)
+	}
+}
+
+func TestSymbolNewSymbolError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.NewSymbol("MAIN.missing")
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.SymbolNotFound), nil))
+
+	var se *StatusError
+	if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
+		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	}
+}
+
+func TestSymbolOperationErrors(t *testing.T) {
+	// Every cached-Symbol operation must propagate a handle-acquisition
+	// failure instead of hanging or panicking.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// Resolve the symbol once.
+	symCh := make(chan *Symbol, 1)
+	go func() {
+		sym, err := c.NewSymbol("BENCH.sym")
+		if err != nil {
+			symCh <- nil
+			return
+		}
+		symCh <- sym
+	}()
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	entry := symbolEntry("BENCH.sym", "INT", "", 1, 2, 2, ads.DtInt16, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+	sym := <-symCh
+	if sym == nil {
+		t.Fatal("NewSymbol failed")
+	}
+
+	ops := []struct {
+		name string
+		run  func() error
+	}{
+		{"Read", func() error { return sym.Read(make([]byte, 2)) }},
+		{"Write", func() error { return sym.Write([]byte{1}) }},
+		{"ReadWrite", func() error { return sym.ReadWrite(make([]byte, 2), []byte{1}) }},
+		{"Value", func() error { _, err := sym.Value(); return err }},
+	}
+	for _, op := range ops {
+		errCh := make(chan error, 1)
+		go func() { errCh <- op.run() }()
+
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+			t.Errorf("%s: group = 0x%04X, want HNDBYNAME", op.name, got)
+		}
+		writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+			readBody(uint32(ads.SymbolNotFound), nil))
+
+		var se *StatusError
+		if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
+			t.Errorf("%s: err = %v, want StatusError{SymbolNotFound}", op.name, err)
+		}
+	}
+}
+
+func TestAddDeviceNotificationByNameFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	got := make(chan DeviceNotification, 1)
+	type result struct {
+		handle uint32
+		err    error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		h, err := c.AddDeviceNotificationByName("MAIN.greeting", ads.AdsTransServerOnCha, 50*time.Millisecond, 0,
+			func(n DeviceNotification) { got <- n })
+		resCh <- result{handle: h, err: err}
+	}()
+
+	// Step 1: INFOBYNAMEEX resolves the name to its address.
+	body := readRequestFrame(t, peer)
+	hdr, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if hdr.CommandID != ads.CmdReadWrite {
+		t.Errorf("step 1 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if g := binary.LittleEndian.Uint32(req[0:4]); g != ads.IgrpSymInfoByNameEx {
+		t.Errorf("step 1 group = 0x%04X, want INFOBYNAMEEX", g)
+	}
+	if s := string(req[16:]); s != "MAIN.greeting\x00" {
+		t.Errorf("step 1 name = %q, want NUL-terminated MAIN.greeting", s)
+	}
+	entry := symbolEntry("MAIN.greeting", "STRING", "", 1000, 6, 16, ads.DtString, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	// Step 2: the notification is registered on the symbol's address:
+	// group 1000, offset 6, length 16 (the symbol size), mode ONCHA,
+	// max delay 50 ms, cycle time 0.
+	body = readRequestFrame(t, peer)
+	hdr, err = ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if hdr.CommandID != ads.CmdAddNotification {
+		t.Fatalf("step 2 CommandID = 0x%04X, want AddNotification", hdr.CommandID)
+	}
+	req = body[ams.HeaderSize:]
+	if len(req) != 40 {
+		t.Fatalf("step 2 payload = %d bytes, want 40", len(req))
+	}
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != 1000 {
+		t.Errorf("index group = %d, want 1000 (from the symbol entry)", v)
+	}
+	if v := binary.LittleEndian.Uint32(req[4:8]); v != 6 {
+		t.Errorf("index offset = %d, want 6 (from the symbol entry)", v)
+	}
+	if v := binary.LittleEndian.Uint32(req[8:12]); v != 16 {
+		t.Errorf("length = %d, want 16 (the symbol size)", v)
+	}
+	if m := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16])); m != ads.AdsTransServerOnCha {
+		t.Errorf("trans mode = %d, want AdsTransServerOnCha", m)
+	}
+	if v := binary.LittleEndian.Uint32(req[16:20]); v != 50 {
+		t.Errorf("max delay = %d ms, want 50", v)
+	}
+	if v := binary.LittleEndian.Uint32(req[20:24]); v != 0 {
+		t.Errorf("cycle time = %d ms, want 0", v)
+	}
+
+	// Answer with result NoError and handle 42.
+	respBody := append(le32(uint32(ads.NoError)), le32(42)...)
+	writeResponse(t, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, len(respBody)), respBody)
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("AddDeviceNotificationByName: %v", res.err)
+	}
+	if res.handle != 42 {
+		t.Errorf("handle = %d, want 42", res.handle)
+	}
+
+	// The handler is registered under the server-assigned handle: a pushed
+	// sample for handle 42 reaches it end to end.
+	const filetime = uint64(1765680000+11644473600) * 10_000_000
+	writeNotificationFrame(t, peer, 42, filetime, []byte("hello\x00"))
+	select {
+	case n := <-got:
+		if n.Handle != 42 {
+			t.Errorf("Handle = %d, want 42", n.Handle)
+		}
+		if !bytes.Equal(n.Data, []byte("hello\x00")) {
+			t.Errorf("Data = % X, want 68 65 6C 6C 6F 00", n.Data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("notification handler was not called")
+	}
+}
+
+func TestAddDeviceNotificationByNameInfoError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.AddDeviceNotificationByName("MAIN.missing", ads.AdsTransServerOnCha, 0, 0,
+			func(n DeviceNotification) {})
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.SymbolNotFound), nil))
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
+		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	}
+
+	// A failed resolution must not register a handler.
+	c.notifMu.Lock()
+	n := len(c.notifs)
+	c.notifMu.Unlock()
+	if n != 0 {
+		t.Errorf("notifs = %d, want 0", n)
+	}
+}
+
+func TestAddDeviceNotificationByNameZeroSize(t *testing.T) {
+	// A bit symbol reports size 0; the registration must fail client-side
+	// with the zero-length error and never reach the wire.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.AddDeviceNotificationByName("MAIN.flag", ads.AdsTransServerOnCha, 0, 0,
+			func(n DeviceNotification) {})
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	entry := symbolEntry("MAIN.flag", "BOOL", "", 1000, 7, 0, ads.DtBit, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	err := <-errCh
+	if err == nil || !strings.Contains(err.Error(), "zero length") {
+		t.Errorf("err = %v, want zero length", err)
+	}
+
+	// No AddNotification request may follow the failed validation.
+	_ = peer.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Error("unexpected second request on the wire")
+	}
+}

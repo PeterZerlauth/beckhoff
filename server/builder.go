@@ -26,6 +26,13 @@ func buildWriteResponse(req *ams.Header, err ads.ErrorCode) []byte {
 	return buildAms(req, ads.CmdWrite, body[:])
 }
 
+func buildWriteControlResponse(req *ams.Header, err ads.ErrorCode) []byte {
+	var body [4]byte
+	binary.LittleEndian.PutUint32(body[:], uint32(err))
+
+	return buildAms(req, ads.CmdWriteControl, body[:])
+}
+
 func buildReadWriteResponse(req *ams.Header, err ads.ErrorCode, data []byte) []byte {
 	body := make([]byte, 8+len(data))
 
@@ -34,6 +41,25 @@ func buildReadWriteResponse(req *ams.Header, err ads.ErrorCode, data []byte) []b
 	copy(body[8:], data)
 
 	return buildAms(req, ads.CmdReadWrite, body)
+}
+
+// buildAddNotificationResponse answers an AddDeviceNotification request:
+// Result (4 bytes) followed by the Notification Handle (4 bytes).
+func buildAddNotificationResponse(req *ams.Header, err ads.ErrorCode, handle uint32) []byte {
+	var body [8]byte
+	binary.LittleEndian.PutUint32(body[0:4], uint32(err))
+	binary.LittleEndian.PutUint32(body[4:8], handle)
+
+	return buildAms(req, ads.CmdAddNotification, body[:])
+}
+
+// buildDeleteNotificationResponse answers a DeleteDeviceNotification request:
+// Result (4 bytes).
+func buildDeleteNotificationResponse(req *ams.Header, err ads.ErrorCode) []byte {
+	var body [4]byte
+	binary.LittleEndian.PutUint32(body[0:4], uint32(err))
+
+	return buildAms(req, ads.CmdDeleteNotification, body[:])
 }
 
 /* ===================== DEVICE INFO ===================== */
@@ -57,10 +83,14 @@ func (s *Server) buildReadDeviceInfo(h *ams.Header, name string, major, minor by
 }
 
 func (s *Server) buildReadState(h *ams.Header) []byte {
+	s.mu.RLock()
+	state := s.state
+	s.mu.RUnlock()
+
 	var body [8]byte
 
 	binary.LittleEndian.PutUint32(body[0:4], uint32(ads.NoError))
-	binary.LittleEndian.PutUint16(body[4:6], uint16(ads.STATE_RUN))
+	binary.LittleEndian.PutUint16(body[4:6], uint16(state))
 	binary.LittleEndian.PutUint16(body[6:8], 0)
 
 	return buildAms(h, ads.CmdReadState, body[:])
@@ -78,16 +108,43 @@ func buildAms(req *ams.Header, cmd uint16, payload []byte) []byte {
 		SourcePort:  req.TargetPort,
 
 		CommandID:  cmd,
-		StateFlags: 0x0001,
+		StateFlags: ams.AmsStateResponse,
 
 		DataLength: uint32(len(payload)),
 		ErrorCode:  0,
 		InvokeID:   req.InvokeID,
 	}
 
-	headerBytes := resp.Encode()
+	return frame(resp, payload)
+}
 
-	// TCP header (6 bytes)
+// buildNotificationFrame builds an unsolicited server→client AMS/TCP frame
+// for a device notification (command 0x0008). Unlike a response it is not
+// paired to a request, so the InvokeID stays 0; clients dispatch it by its
+// command ID.
+func buildNotificationFrame(targetNetId ams.NetId, targetPort uint16, sourceNetId ams.NetId, sourcePort uint16, payload []byte) []byte {
+	return frame(&ams.Header{
+		TargetNetId: targetNetId,
+		TargetPort:  targetPort,
+
+		SourceNetId: sourceNetId,
+		SourcePort:  sourcePort,
+
+		CommandID:  ads.CmdNotification,
+		StateFlags: ams.AmsStateResponse,
+
+		DataLength: uint32(len(payload)),
+		ErrorCode:  0,
+		InvokeID:   0,
+	}, payload)
+}
+
+// frame wraps an AMS header and payload in one AMS/TCP frame: the 6-byte TCP
+// header (reserved LE16 zero + LE32 length of everything that follows) plus
+// the 32-byte AMS header and the payload.
+func frame(h *ams.Header, payload []byte) []byte {
+	headerBytes := h.Encode()
+
 	out := make([]byte, 0, ams.TcpHeaderSize+len(headerBytes)+len(payload))
 
 	out = binary.LittleEndian.AppendUint16(out, 0)

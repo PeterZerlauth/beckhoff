@@ -1,0 +1,373 @@
+package client
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/symbol"
+)
+
+// SymbolInfo is the metadata of a named symbol, resolved from the server
+// with ADSIGRP_SYM_INFOBYNAMEEX. It mirrors the AdsSymbolEntry structure and
+// the C# VariableInfo, and is the shared symbol record of the symbol
+// package.
+type SymbolInfo = symbol.Symbol
+
+/* ===================== NAME-BASED ACCESS ===================== */
+
+// SymbolInfoByName resolves a symbol name to its metadata using
+// ADSIGRP_SYM_INFOBYNAMEEX, mirroring the C# CreateVariableInfo(name). The
+// returned IndexGroup/IndexOffset can be used with the regular
+// Read/Write/ReadWrite methods.
+func (c *Client) SymbolInfoByName(name string) (*SymbolInfo, error) {
+	const op = "symbolinfobynameex"
+
+	nameBytes := symbol.TerminatedName(name)
+
+	// The server returns the complete variable-length entry regardless of
+	// the requested read length, so request zero and parse by the length
+	// field.
+	payload := make([]byte, 16+len(nameBytes))
+	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymInfoByNameEx)
+	binary.LittleEndian.PutUint32(payload[4:8], 0)
+	binary.LittleEndian.PutUint32(payload[8:12], 0)
+	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(nameBytes)))
+	copy(payload[16:], nameBytes)
+
+	resp, err := c.do(op, ads.CmdReadWrite, payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := statusFrom(op, resp); err != nil {
+		return nil, err
+	}
+	if len(resp) < 8 {
+		return nil, fmt.Errorf("ads %s: short response (%d bytes)", op, len(resp))
+	}
+
+	n := int(binary.LittleEndian.Uint32(resp[4:8]))
+	if n < ads.SymbolEntryHeaderSize || 8+n > len(resp) {
+		return nil, fmt.Errorf("ads %s: invalid symbol entry length %d", op, n)
+	}
+	return symbol.ParseEntry(resp[8 : 8+n])
+}
+
+// SymbolHandleByName resolves a symbol name to a symbol handle using
+// ADSIGRP_SYM_HNDBYNAME. Each call assigns a fresh handle; release it with
+// ReleaseSymbolHandle when done (ReadByName/WriteByName do this for you).
+func (c *Client) SymbolHandleByName(name string) (uint32, error) {
+	const op = "symbolhandlebyname"
+
+	nameBytes := symbol.TerminatedName(name)
+
+	payload := make([]byte, 16+len(nameBytes))
+	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymHandleByName)
+	binary.LittleEndian.PutUint32(payload[4:8], 0)
+	binary.LittleEndian.PutUint32(payload[8:12], 4) // read length: the handle
+	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(nameBytes)))
+	copy(payload[16:], nameBytes)
+
+	resp, err := c.do(op, ads.CmdReadWrite, payload)
+	if err != nil {
+		return 0, err
+	}
+	if err := statusFrom(op, resp); err != nil {
+		return 0, err
+	}
+	if _, err := dataFrom(op, resp, 4); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint32(resp[8:12]), nil
+}
+
+// ReleaseSymbolHandle releases a symbol handle obtained from
+// SymbolHandleByName using ADSIGRP_SYM_RELEASEHND. Releasing an unknown or
+// already-released handle is a no-op.
+func (c *Client) ReleaseSymbolHandle(handle uint32) error {
+	var data [4]byte
+	binary.LittleEndian.PutUint32(data[:], handle)
+	return c.Write(ads.IgrpSymReleaseHandle, 0, data[:])
+}
+
+// ReadByHandle reads size bytes of the symbol referenced by handle into buf,
+// using ADSIGRP_SYM_VALBYHND.
+func (c *Client) ReadByHandle(handle uint32, buf []byte) error {
+	return c.Read(ads.IgrpSymValueByHandle, handle, buf)
+}
+
+// WriteByHandle writes data to the symbol referenced by handle using
+// ADSIGRP_SYM_VALBYHND.
+func (c *Client) WriteByHandle(handle uint32, data []byte) error {
+	return c.Write(ads.IgrpSymValueByHandle, handle, data)
+}
+
+// ReadWriteByHandle writes data to the symbol referenced by handle and reads
+// the response back into readBuf, mirroring the C#
+// TcAdsClient.ReadWrite(variableHandle, ...) overload. It sends the official
+// Read/Write command on ADSIGRP_SYM_VALBYHND (indexOffset = handle), the same
+// command PLC method calls (TcRpcEnable) use.
+func (c *Client) ReadWriteByHandle(handle uint32, readBuf, writeData []byte) error {
+	return c.ReadWrite(ads.IgrpSymValueByHandle, handle, readBuf, writeData)
+}
+
+// ReadByName reads a symbol's value by name. It performs the official
+// name-based access flow: ADSIGRP_SYM_HNDBYNAME, then ADSIGRP_SYM_VALBYHND,
+// then ADSIGRP_SYM_RELEASEHND.
+func (c *Client) ReadByName(name string, buf []byte) error {
+	handle, err := c.SymbolHandleByName(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.ReleaseSymbolHandle(handle) }()
+	return c.ReadByHandle(handle, buf)
+}
+
+// WriteByName writes data to a symbol's value by name, using the same
+// handle-based flow as ReadByName.
+func (c *Client) WriteByName(name string, data []byte) error {
+	handle, err := c.SymbolHandleByName(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.ReleaseSymbolHandle(handle) }()
+	return c.WriteByHandle(handle, data)
+}
+
+// ReadWriteByName writes data to a symbol's value and reads the response back
+// into readBuf, using the same handle-based flow as ReadByName/WriteByName.
+func (c *Client) ReadWriteByName(name string, readBuf, writeData []byte) error {
+	handle, err := c.SymbolHandleByName(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.ReleaseSymbolHandle(handle) }()
+	return c.ReadWriteByHandle(handle, readBuf, writeData)
+}
+
+// ReadByNameAny reads a symbol's value by name into a new buffer of the given
+// size.
+func (c *Client) ReadByNameAny(name string, size int) ([]byte, error) {
+	buf := make([]byte, size)
+	if err := c.ReadByName(name, buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// ReadValue reads the value of the given symbol and marshals it to an
+// appropriate Go value according to the symbol's data type — the Go
+// counterpart of the C# AdsClient.ReadValue(ISymbol), which returns the value
+// as a boxed object marshalled to the matching .NET type.
+//
+// An info resolved with SymbolInfoByName carries the symbol's address, so the
+// value is read with a single Read at that address (one round trip). Without
+// an address (a hand-built info), the official handle-based flow is used
+// (ADSIGRP_SYM_HNDBYNAME → ADSIGRP_SYM_VALBYHND → ADSIGRP_SYM_RELEASEHND).
+// Its Size determines how many bytes are read (a size of 0, as reported for
+// bit symbols, reads one byte). Marshalling follows the symbol's DataType:
+//
+//   - ADST_INT8 / INT16 / INT32 / INT64     → int8 / int16 / int32 / int64
+//   - ADST_UINT8 / UINT16 / UINT32 / UINT64 → uint8 / uint16 / uint32 / uint64
+//   - ADST_REAL32 / ADST_REAL64            → float32 / float64
+//   - ADST_BIT                             → bool (first byte, non-zero = true)
+//   - ADST_STRING / ADST_WSTRING           → string (terminated at the first NUL)
+//   - anything else, or a value too short for the declared type → raw []byte
+//
+// Servers that expose symbol data only through a symbol callback (not at the
+// raw address) must be accessed via the name-based helpers instead.
+func (c *Client) ReadValue(info *SymbolInfo) (any, error) {
+	if info == nil {
+		return nil, errors.New("ads readvalue: nil symbol")
+	}
+
+	size := int(info.Size)
+	if size == 0 {
+		size = 1 // bit symbols report a size of 0
+	}
+
+	var buf []byte
+	var err error
+	if info.IndexGroup != 0 {
+		// Fast path: the resolved address allows a single Read.
+		buf = make([]byte, size)
+		err = c.Read(info.IndexGroup, info.IndexOffset, buf)
+	} else {
+		buf, err = c.ReadByNameAny(info.Name, size)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return symbol.DecodeValue(info.DataType, buf), nil
+}
+
+// ReadValueByName resolves the symbol name with SymbolInfoByName and reads
+// its value marshalled to an appropriate Go value — the one-step counterpart
+// of the C# AdsClient.ReadValue(instancePath) overload. Symbol names are
+// resolved against the names the server exposes, which in TwinCAT are
+// typically fully-qualified instance paths (e.g. "MAIN.prog.var" or
+// "GVL.counter"), so instance-path-style names work directly.
+func (c *Client) ReadValueByName(name string) (any, error) {
+	info, err := c.SymbolInfoByName(name)
+	if err != nil {
+		return nil, err
+	}
+	return c.ReadValue(info)
+}
+
+// ReadValueAs reads the value of the given symbol and returns it as T — the
+// Go counterpart of the C# AdsClient.ReadValue<T>(ISymbol) generic overload.
+// T must be the Go type the symbol's data type decodes to (int16 for an INT
+// symbol, uint32 for a UDINT, float32 for a REAL, bool for a BOOL, string
+// for a STRING, ...); a mismatch between the decoded type and T is reported
+// as an error rather than a panic.
+func (c *Client) ReadValueAs[T any](info *SymbolInfo) (T, error) {
+	v, err := c.ReadValue(info)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	out, ok := v.(T)
+	if !ok {
+		var zero T
+		return zero, fmt.Errorf("ads readvalue: symbol %q decodes to %T, want %T", info.Name, v, zero)
+	}
+	return out, nil
+}
+
+// ReadValueByNameAs resolves the symbol name with SymbolInfoByName and reads
+// its value as T — the Go counterpart of the C# AdsClient.ReadValue<T>(String
+// instancePath) overload. As with ReadValueByName, symbol names are resolved
+// against the names the server exposes (TwinCAT uses fully-qualified instance
+// paths such as "MAIN.prog.var"); T must be the Go type the symbol's data type
+// decodes to, and a mismatch is reported as an error rather than a panic.
+func (c *Client) ReadValueByNameAs[T any](name string) (T, error) {
+	info, err := c.SymbolInfoByName(name)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return c.ReadValueAs[T](info)
+}
+
+/* ===================== CACHED SYMBOLS ===================== */
+
+// Symbol is a name-resolved symbol with a cached value handle — the Go
+// counterpart of the C# ISymbol returned by CreateVariableInfo. Resolve it
+// once with Client.NewSymbol and reuse it for repeated access: the handle is
+// acquired on first use and cached, so every operation after the first costs
+// a single round trip (ADSIGRP_SYM_VALBYHND) instead of the three-round-trip
+// handle flow. Release the symbol when done to free the server-side handle.
+//
+// If the server invalidates the handle in the meantime (e.g. the symbol is
+// removed), operations fail with an invalid-handle error; call Release and
+// resolve a fresh Symbol with NewSymbol to recover.
+type Symbol struct {
+	c      *Client
+	info   SymbolInfo
+	handle uint32 // lazily acquired value handle; 0 = not yet
+
+	mu sync.Mutex // guards handle
+}
+
+// NewSymbol resolves name with SymbolInfoByName and returns a cached Symbol
+// for it. The value handle is not acquired yet — the first Read/Write/Value
+// does that (and caches it).
+func (c *Client) NewSymbol(name string) (*Symbol, error) {
+	info, err := c.SymbolInfoByName(name)
+	if err != nil {
+		return nil, err
+	}
+	return &Symbol{c: c, info: *info}, nil
+}
+
+// Info returns the resolved symbol metadata.
+func (s *Symbol) Info() SymbolInfo {
+	return s.info
+}
+
+// Read reads the symbol's value into buf using the cached handle.
+func (s *Symbol) Read(buf []byte) error {
+	h, err := s.cachedHandle()
+	if err != nil {
+		return err
+	}
+	return s.c.ReadByHandle(h, buf)
+}
+
+// Write writes data to the symbol using the cached handle.
+func (s *Symbol) Write(data []byte) error {
+	h, err := s.cachedHandle()
+	if err != nil {
+		return err
+	}
+	return s.c.WriteByHandle(h, data)
+}
+
+// ReadWrite writes data to the symbol and reads the response back into
+// readBuf, using the cached handle.
+func (s *Symbol) ReadWrite(readBuf, writeData []byte) error {
+	h, err := s.cachedHandle()
+	if err != nil {
+		return err
+	}
+	return s.c.ReadWriteByHandle(h, readBuf, writeData)
+}
+
+// Value reads the symbol's value and marshals it like Client.ReadValue:
+// its Size bytes are read through the cached handle and decoded according
+// to its DataType.
+func (s *Symbol) Value() (any, error) {
+	size := int(s.info.Size)
+	if size == 0 {
+		size = 1 // bit symbols report a size of 0
+	}
+	buf := make([]byte, size)
+	if err := s.Read(buf); err != nil {
+		return nil, err
+	}
+	return symbol.DecodeValue(s.info.DataType, buf), nil
+}
+
+// Release frees the cached handle with the server. It is safe to call
+// multiple times; after it, the next operation acquires a fresh handle.
+func (s *Symbol) Release() error {
+	s.mu.Lock()
+	h := s.handle
+	s.handle = 0
+	s.mu.Unlock()
+	if h == 0 {
+		return nil
+	}
+	return s.c.ReleaseSymbolHandle(h)
+}
+
+// cachedHandle acquires the value handle on first use, then caches it.
+func (s *Symbol) cachedHandle() (uint32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handle != 0 {
+		return s.handle, nil
+	}
+	h, err := s.c.SymbolHandleByName(s.info.Name)
+	if err != nil {
+		return 0, err
+	}
+	s.handle = h
+	return h, nil
+}
+
+// AddDeviceNotificationByName registers a device notification for a named
+// symbol. It resolves the name to its index group/offset/size with
+// ADSIGRP_SYM_INFOBYNAMEEX and registers the notification on that address,
+// mirroring the C# AddDeviceNotification(string, ...) overload.
+func (c *Client) AddDeviceNotificationByName(name string, mode ads.AdsTransMode, maxDelay, cycleTime time.Duration, handler NotificationHandler) (uint32, error) {
+	info, err := c.SymbolInfoByName(name)
+	if err != nil {
+		return 0, err
+	}
+	return c.AddDeviceNotification(info.IndexGroup, info.IndexOffset, info.Size, mode, maxDelay, cycleTime, handler)
+}

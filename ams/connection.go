@@ -2,6 +2,7 @@ package ams
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -18,13 +19,28 @@ type Connection struct {
 	port  uint16
 	netid NetId
 
+	// routerAddr overrides the default router endpoint ("127.0.0.1:48898")
+	// dialed by Start when non-empty.
+	routerAddr string
+
 	handler Handler
 	log     *slog.Logger
 
 	jobs chan []byte
 	stop chan struct{}
 
-	wmu sync.Mutex
+	wmu       sync.Mutex
+	closeOnce sync.Once
+}
+
+// defaultRouterAddress is the standard local AMS router endpoint.
+const defaultRouterAddress = "127.0.0.1:48898"
+
+// SetRouterAddress overrides the AMS router endpoint (host:port) this
+// connection dials in Start. Use it when the router is configured with a
+// non-default TcpPort. Must be called before Start.
+func (c *Connection) SetRouterAddress(addr string) {
+	c.routerAddr = addr
 }
 
 var bufPool = sync.Pool{
@@ -44,7 +60,12 @@ func NewConnection(port uint16, h Handler, log *slog.Logger) *Connection {
 }
 
 func (c *Connection) Start() error {
-	conn, err := net.Dial("tcp", "127.0.0.1:48898")
+	routerAddr := c.routerAddr
+	if routerAddr == "" {
+		routerAddr = defaultRouterAddress
+	}
+
+	conn, err := net.Dial("tcp", routerAddr)
 	if err != nil {
 		c.log.Error("connection failed", "error", err)
 		return err
@@ -52,6 +73,8 @@ func (c *Connection) Start() error {
 	c.conn = conn
 
 	if err := c.register(); err != nil {
+		_ = c.conn.Close()
+		c.conn = nil
 		c.log.Error("register failed", "error", err)
 		return err
 	}
@@ -113,12 +136,13 @@ func (c *Connection) register() error {
 // }
 
 func (c *Connection) Close() {
-	if c.conn != nil {
-		// c.unregister()
-		close(c.stop)
-		_ = c.conn.Close()
-
-	}
+	c.closeOnce.Do(func() {
+		if c.conn != nil {
+			// c.unregister()
+			close(c.stop)
+			_ = c.conn.Close()
+		}
+	})
 }
 
 func (c *Connection) loop() {
@@ -188,6 +212,9 @@ func (c *Connection) readPacket() ([]byte, error) {
 	}
 
 	length := binary.LittleEndian.Uint32(tcp[2:])
+	if length > MaxPacketSize {
+		return nil, fmt.Errorf("packet length %d exceeds maximum %d", length, MaxPacketSize)
+	}
 
 	buf := bufPool.Get().([]byte)
 	if cap(buf) < int(length) {
@@ -205,8 +232,25 @@ func (c *Connection) readPacket() ([]byte, error) {
 
 func (c *Connection) send(buf []byte) {
 	c.wmu.Lock()
-	_, _ = c.conn.Write(buf)
+	if _, err := c.conn.Write(buf); err != nil {
+		c.log.Error("send failed", "error", err)
+	}
 	c.wmu.Unlock()
+}
+
+// Push sends a complete AMS/TCP frame to the router and reports write errors
+// to the caller. Unlike the internal send (used for handler responses, whose
+// errors are only logged), Push is meant for unsolicited server-initiated
+// packets such as device notifications, where the caller needs to know about
+// failures (e.g. to drop orphaned notifications).
+func (c *Connection) Push(frame []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.conn == nil {
+		return fmt.Errorf("ams: connection is not open")
+	}
+	_, err := c.conn.Write(frame)
+	return err
 }
 
 func (c *Connection) NetId() NetId {

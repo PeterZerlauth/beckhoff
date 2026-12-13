@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -13,12 +14,20 @@ import (
 	"github.com/PeterZerlauth/beckhoff/logger"
 )
 
+// routeKey identifies a local route by AMS NetId and port. Local devices
+// share the router's NetId and are told apart by their AMS port.
+type routeKey struct {
+	netId ams.NetId
+	port  uint16
+}
+
 type Router struct {
 	mu sync.RWMutex
 
 	localNetId ams.NetId
 
-	routes  map[ams.NetId]*Client
+	routes  map[routeKey]*Client  // local devices, by NetId + port
+	remotes map[ams.NetId]*Client // remote routers, by NetId only
 	clients map[*Client]struct{}
 
 	listener net.Listener
@@ -30,7 +39,8 @@ type Router struct {
 
 func NewRouter() *Router {
 	return &Router{
-		routes:  make(map[ams.NetId]*Client),
+		routes:  make(map[routeKey]*Client),
+		remotes: make(map[ams.NetId]*Client),
 		clients: make(map[*Client]struct{}),
 		log:     logger.GetLogger("", 7).Log(),
 		stop:    make(chan struct{}),
@@ -53,7 +63,14 @@ func (r *Router) Start() error {
 	r.localNetId = netid
 	r.log.Info("Local NetID", "netid", netid)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:48898")
+	// TcpPort is optional (official appsettings.json schema); 0 or absent
+	// selects the standard AMS/TCP router port.
+	port := cfg.AmsRouter.TcpPort
+	if port <= 0 {
+		port = ams.RouterTcpPort
+	}
+
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		if errors.Is(err, syscall.Errno(10013)) {
 			r.log.Warn("Ads Router disabled: port bind failed")
@@ -82,9 +99,12 @@ func (r *Router) Stop() {
 
 		close(r.stop)
 
+		// Closing the listener unblocks acceptLoop's Accept; it then observes
+		// the closed stop channel and returns. The field is intentionally not
+		// nilled here: acceptLoop reads it without a lock, so writing it would
+		// race (once.Do already prevents a double close).
 		if r.listener != nil {
 			_ = r.listener.Close()
-			r.listener = nil
 		}
 	})
 }
@@ -125,23 +145,61 @@ func (r *Router) acceptLoop() {
 
 /* ===================== ROUTING ===================== */
 
-func (r *Router) Register(id ams.NetId, c *Client) {
+// Register registers a local device under the given NetId and AMS port. A
+// requested port of AmsPortUnfixed (0) asks for dynamic assignment: the
+// router picks the lowest free port from the client range, mirroring the
+// official TwinCAT router. Assignment and registration happen under a single
+// lock, so concurrent registrations never hand out the same port. It returns
+// the port the device was registered under.
+func (r *Router) Register(id ams.NetId, port uint16, c *Client) (uint16, error) {
 	r.mu.Lock()
-	r.routes[id] = c
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+
+	if port == ams.AmsPortUnfixed {
+		assigned, ok := r.assignPortLocked()
+		if !ok {
+			return 0, fmt.Errorf("no free AMS port in dynamic range %d-%d",
+				ams.AmsPortClientFirst, ams.AmsPortClientLast)
+		}
+		port = assigned
+	}
+
+	key := routeKey{netId: id, port: port}
+	if existing, ok := r.routes[key]; ok && existing != c {
+		r.log.Warn("Route already in use, replacing",
+			"netid", id,
+			"port", port,
+		)
+	}
+	r.routes[key] = c
 
 	r.log.Info("Route registered",
 		"local", r.localNetId,
 		"remote", id,
+		"port", port,
 	)
+
+	return port, nil
 }
 
-func (r *Router) Unregister(id ams.NetId, c *Client) {
+// assignPortLocked returns the lowest free port in the dynamic client port
+// range, or false if the range is exhausted. The caller must hold r.mu.
+func (r *Router) assignPortLocked() (uint16, bool) {
+	for port := ams.AmsPortClientFirst; port <= ams.AmsPortClientLast; port++ {
+		if _, used := r.routes[routeKey{netId: r.localNetId, port: port}]; !used {
+			return port, true
+		}
+	}
+	return 0, false
+}
+
+func (r *Router) Unregister(id ams.NetId, port uint16, c *Client) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if existing, ok := r.routes[id]; ok && existing == c {
-		delete(r.routes, id)
+	key := routeKey{netId: id, port: port}
+	if existing, ok := r.routes[key]; ok && existing == c {
+		delete(r.routes, key)
 	}
 }
 
@@ -151,16 +209,22 @@ func (r *Router) RemoveClient(c *Client) {
 
 	delete(r.clients, c)
 
-	for id, client := range r.routes {
+	for key, client := range r.routes {
 		if client == c {
-			delete(r.routes, id)
+			delete(r.routes, key)
+		}
+	}
+
+	for netid, client := range r.remotes {
+		if client == c {
+			delete(r.remotes, netid)
 		}
 	}
 }
 
 /* ===================== FORWARD ===================== */
 
-func (r *Router) Forward(dest ams.NetId, data []byte) error {
+func (r *Router) Forward(dest ams.NetId, destPort uint16, data []byte) error {
 	select {
 	case <-r.stop:
 		return errors.New("router stopped")
@@ -168,30 +232,50 @@ func (r *Router) Forward(dest ams.NetId, data []byte) error {
 	}
 
 	r.mu.RLock()
-	client, ok := r.routes[dest]
+	client, ok := r.routes[routeKey{netId: dest, port: destPort}]
+	if !ok {
+		// No local device on this NetId+port: fall back to a remote router
+		// registered for the NetId, which routes the port onward.
+		client, ok = r.remotes[dest]
+	}
 	r.mu.RUnlock()
 
 	if !ok {
-		return fmt.Errorf("destination not found: %v", dest)
+		return fmt.Errorf("destination not found: %v:%d", dest, destPort)
 	}
 
-	done := make(chan error, 1)
-
-	go func() {
-		done <- client.Send(data)
-	}()
-
-	select {
-	case err := <-done:
+	// Bound the write with a deadline instead of spawning a goroutine and a
+	// timer per packet: a stalled destination then fails the write itself
+	// (after forwardTimeout) rather than leaving a blocked sender and a live
+	// timer behind. The stop channel is checked above; a write in flight is
+	// bounded by the deadline anyway.
+	if err := client.conn.SetWriteDeadline(time.Now().Add(forwardTimeout)); err != nil {
+		return fmt.Errorf("sending to %v: %w", dest, err)
+	}
+	err := client.Send(data)
+	_ = client.conn.SetWriteDeadline(time.Time{}) // clear: later sends set their own
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return fmt.Errorf("timeout sending to %v", dest)
+		}
 		return err
-	case <-time.After(5 * time.Second):
-		return fmt.Errorf("timeout sending to %v", dest)
-	case <-r.stop:
-		return errors.New("router stopped")
 	}
+	return nil
 }
 
+// forwardTimeout bounds a single forwarding write to a destination.
+const forwardTimeout = 5 * time.Second
+
 /* ===================== REMOTE CONNECTION ===================== */
+
+// remoteRouterAddress returns the endpoint connectRemote dials for a remote
+// router connection. It is a package-level variable so tests can point it at
+// a local listener; production always uses the standard AMS/TCP port, since
+// the official route schema carries no per-route port.
+var remoteRouterAddress = func(rc RemoteConnection) string {
+	return net.JoinHostPort(rc.Address, strconv.Itoa(ams.RouterTcpPort))
+}
 
 func (r *Router) connectRemote(rc RemoteConnection) {
 	if rc.Type != "TCP_IP" {
@@ -204,7 +288,7 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 	default:
 	}
 
-	addr := net.JoinHostPort(rc.Address, "48898")
+	addr := remoteRouterAddress(rc)
 
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -219,6 +303,7 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 	netid, err := ams.ParseNetId(rc.NetId)
 	if err != nil {
 		r.log.Warn("Invalid NetID", "netid", rc.NetId)
+		_ = conn.Close()
 		return
 	}
 
@@ -227,7 +312,7 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 
 	r.mu.Lock()
 	r.clients[client] = struct{}{}
-	r.routes[netid] = client
+	r.remotes[netid] = client
 	r.mu.Unlock()
 
 	r.log.Info("Connected remote",

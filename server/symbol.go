@@ -1,0 +1,407 @@
+package server
+
+import (
+	"encoding/binary"
+	"sort"
+	"sync"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
+	"github.com/PeterZerlauth/beckhoff/symbol"
+)
+
+// Symbol describes a named symbol exposed by a SymbolicServer through the
+// ADS symbol index groups (ADSIGRP_SYM_*). It is the shared symbol metadata
+// record of the symbol package (symbol.Symbol); a symbol maps a name to an
+// index group / index offset, and the actual data access is delegated to the
+// wrapped server's OnRead / OnWrite callbacks at that address, so symbols are
+// a naming and metadata layer over the raw index-group address space rather
+// than a separate data store.
+type Symbol = symbol.Symbol
+
+// SymbolicServer is an ADS server with named symbol support. It wraps a
+// normal *Server (composition by embedding) and adds the ADS symbol index
+// groups (ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND — including its
+// Read/Write variant — ADSIGRP_SYM_RELEASEHND and ADSIGRP_SYM_INFOBYNAMEEX).
+//
+// Data access for symbols is served by the OnReadSymbol / OnWriteSymbol /
+// OnReadWriteSymbol callbacks when set, otherwise by the wrapped server's
+// OnRead / OnWrite callbacks at the symbol's index group/offset. Every
+// non-symbol command is delegated to the wrapped server's HandlePacket — so
+// the plain server behaviour (state, device info, write control, device
+// notifications) is unchanged. Use it exactly like a Server:
+//
+//	srv := server.NewSymbolicServer(25000, "My ADS Server")
+//	srv.OnRead = func(...) { ... }
+//	srv.AddSymbol(server.Symbol{Name: "MAIN.value", IndexGroup: 1000, ...})
+//	srv.Start()
+type SymbolicServer struct {
+	*Server
+
+	// OnReadSymbol, when set, serves reads of symbols accessed by handle
+	// (ADSIGRP_SYM_VALBYHND): it receives the symbol and the buffer to fill.
+	// When nil, symbol reads fall back to the wrapped server's OnRead at the
+	// symbol's IndexGroup/IndexOffset. It runs under the server lock, like
+	// OnRead.
+	OnReadSymbol func(sym Symbol, buf []byte) ads.ErrorCode
+
+	// OnWriteSymbol, when set, serves writes of symbols accessed by handle.
+	// When nil, symbol writes fall back to the wrapped server's OnWrite at the
+	// symbol's IndexGroup/IndexOffset. It runs under the server lock, like
+	// OnWrite.
+	OnWriteSymbol func(sym Symbol, data []byte) ads.ErrorCode
+
+	// OnReadWriteSymbol, when set, serves read-write access to a symbol: the
+	// Read/Write command on ADSIGRP_SYM_VALBYHND (indexOffset = handle) — the
+	// command the C# TcAdsClient.ReadWrite(variableHandle, ...) sends and that
+	// PLC method calls (TcRpcEnable) use. It receives the symbol, the buffer
+	// to fill with the read result and the data to write. When nil, the server
+	// falls back to writing (OnWriteSymbol/OnWrite) and then reading
+	// (OnReadSymbol/OnRead). It runs under the server lock, like OnWrite.
+	OnReadWriteSymbol func(sym Symbol, readBuf, writeData []byte) ads.ErrorCode
+
+	// OnStart, when set, is called by Start once the router connection is up.
+	// It mirrors the OnInit/OnConnected lifecycle hook of the C#
+	// TcAdsService. Note that the symbol table is global server state, not
+	// per-connection state: symbols registered here — or earlier via
+	// AddSymbol — are visible to every client. Prefer registering symbols
+	// with AddSymbol before Start; use OnStart only for setup that must run
+	// after the server is connected.
+	OnStart func()
+
+	// Symbol table and handle map, guarded by symMu. Handles are assigned
+	// incrementally by acquireHandle and freed by releaseHandle.
+	symMu            sync.Mutex
+	symbols          map[string]*Symbol
+	symHandles       map[uint32]*Symbol
+	nextSymbolHandle uint32
+}
+
+// NewSymbolicServer creates a SymbolicServer on the given AMS port. It is a
+// drop-in replacement for NewServer with the addition of name-based symbol
+// access.
+func NewSymbolicServer(port uint16, name string) *SymbolicServer {
+	inner := NewServer(port, name)
+	ss := &SymbolicServer{
+		Server:     inner,
+		symbols:    make(map[string]*Symbol),
+		symHandles: make(map[uint32]*Symbol),
+	}
+
+	// Re-point the AMS connection's handler at the SymbolicServer so symbol
+	// commands are intercepted before reaching the plain server. The
+	// connection NewServer created is inert (never started) and is dropped.
+	inner.conn = ams.NewConnection(port, ss, inner.log)
+	return ss
+}
+
+// Start starts the wrapped server and, when OnStart is set, invokes it once
+// the router connection is up (the Go counterpart of the C#
+// TcAdsService.OnInit/OnConnected hook). If the start fails, the hook is not
+// called.
+func (ss *SymbolicServer) Start() error {
+	if err := ss.Server.Start(); err != nil {
+		return err
+	}
+	if ss.OnStart != nil {
+		ss.OnStart()
+	}
+	return nil
+}
+
+// HandlePacket intercepts symbol index groups and delegates everything else
+// to the wrapped normal server.
+func (ss *SymbolicServer) HandlePacket(amsPackage []byte) ([]byte, error) {
+	if len(amsPackage) >= ams.HeaderSize {
+		if header, err := ams.Decode(amsPackage); err == nil {
+			if resp, handled := ss.handleSymbolCommand(header, amsPackage[ams.HeaderSize:]); handled {
+				return resp, nil
+			}
+		}
+	}
+	return ss.Server.HandlePacket(amsPackage)
+}
+
+// handleSymbolCommand checks whether the command addresses a symbol index
+// group and, if so, produces the response. It reports whether the command
+// was handled as a symbol command; otherwise the caller delegates to the
+// wrapped server.
+func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([]byte, bool) {
+	switch header.CommandID {
+
+	case ads.CmdRead:
+		// ADSIGRP_SYM_VALBYHND: indexOffset = handle, length = size.
+		if len(req) >= 12 && binary.LittleEndian.Uint32(req[0:4]) == ads.IgrpSymValueByHandle {
+			return ss.handleSymbolValueByRead(header,
+				binary.LittleEndian.Uint32(req[4:8]),
+				binary.LittleEndian.Uint32(req[8:12])), true
+		}
+
+	case ads.CmdWrite:
+		if len(req) >= 12 {
+			group := binary.LittleEndian.Uint32(req[0:4])
+			length := binary.LittleEndian.Uint32(req[8:12])
+			if uint64(length) <= uint64(len(req)-12) {
+				switch group {
+				case ads.IgrpSymReleaseHandle:
+					// ADSIGRP_SYM_RELEASEHND: write data = handle.
+					return ss.handleSymbolRelease(header, req[12:12+length]), true
+				case ads.IgrpSymValueByHandle:
+					// ADSIGRP_SYM_VALBYHND: indexOffset = handle.
+					return ss.handleSymbolValueByWrite(header,
+						binary.LittleEndian.Uint32(req[4:8]),
+						req[12:12+length]), true
+				}
+			}
+		}
+
+	case ads.CmdReadWrite:
+		if len(req) >= 16 {
+			group := binary.LittleEndian.Uint32(req[0:4])
+			writeLen := binary.LittleEndian.Uint32(req[12:16])
+			if uint64(writeLen) <= uint64(len(req)-16) {
+				writeData := req[16 : 16+writeLen]
+				switch group {
+				case ads.IgrpSymHandleByName:
+					// ADSIGRP_SYM_HNDBYNAME: write data = NUL-terminated name.
+					return ss.handleSymbolHandleByName(header, writeData), true
+				case ads.IgrpSymInfoByNameEx:
+					// ADSIGRP_SYM_INFOBYNAMEEX: write data = name.
+					return ss.handleSymbolInfoByNameEx(header, writeData), true
+				case ads.IgrpSymValueByHandle:
+					// ADSIGRP_SYM_VALBYHND via Read/Write (indexOffset =
+					// handle, req[8:12] = read length): the command the C#
+					// ReadWrite(variableHandle, ...) and PLC method calls
+					// (TcRpcEnable) send.
+					return ss.handleSymbolValueByReadWrite(header,
+						binary.LittleEndian.Uint32(req[4:8]),
+						binary.LittleEndian.Uint32(req[8:12]),
+						writeData), true
+				}
+			}
+		}
+	}
+
+	return nil, false
+}
+
+/* ===================== SYMBOL COMMAND RESPONSES ===================== */
+
+func (ss *SymbolicServer) handleSymbolHandleByName(header *ams.Header, writeData []byte) []byte {
+	name := symbol.NameFromRequest(writeData)
+
+	handle, ok := ss.acquireHandle(name)
+	if !ok {
+		ss.log.Warn("symbol not found", "name", name)
+		return buildReadWriteResponse(header, ads.SymbolNotFound, nil)
+	}
+
+	var data [4]byte
+	binary.LittleEndian.PutUint32(data[:], handle)
+	return buildReadWriteResponse(header, ads.NoError, data[:])
+}
+
+func (ss *SymbolicServer) handleSymbolInfoByNameEx(header *ams.Header, writeData []byte) []byte {
+	name := symbol.NameFromRequest(writeData)
+
+	ss.symMu.Lock()
+	sym, ok := ss.symbols[name]
+	ss.symMu.Unlock()
+
+	if !ok {
+		ss.log.Warn("symbol not found", "name", name)
+		return buildReadWriteResponse(header, ads.SymbolNotFound, nil)
+	}
+
+	return buildReadWriteResponse(header, ads.NoError, symbol.BuildEntry(sym))
+}
+
+func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, length uint32) []byte {
+	sym, ok := ss.lookupHandle(handle)
+	if !ok {
+		return buildReadResponse(header, ads.InvalidIndexOffset, nil)
+	}
+
+	data := make([]byte, length)
+	ss.mu.RLock()
+	var err ads.ErrorCode
+	switch {
+	case ss.OnReadSymbol != nil:
+		err = ss.OnReadSymbol(*sym, data)
+	case ss.OnRead != nil:
+		err = ss.OnRead(sym.IndexGroup, sym.IndexOffset, data)
+	default:
+		err = ads.InvalidIndexOffset
+	}
+	ss.mu.RUnlock()
+
+	return buildReadResponse(header, err, data)
+}
+
+func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle uint32, data []byte) []byte {
+	sym, ok := ss.lookupHandle(handle)
+	if !ok {
+		return buildWriteResponse(header, ads.InvalidIndexOffset)
+	}
+
+	ss.mu.Lock()
+	var err ads.ErrorCode
+	switch {
+	case ss.OnWriteSymbol != nil:
+		err = ss.OnWriteSymbol(*sym, data)
+	case ss.OnWrite != nil:
+		err = ss.OnWrite(sym.IndexGroup, sym.IndexOffset, data)
+	default:
+		err = ads.InvalidIndexOffset
+	}
+	ss.mu.Unlock()
+
+	// Fire on-change device notifications monitoring the symbol's address.
+	if err == ads.NoError {
+		ss.checkNotifications(sym.IndexGroup, sym.IndexOffset)
+	}
+
+	return buildWriteResponse(header, err)
+}
+
+// handleSymbolValueByReadWrite serves a Read/Write command on
+// ADSIGRP_SYM_VALBYHND (indexOffset = handle): it writes writeData and reads
+// the result into readLen bytes. This is the wire command the C#
+// TcAdsClient.ReadWrite(variableHandle, ...) sends and that PLC method calls
+// (TcRpcEnable) use.
+func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handle, readLen uint32, writeData []byte) []byte {
+	sym, ok := ss.lookupHandle(handle)
+	if !ok {
+		return buildReadWriteResponse(header, ads.InvalidIndexOffset, nil)
+	}
+
+	readBuf := make([]byte, readLen)
+	ss.mu.Lock()
+	var err ads.ErrorCode
+	switch {
+	case ss.OnReadWriteSymbol != nil:
+		err = ss.OnReadWriteSymbol(*sym, readBuf, writeData)
+	default:
+		// Fallback: write first (when there is data to write), then read.
+		if len(writeData) > 0 {
+			switch {
+			case ss.OnWriteSymbol != nil:
+				err = ss.OnWriteSymbol(*sym, writeData)
+			case ss.OnWrite != nil:
+				err = ss.OnWrite(sym.IndexGroup, sym.IndexOffset, writeData)
+			default:
+				err = ads.InvalidIndexOffset
+			}
+		}
+		if err == ads.NoError {
+			switch {
+			case ss.OnReadSymbol != nil:
+				err = ss.OnReadSymbol(*sym, readBuf)
+			case ss.OnRead != nil:
+				err = ss.OnRead(sym.IndexGroup, sym.IndexOffset, readBuf)
+			default:
+				err = ads.InvalidIndexOffset
+			}
+		}
+	}
+	ss.mu.Unlock()
+
+	// Fire on-change device notifications monitoring the symbol's address.
+	if err == ads.NoError && len(writeData) > 0 {
+		ss.checkNotifications(sym.IndexGroup, sym.IndexOffset)
+	}
+
+	return buildReadWriteResponse(header, err, readBuf)
+}
+
+func (ss *SymbolicServer) handleSymbolRelease(header *ams.Header, data []byte) []byte {
+	if len(data) < 4 {
+		return buildWriteResponse(header, ads.InvalidParameter)
+	}
+	ss.releaseHandle(binary.LittleEndian.Uint32(data[0:4]))
+	return buildWriteResponse(header, ads.NoError)
+}
+
+/* ===================== SYMBOL TABLE ===================== */
+
+// Symbols returns a snapshot list of all registered symbols, sorted by name
+// for deterministic output. The entries are copies, so the list is safe to
+// keep and iterate while the server mutates its table.
+func (ss *SymbolicServer) Symbols() []Symbol {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+
+	list := make([]Symbol, 0, len(ss.symbols))
+	for _, sym := range ss.symbols {
+		list = append(list, *sym)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	return list
+}
+
+// AddSymbol registers (or replaces, by name) a named symbol.
+func (ss *SymbolicServer) AddSymbol(sym Symbol) {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+	ss.symbols[sym.Name] = &sym
+}
+
+// RemoveSymbol deletes the symbol with the given name and releases any
+// outstanding handles for it. It reports whether the symbol existed.
+func (ss *SymbolicServer) RemoveSymbol(name string) bool {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+
+	sym, ok := ss.symbols[name]
+	if !ok {
+		return false
+	}
+	delete(ss.symbols, name)
+	for h, s := range ss.symHandles {
+		if s == sym {
+			delete(ss.symHandles, h)
+		}
+	}
+	return true
+}
+
+// ClearSymbols removes all symbols and releases all outstanding handles.
+func (ss *SymbolicServer) ClearSymbols() {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+	ss.symbols = make(map[string]*Symbol)
+	ss.symHandles = make(map[uint32]*Symbol)
+}
+
+// acquireHandle resolves a symbol name to a freshly assigned handle. Each
+// call hands out a new handle (mirroring the official behaviour); the caller
+// is expected to release it via ADSIGRP_SYM_RELEASEHND.
+func (ss *SymbolicServer) acquireHandle(name string) (uint32, bool) {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+
+	sym, ok := ss.symbols[name]
+	if !ok {
+		return 0, false
+	}
+	ss.nextSymbolHandle++
+	h := ss.nextSymbolHandle
+	ss.symHandles[h] = sym
+	return h, true
+}
+
+// lookupHandle resolves a handle to its symbol.
+func (ss *SymbolicServer) lookupHandle(handle uint32) (*Symbol, bool) {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+	sym, ok := ss.symHandles[handle]
+	return sym, ok
+}
+
+// releaseHandle frees a handle. Releasing an unknown handle is a no-op
+// (idempotent), so a client may safely release twice.
+func (ss *SymbolicServer) releaseHandle(handle uint32) {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+	delete(ss.symHandles, handle)
+}

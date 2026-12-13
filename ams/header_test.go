@@ -65,3 +65,9 @@ func TestHeaderEncodeDecode(t *testing.T) {
 		t.Errorf("InvokeID mismatch: %d != %d", original.InvokeID, decoded.InvokeID)
 	}
 }
+
+func TestDecodeTooShort(t *testing.T) {
+	if _, err := Decode(make([]byte, HeaderSize-1)); err == nil {
+		t.Error("Decode of a buffer shorter than the AMS header should fail")
+	}
+}

@@ -14,16 +14,23 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
   * ReadWrite
   * Read Device Info
   * Read State
+  * Write Control
+* ADS device notifications (AddDeviceNotification / DeleteDeviceNotification,
+  on-change and cyclic transmission modes)
+* Named symbol access via `SymbolicServer` (ADSIGRP_SYM_*: handle-by-name,
+  value-by-handle — read, write and read-write — release, info-by-name-ex)
+  and matching client helpers (see [Named symbols](#named-symbols))
 * Structured logging to:
 
   * Terminal
   * File
+* ADS client with a `TcAdsClient`-style API (see [Ads client](#ads-client))
 
 ## Open Points
 
-* ADS Symbol support
+* ADS symbol file upload/download (ADSIGRP_SYM_UPLOAD/DOWNLOAD) — name-based
+  symbol access itself is implemented (see `SymbolicServer`)
 * ADS router for standalone operation on linux
-* ADS client 
 
 ## Get started
 ```batch
@@ -33,6 +40,42 @@ cd ads-client
 go mod init ads-client
 go get github.com/PeterZerlauth/beckhoff
 ```
+
+## Router configuration
+
+The router reads its configuration from `settings.json` in the working
+directory. The layout follows the `appsettings.json` schema of the official
+Beckhoff `TwinCAT.Ads.TcpRouter` package, so the **same file works with both
+routers**:
+
+```json
+{
+  "AmsRouter": {
+    "Name": "MyLocalSystem",
+    "NetId": "192.168.1.20.1.1",
+    "TcpPort": 48898,
+    "RemoteConnections": [
+      {
+        "Name": "RemoteSystem1",
+        "Address": "192.168.1.21",
+        "NetId": "192.168.1.21.1.1",
+        "Type": "TCP_IP"
+      }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `Name` | Router name (informational). |
+| `NetId` | AMS NetId of this machine; all local devices share it. |
+| `TcpPort` | Optional AMS/TCP listen port; `0` or absent selects the standard port **48898** (`0xBF02`), matching the official router default. Remote connections are always reached on 48898 — the official route schema carries no per-route port. |
+| `RemoteConnections` | Other AMS systems reachable over TCP/IP. `Address` may be a hostname or an IP address. Entries with a `Type` other than `TCP_IP` are skipped, like the official router does. |
+
+Official files with extra sections (e.g. `Logging`) load as-is — unknown keys
+are ignored. If the router is configured with a non-default `TcpPort`, point
+clients and servers at it with `SetRouterAddress("host:port")` (see below).
 
 ## Example main
 ```go
@@ -62,7 +105,7 @@ func main() {
     srv.OnRead = func(indexGroup, indexOffset uint32, readData []byte) ads.ErrorCode {
     	srv.Log().Info("Ads Read", "ig", indexGroup, "io", indexOffset, "len", len(readData))
         if indexGroup == 1000 && indexOffset == 1 {
-            binary.LittleEndian.PutUint16(buf, 42)
+            binary.LittleEndian.PutUint16(readData, 42)
             return ads.NoError
         }
 
@@ -71,11 +114,13 @@ func main() {
 ```
 ## Ads write
 ```go
-    // Custom ads read
-    srv.OnRead = func(indexGroup, io uint32, readData []byte) ads.ErrorCode {
-    	srv.Log().Info("Ads Read", "ig", indexGroup, "io", indexOffset, "len", len(readData))
-        if indexGroup == 1000 && indexOffset == 1 {
-            binary.LittleEndian.PutUint16(readData, 42)
+    // Custom ads write
+    srv.OnWrite = func(indexGroup, indexOffset uint32, writeData []byte) ads.ErrorCode {
+        srv.Log().Info("Ads Write", "ig", indexGroup, "io", indexOffset, "len", len(writeData))
+        if indexGroup == 1000 && indexOffset == 1 && len(writeData) >= 2 {
+            // Example: handle the value the client is writing
+            value := binary.LittleEndian.Uint16(writeData)
+            srv.Log().Info("Ads Write value", "value", value)
             return ads.NoError
         }
 
@@ -85,7 +130,7 @@ func main() {
 ## Ads read/write
 ```go
 // Custom ADS ReadWrite
-srv.OnReadWrite = func(indexGroup, io uint32, readData []byte, writeData []byte) ads.ErrorCode {
+srv.OnReadWrite = func(indexGroup, indexOffset uint32, readData []byte, writeData []byte) ads.ErrorCode {
 	srv.Log().Info("Ads ReadWrite", "ig", indexGroup, "io", indexOffset, "readLen", len(readData), "writeLen", len(writeData))
 
 	if indexGroup == 1000 && indexOffset == 3 {
@@ -108,6 +153,258 @@ srv.OnReadWrite = func(indexGroup, io uint32, readData []byte, writeData []byte)
 }
 ```
 
+## Ads client
+
+The `client` package provides an ADS client modeled after Beckhoff's C#
+`TcAdsClient`. It connects through the local AMS router and supports the core
+data-access commands (read, write, read/write, state, device info, write
+control) plus raw and string "any" helpers.
+
+The client and router speak the official Beckhoff AMS/TCP wire protocol: the
+`PortConnect`/`PortClose` router handshake, the 6-byte AMS/TCP + 32-byte AMS
+header framing, the standard ADS command IDs and payloads, and the AMS state
+flags. As a result the client registers with — and can talk to — a standard
+TwinCAT AMS router, and the router accepts official ADS clients and servers.
+Following the official model, clients register with `UNFIXEDPORT` (port 0)
+and the router assigns them a free dynamic AMS port from the client range
+(32768–65534), together with the machine NetId that all local devices share;
+devices are told apart by their AMS port.
+
+```go
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"log"
+
+	"github.com/PeterZerlauth/beckhoff/client"
+)
+
+func main() {
+	c := client.NewClient()
+	defer c.Close()
+
+	// Connect to the ADS device through the local AMS router.
+	if err := c.Connect("192.168.1.20.1.1", 25000); err != nil {
+		log.Fatal(err)
+	}
+
+	// Read the identification and version number of the device.
+	info, err := c.ReadDeviceInfo()
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Device: %s v%d.%d.%d",
+		info.Name, info.Version.Major, info.Version.Minor, info.Version.Build)
+
+	// Read the state of the device.
+	state, err := c.ReadState()
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("AdsState: %d", state.AdsState)
+
+	// Read a value.
+	buf := make([]byte, 2)
+	if err := c.Read(1000, 1, buf); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Value: %d", binary.LittleEndian.Uint16(buf))
+
+	// Write a value, then read it back with a combined read/write.
+	if err := c.Write(1000, 5, []byte{0x78, 0x56, 0x34, 0x12}); err != nil {
+		log.Fatal(err)
+	}
+
+	// Server-side error codes are returned as *client.StatusError.
+	if err := c.Read(9999, 0, buf); err != nil {
+		var se *client.StatusError
+		if errors.As(err, &se) {
+			log.Printf("server returned error 0x%04X", uint32(se.Code))
+		}
+	}
+}
+```
+
+If the local router uses a non-default `TcpPort`, point the client at it
+before connecting (servers have the same `SetRouterAddress` method):
+
+```go
+c.SetRouterAddress("127.0.0.1:50000")
+```
+
+## Ads device notifications
+
+The client and server implement the official ADS device notification
+commands: `AddDeviceNotification` (0x0006), `DeleteDeviceNotification`
+(0x0007) and `DeviceNotification` (0x0008, the server push). Register a
+notification on an index group/offset and the server pushes samples whenever
+the data changes (`AdsTransServerOnCha`) or every cycle time
+(`AdsTransServerCycle`):
+
+```go
+// Register an on-change notification on a uint16 at (1000, 1).
+handle, err := c.AddDeviceNotification(1000, 1, 2,
+    ads.AdsTransServerOnCha, 0, 0,
+    func(n client.DeviceNotification) {
+        fmt.Printf("sample %d at %v: %v\n", n.Handle, n.Timestamp, n.Data)
+    })
+if err != nil {
+    log.Fatal(err)
+}
+defer c.DeleteDeviceNotification(handle)
+```
+
+Notes:
+
+* The handler runs on the client's reader goroutine — do not block on client
+  calls that await responses (Read, Write, ...) inside it.
+* Samples are pushed as an `AdsNotificationHeader` (handle, Windows FILETIME
+  timestamp, sample size, data); the client converts the timestamp to a
+  `time.Time` and hands over a copy of the data.
+* On-change detection compares each new sample against the last one sent;
+  writing the same value again does not push. The baseline is snapshotted
+  when the notification is registered.
+* `maxDelay`/`cycleTime` are sent in the wire's millisecond resolution.
+* Name-based registration (the C# `AddDeviceNotification("MAIN.nCounter", ...)`
+  overload) is available through `AddDeviceNotificationByName` when the server
+  is a `SymbolicServer` (see [Named symbols](#named-symbols)).
+
+## Named symbols
+
+A `SymbolicServer` wraps a normal `Server` and adds the official ADS symbol
+index groups, so clients can address variables **by name** instead of by raw
+index group/offset. Data access is served by the symbol callbacks when set
+(`OnReadSymbol`/`OnWriteSymbol`/`OnReadWriteSymbol`), otherwise by the wrapped
+server's `OnRead`/`OnWrite` at the symbol's address; every non-symbol command is
+handled by the wrapped server exactly as before.
+
+```go
+srv := server.NewSymbolicServer(25000, "My ADS Server")
+
+srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+    // ... serve (1,1), (1,5), ... as usual
+}
+
+// Map names onto the index group/offsets you already serve.
+srv.AddSymbol(server.Symbol{
+    Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5,
+    Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+})
+
+srv.Start()
+```
+
+Symbols are global server state, so registering them before `Start` (as above)
+is the normal path — there is no per-connection event, and every client sees
+the same symbol table. If you need a lifecycle hook instead — the Go
+counterpart of the C# `TcAdsService.OnInit`/`OnConnected` override — set
+`OnStart`; it runs once after `Start` has connected to the router (and never
+if the start fails):
+
+```go
+srv.OnStart = func() {
+    srv.AddSymbol(server.Symbol{
+        Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5,
+        Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+    })
+}
+srv.Start()
+```
+
+By default a symbol's data is served by the wrapped server's `OnRead`/`OnWrite`
+at the symbol's address. If you would rather handle symbol access explicitly —
+for example to serve symbols that have no index group/offset — set the symbol
+callbacks; when they are `nil` the server falls back to `OnRead`/`OnWrite`:
+
+```go
+srv.OnReadSymbol = func(sym server.Symbol, buf []byte) ads.ErrorCode {
+    // sym carries Name, IndexGroup, IndexOffset, Size, DataType, Type, Comment.
+    switch sym.Name {
+    case "MAIN.nCounter":
+        binary.LittleEndian.PutUint32(buf, counter)
+    default:
+        return ads.SymbolNotFound
+    }
+    return ads.NoError
+}
+srv.OnWriteSymbol = func(sym server.Symbol, data []byte) ads.ErrorCode {
+    // ... handle the write; on-change notifications for the symbol's
+    // address still fire.
+    return ads.NoError
+}
+
+// Read-write access in a single command (the C# ReadWrite(variableHandle,
+// ...) / PLC-method-call command on ADSIGRP_SYM_VALBYHND). When nil, the
+// server falls back to writing then reading with the callbacks above.
+srv.OnReadWriteSymbol = func(sym server.Symbol, readBuf, writeData []byte) ads.ErrorCode {
+    // ... apply the write, fill readBuf with the result
+    return ads.NoError
+}
+```
+
+The server answers `ADSIGRP_SYM_HNDBYNAME`, `ADSIGRP_SYM_VALBYHND` (Read,
+Write **and Read/Write**), `ADSIGRP_SYM_RELEASEHND` and `ADSIGRP_SYM_INFOBYNAMEEX`.
+On the client side:
+
+```go
+// Resolve metadata.
+info, err := c.SymbolInfoByName("MAIN.nCounter")
+
+// Read / write by name (handle → value → release, the official flow).
+buf, err := c.ReadByNameAny("MAIN.nCounter", 4)
+err = c.WriteByName("MAIN.nCounter", []byte{0x01, 0x00, 0x00, 0x00})
+
+// Read-write in one command (the C# ReadWrite(variableHandle, ...) overload).
+err = c.ReadWriteByName("MAIN.nCounter", readBuf, []byte{0x01, 0x00, 0x00, 0x00})
+err = c.ReadWriteByHandle(handle, readBuf, []byte{0x01, 0x00, 0x00, 0x00})
+
+// Read the value marshalled to a Go value matching the symbol's data type
+// (the C# AdsClient.ReadValue(ISymbol) counterpart): INT -> int16,
+// UDINT -> uint32, REAL -> float32, BOOL -> bool, STRING -> string;
+// types without a Go mapping come back as raw []byte.
+value, err := c.ReadValue(info) // info from SymbolInfoByName above
+
+// One-step resolve + read + marshal (the C# ReadValue(instancePath)
+// counterpart — TwinCAT symbol names are typically fully-qualified, e.g.
+// "MAIN.prog.var").
+value, err = c.ReadValueByName("MAIN.nCounter")
+
+// Typed variant with a compile-time type (the C# ReadValue<T>(ISymbol)
+// counterpart); a mismatched type is an error, not a panic.
+counter, err := c.ReadValueAs[uint32](info)
+
+// Typed variant resolved by name (the C# ReadValue<T>(instancePath)
+// counterpart).
+counter, err = c.ReadValueByNameAs[uint32]("MAIN.nCounter")
+
+// Lower-level handle access, if you want to reuse a handle across calls.
+handle, err := c.SymbolHandleByName("MAIN.nCounter")
+err = c.ReadByHandle(handle, buf)
+err = c.ReleaseSymbolHandle(handle)
+
+// Or let the client cache the handle for you: NewSymbol resolves the name
+// once, and every Read/Write/Value after the first costs a single round trip
+// instead of the three-round-trip handle flow.
+sym, err := c.NewSymbol("MAIN.nCounter")
+value, err = sym.Value()
+err = sym.Release() // free the server-side handle when done
+
+// Register a notification by name.
+handle, err = c.AddDeviceNotificationByName("MAIN.nCounter",
+    ads.AdsTransServerOnCha, 0, 0, func(n client.DeviceNotification) { ... })
+```
+
+`server.Symbol` and `client.SymbolInfo` are the same record, shared through
+the `symbol` package — which also holds the `AdsSymbolEntry` wire codec
+(`BuildEntry`/`ParseEntry`), the symbol-name wire format and the value
+marshalling (`DecodeValue`) — so symbol metadata is consistent between client
+and server.
+
+Symbol names are matched exactly (case-sensitive). A plain `Server` does not
+serve symbol commands; use `SymbolicServer` when you need name-based access.
+
 ## Contributing
 
 Contributions are welcome and appreciated — especially since this is an experimental ADS server implementation.
@@ -116,7 +413,7 @@ Contributions are welcome and appreciated — especially since this is an experi
 
 - Improve protocol compatibility with TwinCAT ADS
 - Add Linux/standalone AMS router
-- Implement missing ADS features (symbols support, notifications)
+- Implement missing ADS features (symbol file upload/download, SUMUP reads)
 - Extend client-side tooling for testing
 - Fix edge cases in packet parsing or error handling
 - Improve logging, debugging, and tracing

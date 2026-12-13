@@ -5,11 +5,17 @@ import (
 	"os"
 )
 
-// Coinfiguration 
+// Configuration. The layout matches the appsettings.json schema of the
+// official Beckhoff.TwinCAT.Ads.TcpRouter package, so the same file works
+// with both routers. Unknown official sections (e.g. "Logging") are ignored.
 type Config struct {
 	AmsRouter struct {
-		Name              string
-		NetId             string
+		Name  string
+		NetId string
+		// TcpPort is the port the router listens on for AMS/TCP traffic.
+		// Optional; 0 or absent selects the standard port (ams.RouterTcpPort,
+		// 48898), matching the official router default.
+		TcpPort           int
 		RemoteConnections []RemoteConnection
 	}
 }

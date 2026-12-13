@@ -1,0 +1,1053 @@
+// Package integration contains end-to-end tests that run the full stack —
+// router, server and client — together over real TCP connections.
+//
+// The router is started from a real settings.json (official TcpRouter schema)
+// on a non-default TcpPort, so these tests also cover the config-driven port
+// path end to end. The port must not be the standard 48898: go test runs
+// package binaries in parallel and the client package's tests bind that port.
+package integration
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
+	"github.com/PeterZerlauth/beckhoff/client"
+	"github.com/PeterZerlauth/beckhoff/logger"
+	"github.com/PeterZerlauth/beckhoff/router"
+	"github.com/PeterZerlauth/beckhoff/server"
+)
+
+const (
+	testNetId = "192.168.1.20.1.1"
+
+	// routerPort is the TCP port the test router listens on (official
+	// appsettings.json "TcpPort" setting). Deliberately not the standard
+	// 48898 — see the package doc.
+	routerPort = 48899
+
+	serverPort1 = 25000
+	serverPort2 = 25001
+)
+
+// startRouter writes an official-schema settings.json into a temp dir,
+// switches the test into it (router.Start reads ./settings.json) and starts
+// the router on the configured TcpPort.
+func startRouter(t *testing.T) {
+	t.Helper()
+
+	// The logger is a process-wide singleton; point it at a temp dir before
+	// the router or any server initialises it.
+	logger.GetLogger(t.TempDir(), 7)
+
+	dir := t.TempDir()
+	cfg := fmt.Sprintf(`{
+  "AmsRouter": {
+    "Name": "IntegrationTestRouter",
+    "NetId": %q,
+    "TcpPort": %d,
+    "RemoteConnections": []
+  }
+}`, testNetId, routerPort)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(cfg), 0o666); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
+	t.Chdir(dir)
+
+	r := router.NewRouter()
+	if err := r.Start(); err != nil {
+		t.Fatalf("start router: %v", err)
+	}
+	t.Cleanup(r.Stop)
+}
+
+// installTestData wires the fixed test-data callbacks used by both the plain
+// and the symbolic test servers:
+//
+//	(1,1) uint16  → value
+//	(1,3)         → ReadWrite doubling (read = write * 2)
+//	(1,5) uint32  → last written value
+//	(1,6) string  → last written string (16-byte buffer, NUL padded)
+//	(1,7) uint16  → last written value (writable symbol for notifications)
+//
+// Everything else returns SymbolNotFound.
+func installTestData(srv *server.Server, value uint16) {
+	var written uint32      // only touched from callbacks, which the server serialises
+	var writable uint16     // "
+	var writtenStr [16]byte // "
+
+	srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		switch {
+		case indexGroup == 1 && indexOffset == 1 && len(buf) >= 2:
+			binary.LittleEndian.PutUint16(buf, value)
+			return ads.NoError
+		case indexGroup == 1 && indexOffset == 5 && len(buf) >= 4:
+			binary.LittleEndian.PutUint32(buf, written)
+			return ads.NoError
+		case indexGroup == 1 && indexOffset == 6 && len(buf) >= len(writtenStr):
+			copy(buf, writtenStr[:])
+			return ads.NoError
+		case indexGroup == 1 && indexOffset == 7 && len(buf) >= 2:
+			binary.LittleEndian.PutUint16(buf, writable)
+			return ads.NoError
+		default:
+			return ads.SymbolNotFound
+		}
+	}
+	srv.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		switch {
+		case indexGroup == 1 && indexOffset == 5 && len(data) >= 4:
+			written = binary.LittleEndian.Uint32(data)
+			return ads.NoError
+		case indexGroup == 1 && indexOffset == 6 && len(data) <= len(writtenStr):
+			copy(writtenStr[:], data)
+			return ads.NoError
+		case indexGroup == 1 && indexOffset == 7 && len(data) >= 2:
+			writable = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		default:
+			return ads.SymbolNotFound
+		}
+	}
+	srv.OnReadWrite = func(indexGroup, indexOffset uint32, readData, writeData []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 3 && len(readData) >= 2 && len(writeData) >= 2 {
+			binary.LittleEndian.PutUint16(readData, binary.LittleEndian.Uint16(writeData)*2)
+			return ads.NoError
+		}
+		return ads.SymbolNotFound
+	}
+}
+
+// startServer starts an ADS server at the given AMS port with the fixed test
+// data (see installTestData).
+func startServer(t *testing.T, port uint16, name string, value uint16) *server.Server {
+	t.Helper()
+
+	srv := server.NewServer(port, name)
+	installTestData(srv, value)
+
+	srv.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start server %s: %v", name, err)
+	}
+	t.Cleanup(srv.Stop)
+	return srv
+}
+
+// startSymbolicServer starts a SymbolicServer at the given AMS port with the
+// fixed test data plus a set of named symbols mapping onto it:
+//
+//	MAIN.nValue     → (1,1) uint16  value
+//	MAIN.nCounter   → (1,5) uint32  last written value
+//	MAIN.sGreeting  → (1,6) string  last written string
+//	MAIN.nTrigger   → (1,7) uint16  writable (notifications)
+func startSymbolicServer(t *testing.T, port uint16, name string, value uint16) *server.SymbolicServer {
+	t.Helper()
+
+	ss := server.NewSymbolicServer(port, name)
+	installTestData(ss.Server, value)
+
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nValue", IndexGroup: 1, IndexOffset: 1,
+		Size: 2, DataType: ads.DtInt16, Type: "INT", Comment: "the value",
+	})
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5,
+		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+	})
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.sGreeting", IndexGroup: 1, IndexOffset: 6,
+		Size: 16, DataType: ads.DtString, Type: "STRING",
+	})
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nTrigger", IndexGroup: 1, IndexOffset: 7,
+		Size: 2, DataType: ads.DtInt16, Type: "INT",
+	})
+
+	ss.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := ss.Start(); err != nil {
+		t.Fatalf("start symbolic server %s: %v", name, err)
+	}
+	t.Cleanup(ss.Stop)
+	return ss
+}
+
+// connectClient connects a client to the device at the given AMS port
+// through the test router.
+func connectClient(t *testing.T, port uint16) *client.Client {
+	t.Helper()
+
+	c := client.NewClient()
+	c.SetTimeout(3 * time.Second)
+	c.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := c.Connect(testNetId, port); err != nil {
+		t.Fatalf("connect client to port %d: %v", port, err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// TestRouterServerClient is the headline end-to-end scenario: a router
+// started from a config file, an ADS server and a client talking to it over
+// TCP. It walks the full client API surface through the real stack.
+func TestRouterServerClient(t *testing.T) {
+	startRouter(t)
+	startServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	t.Run("ReadDeviceInfo", func(t *testing.T) {
+		info, err := c.ReadDeviceInfo()
+		if err != nil {
+			t.Fatalf("ReadDeviceInfo: %v", err)
+		}
+		if info.Name != "PLC-1" {
+			t.Errorf("Name = %q, want %q", info.Name, "PLC-1")
+		}
+		if info.Version.Major != 1 || info.Version.Minor != 2 || info.Version.Build != 3 {
+			t.Errorf("Version = %+v, want 1.2.3", info.Version)
+		}
+	})
+
+	t.Run("ReadState", func(t *testing.T) {
+		state, err := c.ReadState()
+		if err != nil {
+			t.Fatalf("ReadState: %v", err)
+		}
+		if state.AdsState != ads.STATE_RUN {
+			t.Errorf("AdsState = %d, want STATE_RUN (%d)", state.AdsState, ads.STATE_RUN)
+		}
+	})
+
+	t.Run("Read", func(t *testing.T) {
+		buf := make([]byte, 2)
+		if err := c.Read(1, 1, buf); err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if got := binary.LittleEndian.Uint16(buf); got != 42 {
+			t.Errorf("value = %d, want 42", got)
+		}
+	})
+
+	t.Run("WriteReadRoundTrip", func(t *testing.T) {
+		if err := c.Write(1, 5, []byte{0x78, 0x56, 0x34, 0x12}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		buf := make([]byte, 4)
+		if err := c.Read(1, 5, buf); err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if got := binary.LittleEndian.Uint32(buf); got != 0x12345678 {
+			t.Errorf("value = 0x%08X, want 0x12345678", got)
+		}
+	})
+
+	t.Run("ReadWrite", func(t *testing.T) {
+		read := make([]byte, 2)
+		write := []byte{0x15, 0x00} // 21
+		if err := c.ReadWrite(1, 3, read, write); err != nil {
+			t.Fatalf("ReadWrite: %v", err)
+		}
+		if got := binary.LittleEndian.Uint16(read); got != 42 {
+			t.Errorf("result = %d, want 42 (21 * 2)", got)
+		}
+	})
+
+	t.Run("WriteControlStateChange", func(t *testing.T) {
+		if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_STOP}); err != nil {
+			t.Fatalf("WriteControl STOP: %v", err)
+		}
+		state, err := c.ReadState()
+		if err != nil {
+			t.Fatalf("ReadState: %v", err)
+		}
+		if state.AdsState != ads.STATE_STOP {
+			t.Errorf("AdsState = %d, want STATE_STOP (%d)", state.AdsState, ads.STATE_STOP)
+		}
+
+		// Back to RUN, so later tests see the default state.
+		if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_RUN}); err != nil {
+			t.Fatalf("WriteControl RUN: %v", err)
+		}
+	})
+
+	t.Run("ServerErrorCode", func(t *testing.T) {
+		err := c.Read(9999, 0, make([]byte, 2))
+		var se *client.StatusError
+		if !errors.As(err, &se) {
+			t.Fatalf("err = %v, want *client.StatusError", err)
+		}
+		if se.Code != ads.SymbolNotFound {
+			t.Errorf("Code = 0x%04X, want SymbolNotFound (0x%04X)", uint32(se.Code), uint32(ads.SymbolNotFound))
+		}
+	})
+
+	t.Run("Addresses", func(t *testing.T) {
+		// Target side: the server's AMS port.
+		if addr := c.Address(); addr.Port != serverPort1 {
+			t.Errorf("Address().Port = %d, want %d", addr.Port, serverPort1)
+		}
+		if addr := c.Address(); addr.NetId.String() != testNetId {
+			t.Errorf("Address().NetId = %v, want %v", addr.NetId, testNetId)
+		}
+		// Source side: a router-assigned dynamic port.
+		addr := c.ClientAddress()
+		if addr.NetId.String() != testNetId {
+			t.Errorf("ClientAddress().NetId = %v, want %v", addr.NetId, testNetId)
+		}
+		if addr.Port < ams.AmsPortClientFirst || addr.Port > ams.AmsPortClientLast {
+			t.Errorf("ClientAddress().Port = %d, want %d-%d",
+				addr.Port, ams.AmsPortClientFirst, ams.AmsPortClientLast)
+		}
+	})
+}
+
+// TestMultipleServersMultipleClients verifies that one router hosts several
+// servers and several clients at once: every client reaches its own server,
+// gets a distinct router-assigned AMS port, and concurrent access is safe.
+func TestMultipleServersMultipleClients(t *testing.T) {
+	startRouter(t)
+	startServer(t, serverPort1, "PLC-1", 111)
+	startServer(t, serverPort2, "PLC-2", 222)
+
+	c1 := connectClient(t, serverPort1)
+	c2 := connectClient(t, serverPort1) // second client on the same server
+	c3 := connectClient(t, serverPort2)
+
+	// Every client gets a distinct AMS port from the dynamic range.
+	seen := make(map[uint16]bool, 3)
+	for i, c := range []*client.Client{c1, c2, c3} {
+		addr := c.ClientAddress()
+		if addr.Port < ams.AmsPortClientFirst || addr.Port > ams.AmsPortClientLast {
+			t.Errorf("client %d port %d outside dynamic range", i, addr.Port)
+		}
+		if seen[addr.Port] {
+			t.Errorf("client %d duplicate AMS port %d", i, addr.Port)
+		}
+		seen[addr.Port] = true
+	}
+
+	// Isolation: each client sees its own server's data and identity.
+	buf := make([]byte, 2)
+	if err := c1.Read(1, 1, buf); err != nil {
+		t.Fatalf("c1 read: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 111 {
+		t.Errorf("c1 value = %d, want 111", got)
+	}
+	if err := c3.Read(1, 1, buf); err != nil {
+		t.Fatalf("c3 read: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 222 {
+		t.Errorf("c3 value = %d, want 222", got)
+	}
+
+	info3, err := c3.ReadDeviceInfo()
+	if err != nil {
+		t.Fatalf("c3 ReadDeviceInfo: %v", err)
+	}
+	if info3.Name != "PLC-2" {
+		t.Errorf("c3 device = %q, want PLC-2", info3.Name)
+	}
+
+	// Concurrency: several clients hammering one server at the same time.
+	const rounds = 20
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2*rounds)
+	for _, c := range []*client.Client{c1, c2} {
+		wg.Add(1)
+		go func(c *client.Client) {
+			defer wg.Done()
+			for j := 0; j < rounds; j++ {
+				b := make([]byte, 2)
+				if err := c.Read(1, 1, b); err != nil {
+					errCh <- fmt.Errorf("read: %w", err)
+					return
+				}
+				if got := binary.LittleEndian.Uint16(b); got != 111 {
+					errCh <- fmt.Errorf("value = %d, want 111", got)
+					return
+				}
+				// Interleaved writes to a shared symbol must not corrupt
+				// concurrent readers of other symbols.
+				if err := c.Write(1, 5, []byte{byte(j), 0, 0, 0}); err != nil {
+					errCh <- fmt.Errorf("write: %w", err)
+					return
+				}
+			}
+		}(c)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+}
+
+// TestServerRestart verifies recovery through the router: when a server dies
+// its route disappears and reads fail; when a new server takes over the same
+// AMS port, the already-connected client keeps working without a reconnect,
+// because the router re-routes by NetId + AMS port.
+func TestServerRestart(t *testing.T) {
+	startRouter(t)
+	srv1 := startServer(t, serverPort1, "PLC-1", 42)
+
+	c := client.NewClient()
+	c.SetTimeout(time.Second) // short: the dead-server read must fail fast
+	c.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := c.Connect(testNetId, serverPort1); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	// Sanity: reads work against the live server.
+	buf := make([]byte, 2)
+	if err := c.Read(1, 1, buf); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 42 {
+		t.Fatalf("value = %d, want 42", got)
+	}
+
+	// Kill the server; its route vanishes from the router.
+	srv1.Stop()
+
+	// The next read must fail — and the client connection itself survives,
+	// because only the server side died.
+	if err := c.Read(1, 1, buf); err == nil {
+		t.Error("read against dead server should fail")
+	}
+	if !c.IsConnected() {
+		t.Error("IsConnected = false after server died, want true (router connection unaffected)")
+	}
+
+	// A new server takes over the same AMS port...
+	srv2 := startServer(t, serverPort1, "PLC-1-restarted", 77)
+	if srv2 == nil {
+		t.Fatal("startServer returned nil")
+	}
+
+	// ...and the SAME client keeps working — no reconnect needed.
+	if err := c.Read(1, 1, buf); err != nil {
+		t.Fatalf("read after server restart: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 77 {
+		t.Errorf("value = %d, want 77", got)
+	}
+
+	info, err := c.ReadDeviceInfo()
+	if err != nil {
+		t.Fatalf("ReadDeviceInfo after restart: %v", err)
+	}
+	if info.Name != "PLC-1-restarted" {
+		t.Errorf("device = %q, want PLC-1-restarted", info.Name)
+	}
+
+	// A fresh client works too.
+	c2 := connectClient(t, serverPort1)
+	if err := c2.Read(1, 1, buf); err != nil {
+		t.Fatalf("fresh client read: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 77 {
+		t.Errorf("fresh client value = %d, want 77", got)
+	}
+}
+
+// TestRouterUnreachable verifies that servers and clients fail cleanly (and
+// fast) when no router is listening.
+func TestRouterUnreachable(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	// Grab a port that is guaranteed closed: listen, note the address,
+	// release it immediately.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	deadAddr := ln.Addr().String()
+	ln.Close()
+
+	t.Run("ServerStartFails", func(t *testing.T) {
+		srv := server.NewServer(serverPort1, "Orphan")
+		srv.SetRouterAddress(deadAddr)
+		if err := srv.Start(); err == nil {
+			t.Error("server should fail to start without a router")
+			srv.Stop()
+		}
+	})
+
+	t.Run("ClientConnectFails", func(t *testing.T) {
+		c := client.NewClient()
+		c.SetTimeout(2 * time.Second)
+		c.SetRouterAddress(deadAddr)
+		err := c.Connect(testNetId, serverPort1)
+		if err == nil || !strings.Contains(err.Error(), "dial router") {
+			t.Errorf("Connect err = %v, want dial router error", err)
+		}
+		if c.IsConnected() {
+			t.Error("IsConnected = true after failed connect")
+		}
+	})
+}
+
+// TestDeviceNotifications verifies the complete notification flow over the
+// real stack: the client registers an on-change notification, the server
+// pushes samples (command 0x0008) when the monitored data is written, and
+// deleting the notification stops the stream.
+func TestDeviceNotifications(t *testing.T) {
+	startRouter(t)
+	startServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	notes := make(chan client.DeviceNotification, 16)
+	handle, err := c.AddDeviceNotification(1, 7, 2, ads.AdsTransServerOnCha, 0, 0,
+		func(n client.DeviceNotification) { notes <- n })
+	if err != nil {
+		t.Fatalf("AddDeviceNotification: %v", err)
+	}
+	if handle == 0 {
+		t.Fatal("notification handle = 0, want non-zero")
+	}
+
+	// Writing a new value must push one sample.
+	if err := c.Write(1, 7, []byte{0x39, 0x00}); err != nil { // 57
+		t.Fatalf("Write: %v", err)
+	}
+	select {
+	case n := <-notes:
+		if n.Handle != handle {
+			t.Errorf("Handle = %d, want %d", n.Handle, handle)
+		}
+		if len(n.Data) < 2 || binary.LittleEndian.Uint16(n.Data) != 57 {
+			t.Errorf("Data = % X, want sample 57", n.Data)
+		}
+		if n.Timestamp.IsZero() || n.Timestamp.Year() < 2020 {
+			t.Errorf("Timestamp = %v, want a sane time", n.Timestamp)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after write")
+	}
+
+	// Writing the same value again must NOT push (on-change semantics).
+	if err := c.Write(1, 7, []byte{0x39, 0x00}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	select {
+	case n := <-notes:
+		t.Fatalf("unexpected notification for unchanged value: % X", n.Data)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// A different value pushes again.
+	if err := c.Write(1, 7, []byte{0x3A, 0x00}); err != nil { // 58
+		t.Fatalf("Write: %v", err)
+	}
+	select {
+	case n := <-notes:
+		if len(n.Data) < 2 || binary.LittleEndian.Uint16(n.Data) != 58 {
+			t.Errorf("Data = % X, want sample 58", n.Data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after second write")
+	}
+
+	// Deleting the notification stops the stream.
+	if err := c.DeleteDeviceNotification(handle); err != nil {
+		t.Fatalf("DeleteDeviceNotification: %v", err)
+	}
+	if err := c.Write(1, 7, []byte{0x3B, 0x00}); err != nil { // 59
+		t.Fatalf("Write: %v", err)
+	}
+	select {
+	case n := <-notes:
+		t.Fatalf("notification received after delete: % X", n.Data)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// Deleting an unknown handle must surface the server's error code.
+	err = c.DeleteDeviceNotification(9999)
+	var se *client.StatusError
+	if !errors.As(err, &se) || se.Code != ads.InvalidParameter {
+		t.Errorf("delete unknown handle: err = %v, want InvalidParameter", err)
+	}
+}
+
+// TestDeviceNotificationCycle verifies the cycle transmission mode: samples
+// are pushed every cycle time without any writes in between.
+func TestDeviceNotificationCycle(t *testing.T) {
+	startRouter(t)
+	startServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	notes := make(chan client.DeviceNotification, 16)
+	_, err := c.AddDeviceNotification(1, 1, 2, ads.AdsTransServerCycle, 0, 100*time.Millisecond,
+		func(n client.DeviceNotification) { notes <- n })
+	if err != nil {
+		t.Fatalf("AddDeviceNotification: %v", err)
+	}
+
+	// Without any writes, at least two samples must arrive within 2 seconds.
+	seen := 0
+	deadline := time.After(2 * time.Second)
+	for seen < 2 {
+		select {
+		case n := <-notes:
+			if len(n.Data) < 2 || binary.LittleEndian.Uint16(n.Data) != 42 {
+				t.Errorf("cycle sample = % X, want 42", n.Data)
+			}
+			seen++
+		case <-deadline:
+			t.Fatalf("only %d cycle notifications in 2s, want >= 2", seen)
+		}
+	}
+}
+
+// TestAnyAccessHelpers verifies the client's "any" access helpers
+// (ReadAny/WriteAny/ReadAnyString/WriteAnyString — the C# raw byte and
+// string access without symbol type info) over the real stack.
+func TestAnyAccessHelpers(t *testing.T) {
+	startRouter(t)
+	startServer(t, serverPort1, "PLC-1", 42)
+	c := connectClient(t, serverPort1)
+
+	// ReadAny returns a fresh buffer with the raw bytes.
+	data, err := c.ReadAny(1, 1, 2)
+	if err != nil {
+		t.Fatalf("ReadAny: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(data); got != 42 {
+		t.Errorf("ReadAny value = %d, want 42", got)
+	}
+
+	// WriteAny + ReadAny round-trip on the uint32 symbol.
+	if err := c.WriteAny(1, 5, []byte{0xEF, 0xCD, 0xAB, 0x90}); err != nil {
+		t.Fatalf("WriteAny: %v", err)
+	}
+	data, err = c.ReadAny(1, 5, 4)
+	if err != nil {
+		t.Fatalf("ReadAny: %v", err)
+	}
+	if got := binary.LittleEndian.Uint32(data); got != 0x90ABCDEF {
+		t.Errorf("ReadAny value = 0x%08X, want 0x90ABCDEF", got)
+	}
+
+	// WriteAnyString + ReadAnyString round-trip on the string symbol; the
+	// read trims the NUL padding of the 16-byte buffer.
+	if err := c.WriteAnyString(1, 6, "HELLO"); err != nil {
+		t.Fatalf("WriteAnyString: %v", err)
+	}
+	s, err := c.ReadAnyString(1, 6, 16)
+	if err != nil {
+		t.Fatalf("ReadAnyString: %v", err)
+	}
+	if s != "HELLO" {
+		t.Errorf("ReadAnyString = %q, want HELLO", s)
+	}
+
+	// Reading an unknown symbol surfaces the server's error code.
+	if _, err := c.ReadAny(9999, 0, 4); err == nil {
+		t.Error("ReadAny on unknown symbol should fail")
+	}
+}
+
+// TestConnectAddressDirect verifies the ConnectAddress form (an explicit
+// ams.Address, mirroring C# Connect(AmsAddress)) rather than the NetId
+// string form used by Connect.
+func TestConnectAddressDirect(t *testing.T) {
+	startRouter(t)
+	startServer(t, serverPort1, "PLC-1", 42)
+
+	netid, err := ams.ParseNetId(testNetId)
+	if err != nil {
+		t.Fatalf("ParseNetId: %v", err)
+	}
+
+	c := client.NewClient()
+	c.SetTimeout(3 * time.Second)
+	c.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := c.ConnectAddress(ams.Address{NetId: netid, Port: serverPort1}); err != nil {
+		t.Fatalf("ConnectAddress: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	buf := make([]byte, 2)
+	if err := c.Read(1, 1, buf); err != nil {
+		t.Fatalf("read after ConnectAddress: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 42 {
+		t.Errorf("value = %d, want 42", got)
+	}
+}
+
+// TestServerCloseMethod verifies Server.Close — the lighter teardown as
+// opposed to Stop: it releases the server's route so reads fail, keeps the
+// client's own router connection up, and is safe to call repeatedly (the
+// fixture cleanup also calls Stop afterwards).
+func TestServerCloseMethod(t *testing.T) {
+	startRouter(t)
+	srv := startServer(t, serverPort1, "PLC-1", 42)
+
+	c := client.NewClient()
+	c.SetTimeout(time.Second) // short: the post-close read must fail fast
+	c.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := c.Connect(testNetId, serverPort1); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	buf := make([]byte, 2)
+	if err := c.Read(1, 1, buf); err != nil {
+		t.Fatalf("read before close: %v", err)
+	}
+
+	// Close releases the route: reads now fail (the router drops packets to
+	// a vanished destination), while the client's router connection stays up.
+	srv.Close()
+	if err := c.Read(1, 1, buf); err == nil {
+		t.Error("read after server Close should fail")
+	}
+	if !c.IsConnected() {
+		t.Error("IsConnected = false after server Close, want true")
+	}
+
+	// Close is idempotent; a second call (followed by Stop via the fixture
+	// cleanup) must not panic.
+	srv.Close()
+}
+
+// TestSymbolicServerEndToEnd verifies name-based symbol access over the full
+// stack: a SymbolicServer (router + server + client) resolved and read/written
+// by name, plus a device notification registered by symbol name.
+func TestSymbolicServerEndToEnd(t *testing.T) {
+	startRouter(t)
+	ss := startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	t.Run("SymbolInfoByName", func(t *testing.T) {
+		info, err := c.SymbolInfoByName("MAIN.nValue")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		if info.Name != "MAIN.nValue" || info.Type != "INT" || info.Comment != "the value" {
+			t.Errorf("info = %+v, want name/type/comment mismatch", info)
+		}
+		if info.IndexGroup != 1 || info.IndexOffset != 1 || info.Size != 2 || info.DataType != ads.DtInt16 {
+			t.Errorf("info = %+v, want (1,1) size 2 DtInt16", info)
+		}
+	})
+
+	t.Run("ReadByName", func(t *testing.T) {
+		buf, err := c.ReadByNameAny("MAIN.nValue", 2)
+		if err != nil {
+			t.Fatalf("ReadByName: %v", err)
+		}
+		if got := binary.LittleEndian.Uint16(buf); got != 42 {
+			t.Errorf("value = %d, want 42", got)
+		}
+	})
+
+	t.Run("WriteReadByNameRoundTrip", func(t *testing.T) {
+		if err := c.WriteByName("MAIN.nCounter", []byte{0xEF, 0xCD, 0xAB, 0x90}); err != nil {
+			t.Fatalf("WriteByName: %v", err)
+		}
+		buf, err := c.ReadByNameAny("MAIN.nCounter", 4)
+		if err != nil {
+			t.Fatalf("ReadByName: %v", err)
+		}
+		if got := binary.LittleEndian.Uint32(buf); got != 0x90ABCDEF {
+			t.Errorf("value = 0x%08X, want 0x90ABCDEF", got)
+		}
+	})
+
+	t.Run("WriteReadStringByName", func(t *testing.T) {
+		if err := c.WriteByName("MAIN.sGreeting", []byte("HELLO")); err != nil {
+			t.Fatalf("WriteByName: %v", err)
+		}
+		buf, err := c.ReadByNameAny("MAIN.sGreeting", 16)
+		if err != nil {
+			t.Fatalf("ReadByName: %v", err)
+		}
+		if got := strings.TrimRight(string(buf), "\x00"); got != "HELLO" {
+			t.Errorf("string = %q, want HELLO", got)
+		}
+	})
+
+	t.Run("ReadByNameUnknownSymbol", func(t *testing.T) {
+		_, err := c.ReadByNameAny("MAIN.missing", 2)
+		var se *client.StatusError
+		if !errors.As(err, &se) || se.Code != ads.SymbolNotFound {
+			t.Errorf("err = %v, want StatusError SymbolNotFound", err)
+		}
+	})
+
+	t.Run("NotificationByName", func(t *testing.T) {
+		notes := make(chan client.DeviceNotification, 4)
+		handle, err := c.AddDeviceNotificationByName("MAIN.nTrigger",
+			ads.AdsTransServerOnCha, 0, 0,
+			func(n client.DeviceNotification) { notes <- n })
+		if err != nil {
+			t.Fatalf("AddDeviceNotificationByName: %v", err)
+		}
+		if handle == 0 {
+			t.Fatal("notification handle = 0, want non-zero")
+		}
+		defer func() { _ = c.DeleteDeviceNotification(handle) }()
+
+		// Writing through the symbol must fire the on-change notification.
+		if err := c.WriteByName("MAIN.nTrigger", []byte{0x2A, 0x00}); err != nil {
+			t.Fatalf("WriteByName: %v", err)
+		}
+		select {
+		case n := <-notes:
+			if len(n.Data) < 2 || binary.LittleEndian.Uint16(n.Data) != 42 {
+				t.Errorf("sample = % X, want 42", n.Data)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no notification after named write")
+		}
+	})
+
+	t.Run("ReadWriteByNameFallback", func(t *testing.T) {
+		// Without OnReadWriteSymbol the server composes write-then-read from
+		// the symbol's address: write 0x12345678 to MAIN.nCounter at (1,5),
+		// then read it back in the same Read/Write command.
+		readBuf := make([]byte, 4)
+		if err := c.ReadWriteByName("MAIN.nCounter", readBuf, []byte{0x78, 0x56, 0x34, 0x12}); err != nil {
+			t.Fatalf("ReadWriteByName: %v", err)
+		}
+		if got := binary.LittleEndian.Uint32(readBuf); got != 0x12345678 {
+			t.Errorf("read value = 0x%08X, want 0x12345678", got)
+		}
+	})
+
+	t.Run("ReadWriteSymbolCallback", func(t *testing.T) {
+		// An explicit OnReadWriteSymbol serves the Read/Write command on
+		// ADSIGRP_SYM_VALBYHND — the PLC-method-call (TcRpcEnable) command.
+		var gotName string
+		ss.OnReadWriteSymbol = func(sym server.Symbol, readBuf, writeData []byte) ads.ErrorCode {
+			gotName = sym.Name
+			binary.LittleEndian.PutUint32(readBuf, binary.LittleEndian.Uint32(writeData)*2)
+			return ads.NoError
+		}
+		t.Cleanup(func() { ss.OnReadWriteSymbol = nil })
+
+		readBuf := make([]byte, 4)
+		if err := c.ReadWriteByName("MAIN.nValue", readBuf, []byte{0x15, 0x00, 0x00, 0x00}); err != nil {
+			t.Fatalf("ReadWriteByName: %v", err)
+		}
+		if gotName != "MAIN.nValue" {
+			t.Errorf("OnReadWriteSymbol sym.Name = %q, want MAIN.nValue", gotName)
+		}
+		if got := binary.LittleEndian.Uint32(readBuf); got != 42 {
+			t.Errorf("read value = %d, want 42 (21 * 2)", got)
+		}
+	})
+
+	t.Run("ReadValue", func(t *testing.T) {
+		// ReadValue marshals the symbol value to a Go value matching its
+		// data type — the counterpart of C# AdsClient.ReadValue(ISymbol).
+
+		// INT symbol -> int16.
+		info, err := c.SymbolInfoByName("MAIN.nValue")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		v, err := c.ReadValue(info)
+		if err != nil {
+			t.Fatalf("ReadValue: %v", err)
+		}
+		if i, ok := v.(int16); !ok || i != 42 {
+			t.Errorf("value = %v (%T), want int16(42)", v, v)
+		}
+
+		// UDINT symbol -> uint32.
+		if err := c.WriteByName("MAIN.nCounter", []byte{0x78, 0x56, 0x34, 0x12}); err != nil {
+			t.Fatalf("WriteByName: %v", err)
+		}
+		info, err = c.SymbolInfoByName("MAIN.nCounter")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		v, err = c.ReadValue(info)
+		if err != nil {
+			t.Fatalf("ReadValue: %v", err)
+		}
+		if u, ok := v.(uint32); !ok || u != 0x12345678 {
+			t.Errorf("value = %v (%T), want uint32(0x12345678)", v, v)
+		}
+
+		// STRING symbol -> string (NUL-terminated).
+		if err := c.WriteByName("MAIN.sGreeting", []byte("HELLO")); err != nil {
+			t.Fatalf("WriteByName: %v", err)
+		}
+		info, err = c.SymbolInfoByName("MAIN.sGreeting")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		v, err = c.ReadValue(info)
+		if err != nil {
+			t.Fatalf("ReadValue: %v", err)
+		}
+		if s, ok := v.(string); !ok || s != "HELLO" {
+			t.Errorf("value = %v (%T), want string HELLO", v, v)
+		}
+
+		// ReadValueByName resolves and marshals in one step.
+		v, err = c.ReadValueByName("MAIN.sGreeting")
+		if err != nil {
+			t.Fatalf("ReadValueByName: %v", err)
+		}
+		if s, ok := v.(string); !ok || s != "HELLO" {
+			t.Errorf("value = %v (%T), want string HELLO", v, v)
+		}
+
+		// ReadValueAs returns the value with a compile-time type.
+		nvInfo, err := c.SymbolInfoByName("MAIN.nValue")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		i, err := c.ReadValueAs[int16](nvInfo)
+		if err != nil {
+			t.Fatalf("ReadValueAs[int16]: %v", err)
+		}
+		if i != 42 {
+			t.Errorf("value = %d, want 42", i)
+		}
+
+		// A mismatched ReadValueAs type must fail, not panic.
+		if _, err := c.ReadValueAs[uint64](nvInfo); err == nil {
+			t.Error("ReadValueAs[uint64] on an INT symbol: err = nil, want error")
+		}
+
+		// ReadValueByNameAs reads by name with a compile-time type.
+		u32, err := c.ReadValueByNameAs[uint32]("MAIN.nCounter")
+		if err != nil {
+			t.Fatalf("ReadValueByNameAs[uint32]: %v", err)
+		}
+		if u32 != 0x12345678 {
+			t.Errorf("value = 0x%08X, want 0x12345678", u32)
+		}
+
+		// A mismatched ReadValueByNameAs type must fail, not panic.
+		if _, err := c.ReadValueByNameAs[int64]("MAIN.nCounter"); err == nil {
+			t.Error("ReadValueByNameAs[int64] on a UDINT symbol: err = nil, want error")
+		}
+
+		// An unknown symbol must fail with SymbolNotFound.
+		if _, err := c.ReadValue(&client.SymbolInfo{Name: "MAIN.missing", Size: 2}); err == nil {
+			t.Error("ReadValue(unknown) err = nil, want error")
+		}
+		if _, err := c.ReadValueByName("MAIN.missing"); err == nil {
+			t.Error("ReadValueByName(unknown) err = nil, want error")
+		}
+		if _, err := c.ReadValueByNameAs[uint32]("MAIN.missing"); err == nil {
+			t.Error("ReadValueByNameAs(unknown) err = nil, want error")
+		}
+	})
+}
+
+// TestStructSymbolEndToEnd reads a structured symbol — a fixed-layout struct
+// served as an opaque ADST_BIGTYPE blob — end to end: the server hands out the
+// struct's raw bytes at its address (via the OnRead fallback, no
+// OnReadSymbol), and the client resolves the symbol by name and decodes the
+// fields itself. Typed marshalling of structs is not implemented, so
+// ReadValue must return the raw bytes rather than fail or guess.
+func TestStructSymbolEndToEnd(t *testing.T) {
+	startRouter(t)
+
+	// The struct lives at (1,8): int16 X, int16 Y, uint32 serial — 8 bytes.
+	var point [8]byte
+	var negY int16 = -4
+	binary.LittleEndian.PutUint16(point[0:2], 3)
+	binary.LittleEndian.PutUint16(point[2:4], uint16(negY))
+	binary.LittleEndian.PutUint32(point[4:8], 0xDEADBEEF)
+
+	ss := server.NewSymbolicServer(serverPort1, "PLC-1")
+	ss.OnRead = func(group, offset uint32, buf []byte) ads.ErrorCode {
+		if group == 1 && offset == 8 && len(buf) >= len(point) {
+			copy(buf, point[:])
+			return ads.NoError
+		}
+		return ads.SymbolNotFound
+	}
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.stPoint", IndexGroup: 1, IndexOffset: 8,
+		Size: 8, DataType: ads.DtBigType, Type: "ST_POINT", Comment: "a struct",
+	})
+	ss.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := ss.Start(); err != nil {
+		t.Fatalf("start symbolic server: %v", err)
+	}
+	t.Cleanup(ss.Stop)
+
+	c := connectClient(t, serverPort1)
+
+	t.Run("SymbolInfo", func(t *testing.T) {
+		info, err := c.SymbolInfoByName("MAIN.stPoint")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		if info.Name != "MAIN.stPoint" || info.Type != "ST_POINT" || info.Comment != "a struct" {
+			t.Errorf("info = %+v, want name/type/comment mismatch", info)
+		}
+		if info.IndexGroup != 1 || info.IndexOffset != 8 || info.Size != 8 || info.DataType != ads.DtBigType {
+			t.Errorf("info = %+v, want (1,8) size 8 DtBigType", info)
+		}
+	})
+
+	t.Run("ReadStructFields", func(t *testing.T) {
+		buf, err := c.ReadByNameAny("MAIN.stPoint", 8)
+		if err != nil {
+			t.Fatalf("ReadByNameAny: %v", err)
+		}
+		if len(buf) != 8 {
+			t.Fatalf("read %d bytes, want 8", len(buf))
+		}
+		if x := int16(binary.LittleEndian.Uint16(buf[0:2])); x != 3 {
+			t.Errorf("X = %d, want 3", x)
+		}
+		if y := int16(binary.LittleEndian.Uint16(buf[2:4])); y != -4 {
+			t.Errorf("Y = %d, want -4", y)
+		}
+		if serial := binary.LittleEndian.Uint32(buf[4:8]); serial != 0xDEADBEEF {
+			t.Errorf("serial = 0x%08X, want 0xDEADBEEF", serial)
+		}
+	})
+
+	t.Run("ReadValueRawBytes", func(t *testing.T) {
+		// A BIGTYPE symbol has no Go mapping: ReadValue must hand back the
+		// raw bytes, and a struct-typed ReadValueAs must report the mismatch
+		// instead of pretending to decode.
+		info, err := c.SymbolInfoByName("MAIN.stPoint")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		v, err := c.ReadValue(info)
+		if err != nil {
+			t.Fatalf("ReadValue: %v", err)
+		}
+		raw, ok := v.([]byte)
+		if !ok {
+			t.Fatalf("value = %T, want []byte", v)
+		}
+		if !bytes.Equal(raw, point[:]) {
+			t.Errorf("value = % X, want % X", raw, point)
+		}
+		if _, err := c.ReadValueAs[uint64](info); err == nil {
+			t.Error("ReadValueAs[uint64] on a BIGTYPE symbol: err = nil, want error")
+		}
+	})
+}

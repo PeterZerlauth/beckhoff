@@ -48,6 +48,19 @@ func TestParseNetId_Invalid(t *testing.T) {
 	}
 }
 
+func TestNetIdFromBytes(t *testing.T) {
+	var n NetId
+	n.FromBytes([]byte{9, 8, 7, 6, 5, 4})
+
+	want := NetId{9, 8, 7, 6, 5, 4}
+	if n != want {
+		t.Errorf("FromBytes = %v, want %v", n, want)
+	}
+	if got := n.String(); got != "9.8.7.6.5.4" {
+		t.Errorf("String = %q, want %q", got, "9.8.7.6.5.4")
+	}
+}
+
 func TestNetId_String(t *testing.T) {
 	tests := []struct {
 		input    NetId
