@@ -353,8 +353,8 @@ func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 //	Index Offset     4 bytes
 //	Length           4 bytes
 //	TransMode        4 bytes   (ADSTRANSMODE)
-//	Max Delay        4 bytes   (ms; advisory, see below)
-//	Cycle Time       4 bytes   (ms; SERVERCYCLE only)
+//	Max Delay        4 bytes   (100ns ticks; advisory)
+//	Cycle Time       4 bytes   (100ns ticks; SERVERCYCLE only)
 //	reserved        16 bytes   (must be zero; not enforced)
 //
 // The response carries the result code and the notification handle. Samples
@@ -375,15 +375,20 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 	// settings as value * 10000 — so convert to milliseconds here.
 	cycleMS := binary.LittleEndian.Uint32(req[20:24]) / 10000
 
-	if length == 0 || length > ams.MaxPacketSize {
+	if length == 0 {
 		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
+	}
+	if length > ams.MaxPacketSize {
+		// Official code for an oversized notification: "notification size
+		// too large" (ADSERR_DEVICE_INVALIDWATCHSIZE).
+		return buildAddNotificationResponse(header, ads.DeviceInvalidWatchsize, 0)
 	}
 
 	switch transMode {
 	case ads.AdsTransNoTrans, ads.AdsTransServerCycle, ads.AdsTransServerOnCha:
 	default:
 		// Client-driven modes are not supported by this server.
-		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
+		return buildAddNotificationResponse(header, ads.DeviceTransModeNotSupported, 0)
 	}
 	if transMode == ads.AdsTransServerCycle && cycleMS == 0 {
 		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
@@ -442,7 +447,9 @@ func (s *Server) handleDeleteDeviceNotification(header *ams.Header, req []byte) 
 	handle := binary.LittleEndian.Uint32(req[0:4])
 
 	if !s.deleteNotification(handle) {
-		return buildDeleteNotificationResponse(header, ads.DeviceInvalidSize)
+		// Official code for a stale or unknown notification handle:
+		// "notification handle is invalid" (ADSERR_DEVICE_NOTIFYHNDINVALID).
+		return buildDeleteNotificationResponse(header, ads.DeviceNotifyHandleInvalid)
 	}
 
 	s.log.Info("Device notification deleted", "handle", handle)

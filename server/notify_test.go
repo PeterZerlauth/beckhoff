@@ -348,12 +348,13 @@ func TestNotificationPushFailureDeletesNotification(t *testing.T) {
 	// notification so it cannot leak.
 	handle(t, srv, buildReq(ads.CmdWrite, 2, writePayload(1, 7, []byte{1, 0})))
 
-	// The handle is gone: deleting it reports DeviceInvalidSize.
+	// The handle is gone: deleting it reports the official
+	// DeviceNotifyHandleInvalid.
 	var del [4]byte
 	binary.LittleEndian.PutUint32(del[:], h)
 	_, delBody := handle(t, srv, buildReq(ads.CmdDeleteNotification, 3, del[:]))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceInvalidSize {
-		t.Errorf("delete result = 0x%04X, want DeviceInvalidSize", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceNotifyHandleInvalid {
+		t.Errorf("delete result = 0x%04X, want DeviceNotifyHandleInvalid", uint32(code))
 	}
 }
 
@@ -580,8 +581,8 @@ func TestNotificationBySymbolHandle(t *testing.T) {
 	handleSym(t, ss, buildReq(ads.CmdWrite, 4,
 		wPayload(ads.IgrpSymReleaseHandle, 0, le32(symHandle))))
 	_, delBody := handle(t, ss.Server, buildReq(ads.CmdDeleteNotification, 5, le32(notifHandle)))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceInvalidSize {
-		t.Errorf("delete after release = 0x%04X, want DeviceInvalidSize", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceNotifyHandleInvalid {
+		t.Errorf("delete after release = 0x%04X, want DeviceNotifyHandleInvalid", uint32(code))
 	}
 	handle(t, ss.Server, buildReq(ads.CmdWrite, 6, writePayload(1, 7, []byte{0x3A, 0x00})))
 	fr.expectNoFrame(t, 200*time.Millisecond)
@@ -618,8 +619,8 @@ func TestNotificationBySymbolHandleRemovedSymbol(t *testing.T) {
 	}
 
 	_, delBody := handle(t, ss.Server, buildReq(ads.CmdDeleteNotification, 3, le32(notifHandle)))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceInvalidSize {
-		t.Errorf("delete after remove = 0x%04X, want DeviceInvalidSize", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceNotifyHandleInvalid {
+		t.Errorf("delete after remove = 0x%04X, want DeviceNotifyHandleInvalid", uint32(code))
 	}
 }
 

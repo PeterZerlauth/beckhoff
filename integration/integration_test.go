@@ -575,11 +575,12 @@ func TestDeviceNotifications(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	// Deleting an unknown handle must surface the server's error code.
+	// Deleting an unknown handle must surface the server's error code —
+	// the official DeviceNotifyHandleInvalid.
 	err = c.DeleteDeviceNotification(9999)
 	var se *client.StatusError
-	if !errors.As(err, &se) || se.Code != ads.DeviceInvalidSize {
-		t.Errorf("delete unknown handle: err = %v, want DeviceInvalidSize", err)
+	if !errors.As(err, &se) || se.Code != ads.DeviceNotifyHandleInvalid {
+		t.Errorf("delete unknown handle: err = %v, want DeviceNotifyHandleInvalid", err)
 	}
 }
 

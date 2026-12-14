@@ -147,15 +147,19 @@ func TestHandlePacketAddDeviceNotification(t *testing.T) {
 	})
 
 	t.Run("InvalidRequests", func(t *testing.T) {
-		invalid := map[string][]byte{
-			"too short":       buildReq(ads.CmdAddNotification, 1, make([]byte, 20)),
-			"zero length":     notifReq(1000, 1, 0, ads.AdsTransServerOnCha, 0, 0),
-			"client cycle":    notifReq(1000, 1, 2, ads.AdsTransClientCycle, 0, 0),
-			"unknown mode":    notifReq(1000, 1, 2, ads.AdsTransMode(9), 0, 0),
-			"cycle time zero": notifReq(1000, 1, 2, ads.AdsTransServerCycle, 0, 0),
+		invalid := map[string]struct {
+			req  []byte
+			want ads.ErrorCode
+		}{
+			"too short":       {buildReq(ads.CmdAddNotification, 1, make([]byte, 20)), ads.DeviceInvalidSize},
+			"zero length":     {notifReq(1000, 1, 0, ads.AdsTransServerOnCha, 0, 0), ads.DeviceInvalidSize},
+			"oversized":       {notifReq(1000, 1, ams.MaxPacketSize+1, ads.AdsTransServerOnCha, 0, 0), ads.DeviceInvalidWatchsize},
+			"client cycle":    {notifReq(1000, 1, 2, ads.AdsTransClientCycle, 0, 0), ads.DeviceTransModeNotSupported},
+			"unknown mode":    {notifReq(1000, 1, 2, ads.AdsTransMode(9), 0, 0), ads.DeviceTransModeNotSupported},
+			"cycle time zero": {notifReq(1000, 1, 2, ads.AdsTransServerCycle, 0, 0), ads.DeviceInvalidSize},
 		}
-		for name, req := range invalid {
-			resp, err := srv.HandlePacket(req)
+		for name, tt := range invalid {
+			resp, err := srv.HandlePacket(tt.req)
 			if err != nil {
 				t.Errorf("%s: HandlePacket: %v", name, err)
 				continue
@@ -164,8 +168,8 @@ func TestHandlePacketAddDeviceNotification(t *testing.T) {
 			if h.CommandID != ads.CmdAddNotification {
 				t.Errorf("%s: CommandID = 0x%04X, want 0x%04X", name, h.CommandID, ads.CmdAddNotification)
 			}
-			if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
-				t.Errorf("%s: result = 0x%04X, want DeviceInvalidSize", name, got)
+			if got := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); got != tt.want {
+				t.Errorf("%s: result = 0x%04X, want 0x%04X", name, uint32(got), uint32(tt.want))
 			}
 			if got := binary.LittleEndian.Uint32(body[4:8]); got != 0 {
 				t.Errorf("%s: handle = %d, want 0", name, got)
@@ -188,29 +192,35 @@ func TestHandlePacketDeleteDeviceNotification(t *testing.T) {
 		t.Errorf("result = 0x%04X, want NoError", got)
 	}
 
-	// Deleting the same handle again must fail.
+	// Deleting the same handle again must fail with the official
+	// "notification handle is invalid" code.
 	resp, err := srv.HandlePacket(buildReq(ads.CmdDeleteNotification, 5, delReq[:]))
 	if err != nil {
 		t.Fatalf("second delete: %v", err)
 	}
 	_, delBody2 := parseResp(t, resp)
-	if got := binary.LittleEndian.Uint32(delBody2[0:4]); got != uint32(ads.DeviceInvalidSize) {
-		t.Errorf("second delete result = 0x%04X, want DeviceInvalidSize", got)
+	if got := binary.LittleEndian.Uint32(delBody2[0:4]); got != uint32(ads.DeviceNotifyHandleInvalid) {
+		t.Errorf("second delete result = 0x%04X, want DeviceNotifyHandleInvalid", got)
 	}
 
-	// Unknown handle and too-short request are rejected the same way.
-	for name, req := range map[string][]byte{
-		"unknown handle": buildReq(ads.CmdDeleteNotification, 6, []byte{0xFF, 0xFF, 0, 0}),
-		"too short":      buildReq(ads.CmdDeleteNotification, 7, nil),
-	} {
-		resp, err := srv.HandlePacket(req)
-		if err != nil {
-			t.Fatalf("%s: HandlePacket: %v", name, err)
-		}
-		_, body := parseResp(t, resp)
-		if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
-			t.Errorf("%s: result = 0x%04X, want DeviceInvalidSize", name, got)
-		}
+	// An unknown handle reports the same official code.
+	resp, err = srv.HandlePacket(buildReq(ads.CmdDeleteNotification, 6, []byte{0xFF, 0xFF, 0, 0}))
+	if err != nil {
+		t.Fatalf("unknown handle: HandlePacket: %v", err)
+	}
+	_, body = parseResp(t, resp)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceNotifyHandleInvalid) {
+		t.Errorf("unknown handle result = 0x%04X, want DeviceNotifyHandleInvalid", got)
+	}
+
+	// A too-short request is a size problem and keeps the size code.
+	resp, err = srv.HandlePacket(buildReq(ads.CmdDeleteNotification, 7, nil))
+	if err != nil {
+		t.Fatalf("too short: HandlePacket: %v", err)
+	}
+	_, body = parseResp(t, resp)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("too short result = 0x%04X, want DeviceInvalidSize", got)
 	}
 }
 

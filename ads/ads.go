@@ -32,26 +32,125 @@ const (
 )
 
 // ErrorCode holds the official ADS error codes, named exactly like the
-// Beckhoff.TwinCAT.Ads AdsErrorCode enum so errors line up with TwinCAT
-// tooling. Beware the naming surprises: 0x0705 is DeviceInvalidSize (not
-// "invalid parameter"), 0x070C is DeviceNotFound, and the official
-// AccessDenied (30) is a global error, not 0x0706.
+// Beckhoff.TwinCAT.Ads AdsErrorCode enum (the C++ ADSERR_/ROUTERERR_/ERR_
+// macros) so errors line up with TwinCAT tooling; the authoritative table is
+// the "ADS return codes" page of the TwinCAT information architecture. Beware
+// the naming surprises: 0x0705 is DeviceInvalidSize (not "invalid parameter"),
+// 0x070C is DeviceNotFound, and the official AccessDenied (30) is a global
+// error, not 0x0706.
 type ErrorCode uint32
 
 const (
-	NoError ErrorCode = 0x0000
+	// Global error codes (0x0000...): AMS routing and stack level, produced
+	// by the router and the AMS layer.
+	NoError               ErrorCode = 0x0000 // ERR_NOERROR
+	InternalError         ErrorCode = 0x0001 // ERR_INTERNAL
+	NoRTime               ErrorCode = 0x0002 // ERR_NORTIME
+	LockedMemoryError     ErrorCode = 0x0003 // ERR_ALLOCLOCKEDMEM
+	MailBoxError          ErrorCode = 0x0004 // ERR_INSERTMAILBOX
+	WrongHMsg             ErrorCode = 0x0005 // ERR_WRONGRECEIVEHMSG
+	TargetPortNotFound    ErrorCode = 0x0006 // ERR_TARGETPORTNOTFOUND
+	TargetMachineNotFound ErrorCode = 0x0007 // ERR_TARGETMACHINENOTFOUND
+	UnknownCommandID      ErrorCode = 0x0008 // ERR_UNKNOWNCMDID
+	BadTaskID             ErrorCode = 0x0009 // ERR_BADTASKID
+	NoIO                  ErrorCode = 0x000A // ERR_NOIO
+	UnknownAmsCommand     ErrorCode = 0x000B // ERR_UNKNOWNAMSCMD
+	Win32Error            ErrorCode = 0x000C // ERR_WIN32ERROR
+	PortNotConnected      ErrorCode = 0x000D // ERR_PORTNOTCONNECTED
+	InvalidAmsLength      ErrorCode = 0x000E // ERR_INVALIDAMSLENGTH
+	InvalidAmsNetID       ErrorCode = 0x000F // ERR_INVALIDAMSNETID
+	LowInstallLevel       ErrorCode = 0x0010 // ERR_LOWINSTLEVEL
+	NoDebug               ErrorCode = 0x0011 // ERR_NODEBUGINTAVAILABLE
+	PortDisabled          ErrorCode = 0x0012 // ERR_PORTDISABLED
+	PortConnected         ErrorCode = 0x0013 // ERR_PORTALREADYCONNECTED
+	AmsSyncWin32Error     ErrorCode = 0x0014 // ERR_AMSSYNC_W32ERROR
+	SyncTimeOut           ErrorCode = 0x0015 // ERR_AMSSYNC_TIMEOUT
+	AmsSyncAmsError       ErrorCode = 0x0016 // ERR_AMSSYNC_AMSERROR
+	AmsSyncNoIndexMap     ErrorCode = 0x0017 // ERR_AMSSYNC_NOINDEXINMAP
+	InvalidAmsPort        ErrorCode = 0x0018 // ERR_INVALIDAMSPORT
+	NoMemory              ErrorCode = 0x0019 // ERR_NOMEMORY
+	TCPSendError          ErrorCode = 0x001A // ERR_TCPSEND
+	HostUnreachable       ErrorCode = 0x001B // ERR_HOSTUNREACHABLE
+	AmsInvalidFragment    ErrorCode = 0x001C // ERR_INVALIDAMSFRAGMENT
+	TlsSendError          ErrorCode = 0x001D // ERR_TLSSEND
+	AccessDenied          ErrorCode = 0x001E // ERR_ACCESSDENIED (secure ADS)
 
-	// Device errors — the 0x0700 (1792, DeviceError) block.
-	DeviceInvalidGroup  ErrorCode = 0x0702
-	DeviceInvalidOffset ErrorCode = 0x0703
-	DeviceInvalidSize   ErrorCode = 0x0705
-	DeviceInvalidData   ErrorCode = 0x0706
-	DeviceNotReady      ErrorCode = 0x0707
-	DeviceBusy          ErrorCode = 0x0708
-	DeviceNotFound      ErrorCode = 0x070C
+	// Router error codes (0x0500...): internal to the AMS router.
+	NoLockedMemory        ErrorCode = 0x0500 // ROUTERERR_NOLOCKEDMEMORY
+	ResizeMemory          ErrorCode = 0x0501 // ROUTERERR_RESIZEMEMORY
+	MailboxFull           ErrorCode = 0x0502 // ROUTERERR_MAILBOXFULL
+	DebugBoxFull          ErrorCode = 0x0503 // ROUTERERR_DEBUGBOXFULL
+	UnknownPortType       ErrorCode = 0x0504 // ROUTERERR_UNKNOWNPORTTYPE
+	RouterNotInitialized  ErrorCode = 0x0505 // ROUTERERR_NOTINITIALIZED
+	PortAlreadyInUse      ErrorCode = 0x0506 // ROUTERERR_PORTALREADYINUSE
+	PortNotRegistered     ErrorCode = 0x0507 // ROUTERERR_NOTREGISTERED
+	NoMoreQueues          ErrorCode = 0x0508 // ROUTERERR_NOMOREQUEUES
+	InvalidPort           ErrorCode = 0x0509 // ROUTERERR_INVALIDPORT
+	RouterNotActive       ErrorCode = 0x050A // ROUTERERR_NOTACTIVATED
+	RouterFragmentBoxFull ErrorCode = 0x050B // ROUTERERR_FRAGMENTBOXFULL
+	RouterFragmentTimeout ErrorCode = 0x050C // ROUTERERR_FRAGMENTTIMEOUT
+	RouterPortToBeRemoved ErrorCode = 0x050D // ROUTERERR_TOBEREMOVED
 
-	// Symbol errors.
-	DeviceSymbolNotFound ErrorCode = 0x0710
+	// Device error codes (0x0700 (1792, DeviceError) ... 0x0723): returned by
+	// ADS devices, i.e. servers like the ones in this module. The license
+	// codes (0x0724...) and platform-specific ones are omitted as not
+	// applicable.
+	DeviceError                 ErrorCode = 0x0700
+	DeviceServiceNotSupported   ErrorCode = 0x0701
+	DeviceInvalidGroup          ErrorCode = 0x0702
+	DeviceInvalidOffset         ErrorCode = 0x0703
+	DeviceInvalidAccess         ErrorCode = 0x0704 // read or write not permitted
+	DeviceInvalidSize           ErrorCode = 0x0705 // parameter size not correct
+	DeviceInvalidData           ErrorCode = 0x0706
+	DeviceNotReady              ErrorCode = 0x0707
+	DeviceBusy                  ErrorCode = 0x0708
+	DeviceInvalidContext        ErrorCode = 0x0709
+	DeviceNoMemory              ErrorCode = 0x070A
+	DeviceInvalidParam          ErrorCode = 0x070B
+	DeviceNotFound              ErrorCode = 0x070C // not found (files, ...)
+	DeviceSyntaxError           ErrorCode = 0x070D
+	DeviceIncompatible          ErrorCode = 0x070E
+	DeviceExists                ErrorCode = 0x070F
+	DeviceSymbolNotFound        ErrorCode = 0x0710
+	DeviceSymbolVersionInvalid  ErrorCode = 0x0711
+	DeviceInvalidState          ErrorCode = 0x0712
+	DeviceTransModeNotSupported ErrorCode = 0x0713
+	DeviceNotifyHandleInvalid   ErrorCode = 0x0714
+	DeviceClientUnknown         ErrorCode = 0x0715
+	DeviceNoMoreHandles         ErrorCode = 0x0716
+	DeviceInvalidWatchsize      ErrorCode = 0x0717 // notification size too large
+	DeviceNotInitialized        ErrorCode = 0x0718
+	DeviceTimeOut               ErrorCode = 0x0719
+	DeviceNoInterface           ErrorCode = 0x071A
+	DeviceInvalidInterface      ErrorCode = 0x071B
+	DeviceInvalidCLSID          ErrorCode = 0x071C
+	DeviceInvalidObjectID       ErrorCode = 0x071D
+	DeviceRequestIsPending      ErrorCode = 0x071E
+	DeviceRequestIsAborted      ErrorCode = 0x071F
+	DeviceSignalWarning         ErrorCode = 0x0720
+	DeviceInvalidArrayIndex     ErrorCode = 0x0721
+	DeviceSymbolNotActive       ErrorCode = 0x0722
+	DeviceAccessDenied          ErrorCode = 0x0723
+
+	// Client error codes (0x0740...): produced by the ADS client stack.
+	ClientError             ErrorCode = 0x0740
+	ClientInvalidParameter  ErrorCode = 0x0741
+	ClientListEmpty         ErrorCode = 0x0742
+	ClientVariableInUse     ErrorCode = 0x0743
+	ClientDuplicateInvokeID ErrorCode = 0x0744
+	ClientSyncTimeOut       ErrorCode = 0x0745
+	ClientW32Error          ErrorCode = 0x0746
+	ClientTimeoutInvalid    ErrorCode = 0x0747
+	ClientPortNotOpen       ErrorCode = 0x0748
+	ClientNoAmsAddr         ErrorCode = 0x0749
+	// (0x074A...0x074F are unassigned.)
+	ClientSyncInternal     ErrorCode = 0x0750
+	ClientAddHash          ErrorCode = 0x0751
+	ClientRemoveHash       ErrorCode = 0x0752
+	ClientNoMoreSymbols    ErrorCode = 0x0753
+	ClientSyncResInvalid   ErrorCode = 0x0754
+	ClientSyncPortLocked   ErrorCode = 0x0755
+	ClientRequestCancelled ErrorCode = 0x0756
 )
 
 type ADSState uint16
