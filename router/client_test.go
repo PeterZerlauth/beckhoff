@@ -17,7 +17,7 @@ func TestReadPacketErrorPaths(t *testing.T) {
 		conn, peer := net.Pipe()
 		c := NewClient(conn, NewRouter())
 		peer.Close() // the reader now sees EOF
-		if _, _, _, err := c.readPacket(); err == nil {
+		if _, _, err := c.readPacket(); err == nil {
 			t.Error("readPacket on closed connection should fail")
 		}
 	})
@@ -32,7 +32,7 @@ func TestReadPacketErrorPaths(t *testing.T) {
 		binary.LittleEndian.PutUint32(hdr[2:6], ams.MaxPacketSize+1)
 		go peer.Write(hdr[:])
 
-		if _, _, _, err := c.readPacket(); err == nil {
+		if _, _, err := c.readPacket(); err == nil {
 			t.Error("readPacket with oversized length should fail")
 		}
 	})
@@ -50,7 +50,7 @@ func TestReadPacketErrorPaths(t *testing.T) {
 			peer.Close()
 		}()
 
-		if _, _, _, err := c.readPacket(); err == nil {
+		if _, _, err := c.readPacket(); err == nil {
 			t.Error("readPacket with truncated body should fail")
 		}
 	})

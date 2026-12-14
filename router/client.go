@@ -44,10 +44,11 @@ func (c *Client) RunWithoutRegister() {
 	c.readLoop()
 }
 
-// readPacket reads one AMS/TCP frame: the 6-byte header (command word +
-// LE32 length) followed by length bytes of body. It returns the command
-// word, the raw header and the body.
-func (c *Client) readPacket() (command uint16, header []byte, body []byte, err error) {
+// readPacket reads one AMS/TCP frame into a single pooled buffer: the
+// 6-byte header (command word + LE32 length) followed by length bytes of
+// body. It returns the command word and the whole frame, header included.
+// The caller owns frame and recycles it with ams.PutBuffer.
+func (c *Client) readPacket() (command uint16, frame []byte, err error) {
 	var tcp [ams.TcpHeaderSize]byte
 	if _, err = io.ReadFull(c.conn, tcp[:]); err != nil {
 		return
@@ -56,58 +57,65 @@ func (c *Client) readPacket() (command uint16, header []byte, body []byte, err e
 	command = binary.LittleEndian.Uint16(tcp[0:2])
 	length := binary.LittleEndian.Uint32(tcp[2:6])
 	if length > ams.MaxPacketSize {
-		return 0, nil, nil, fmt.Errorf("packet too large: %d", length)
+		return 0, nil, fmt.Errorf("packet too large: %d", length)
 	}
 
-	body = make([]byte, length)
-	if _, err = io.ReadFull(c.conn, body); err != nil {
-		return
+	// One pooled buffer for the whole frame, read directly into place: no
+	// per-packet body allocation and no reassembly copy when forwarding.
+	frame = ams.GetBuffer(ams.TcpHeaderSize + int(length))
+	copy(frame[0:ams.TcpHeaderSize], tcp[:])
+	if _, err = io.ReadFull(c.conn, frame[ams.TcpHeaderSize:]); err != nil {
+		return command, nil, err
 	}
 
-	return command, tcp[:], body, nil
+	return command, frame, nil
 }
 
 func (c *Client) readLoop() {
 	for {
-		command, header, body, err := c.readPacket()
+		command, frame, err := c.readPacket()
 		if err != nil {
 			return
 		}
 
 		switch command {
 		case ams.AmsTcpCmdPacket:
-			if len(body) < ams.HeaderSize {
-				log.Println("AMS packet too short:", len(body))
+			if len(frame)-ams.TcpHeaderSize < ams.HeaderSize {
+				log.Println("AMS packet too short:", len(frame)-ams.TcpHeaderSize)
+				ams.PutBuffer(frame)
 				return
 			}
-			c.routeAMS(header, body)
+			c.routeAMS(frame) // takes ownership: recycles the frame
+			continue
 
 		case ams.AmsTcpCmdPortClose:
 			// The peer releases its AMS port. Returning from readLoop
 			// triggers the deferred shutdown, which unregisters the route
 			// and closes the connection.
+			ams.PutBuffer(frame)
 			log.Printf("Port close: %v:%d\n", c.netId, c.port)
 			return
 
 		default:
 			log.Println("Unsupported AMS/TCP command:", command)
+			ams.PutBuffer(frame)
 		}
 	}
 }
 
-// routeAMS forwards one AMS packet (body = 32-byte AMS header + ADS data)
-// to the device named by the AMS target NetId and target port.
-func (c *Client) routeAMS(header, body []byte) {
+// routeAMS forwards one AMS packet (frame = TCP header + 32-byte AMS header
+// + ADS data) to the device named by the AMS target NetId and target port.
+// It takes ownership of frame and recycles it once the forward completes —
+// Forward writes the frame synchronously, so the buffer is free afterwards.
+func (c *Client) routeAMS(frame []byte) {
+	body := frame[ams.TcpHeaderSize:]
 	dest := ams.NetId(body[0:6])
 	destPort := binary.LittleEndian.Uint16(body[6:8])
 
-	full := make([]byte, 0, ams.TcpHeaderSize+len(body))
-	full = append(full, header...)
-	full = append(full, body...)
-
-	if err := c.router.Forward(dest, destPort, full); err != nil {
+	if err := c.router.Forward(dest, destPort, frame); err != nil {
 		log.Println("Forward error:", err)
 	}
+	ams.PutBuffer(frame)
 }
 
 // handleRegister performs the router side of the official PortConnect
@@ -123,22 +131,28 @@ func (c *Client) routeAMS(header, body []byte) {
 // the same connection.
 func (c *Client) handleRegister() error {
 	for {
-		command, _, body, err := c.readPacket()
+		command, frame, err := c.readPacket()
 		if err != nil {
 			return err
 		}
 
 		switch command {
 		case ams.AmsTcpCmdGetLocalId:
-			if err := c.writeLocalId(); err != nil {
+			err = c.writeLocalId()
+			ams.PutBuffer(frame)
+			if err != nil {
 				return err
 			}
 
 		case ams.AmsTcpCmdPortConnect:
-			return c.handlePortConnect(body)
+			err = c.handlePortConnect(frame[ams.TcpHeaderSize:])
+			ams.PutBuffer(frame)
+			return err
 
 		default:
-			return fmt.Errorf("expected PortConnect (0x1000) or GetLocalId (0x1002), got 0x%04X", command)
+			err = fmt.Errorf("expected PortConnect (0x1000) or GetLocalId (0x1002), got 0x%04X", command)
+			ams.PutBuffer(frame)
+			return err
 		}
 	}
 }

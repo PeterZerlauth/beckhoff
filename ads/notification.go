@@ -45,13 +45,34 @@ type NotificationSample struct {
 // the TwinCAT runtime flushes its notification buffer — and
 // ParseNotificationStream accepts such streams as well.
 func BuildNotificationStream(timestamp uint64, samples ...NotificationSample) []byte {
-	size := 8 + 12 // stream header (Length + Stamps) + one stamp header
+	size := 8 + 12 // stream header + one stamp header
 	for i := range samples {
 		size += 8 + len(samples[i].Data)
 	}
+	return BuildNotificationStreamInto(make([]byte, 0, size), timestamp, samples...)
+}
 
-	buf := make([]byte, 0, size)
-	buf = binary.LittleEndian.AppendUint32(buf, uint32(size-4))       // Length
+// NotificationStreamSize returns the size of the stream BuildNotificationStream
+// produces for samples with the given payload lengths: 20 header bytes plus,
+// per sample, 8 header bytes and the payload. Servers build notifications
+// straight into a pooled frame buffer with BuildNotificationStreamInto, so
+// they need the exact size up front.
+func NotificationStreamSize(sampleLens ...int) int {
+	size := 8 + 12 // stream header (Length + Stamps) + one stamp header
+	for _, l := range sampleLens {
+		size += 8 + l
+	}
+	return size
+}
+
+// BuildNotificationStreamInto writes the stream into dst — which must have
+// capacity for NotificationStreamSize of the given samples — and returns the
+// written subslice. It is the zero-allocation counterpart of
+// BuildNotificationStream: servers build the stream straight into their
+// pooled frame buffer, no intermediate allocation.
+func BuildNotificationStreamInto(dst []byte, timestamp uint64, samples ...NotificationSample) []byte {
+	buf := dst[:0]
+	buf = binary.LittleEndian.AppendUint32(buf, 0)                    // Length (patched below)
 	buf = binary.LittleEndian.AppendUint32(buf, 1)                    // Stamps
 	buf = binary.LittleEndian.AppendUint64(buf, timestamp)            // TimeStamp
 	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(samples))) // Samples
@@ -60,6 +81,7 @@ func BuildNotificationStream(timestamp uint64, samples ...NotificationSample) []
 		buf = binary.LittleEndian.AppendUint32(buf, uint32(len(samples[i].Data)))
 		buf = append(buf, samples[i].Data...)
 	}
+	binary.LittleEndian.PutUint32(buf[0:4], uint32(len(buf)-4))
 	return buf
 }
 

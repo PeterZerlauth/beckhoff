@@ -483,18 +483,19 @@ func TestRouteAMS(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	// An AMS packet addressed to localNetId:851.
+	// A complete AMS/TCP frame addressed to localNetId:851. routeAMS takes
+	// ownership of the frame and recycles it, so build it from the pool.
 	amsBody := (&ams.Header{
 		TargetNetId: r.localNetId,
 		TargetPort:  851,
 		CommandID:   2,
 	}).Encode()
-	tcpHeader := make([]byte, ams.TcpHeaderSize)
+	frame := ams.GetBuffer(ams.TcpHeaderSize + len(amsBody))
+	copy(frame[ams.TcpHeaderSize:], amsBody)
+	want := append([]byte(nil), frame...)
 
 	src := NewClient(nil, r)
-	go src.routeAMS(tcpHeader, amsBody)
-
-	want := append(append([]byte(nil), tcpHeader...), amsBody...)
+	go src.routeAMS(frame)
 	peer.SetReadDeadline(time.Now().Add(2 * time.Second))
 	got := make([]byte, len(want))
 	if _, err := io.ReadFull(peer, got); err != nil {

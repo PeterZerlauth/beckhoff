@@ -240,7 +240,17 @@ func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
 	indexOffset := binary.LittleEndian.Uint32(req[4:8])
 	length := binary.LittleEndian.Uint32(req[8:12])
 
-	data := make([]byte, length)
+	// A read larger than a packet can never be answered — the response
+	// would not fit a frame either — so reject it instead of allocating.
+	if length > ams.MaxPacketSize {
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
+	}
+
+	// The response buffer doubles as the OnRead target: one pooled
+	// allocation per read, no intermediate buffer.
+	out := respBuffer(8 + int(length))
+	p := beginFrame(out, header, ads.CmdRead, 8+int(length))
+	data := p[8:]
 
 	s.mu.RLock()
 	var err ads.ErrorCode
@@ -252,7 +262,10 @@ func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
 	}
 	s.mu.RUnlock()
 
-	return buildReadResponse(header, err, data)
+	binary.LittleEndian.PutUint32(p[0:4], uint32(err))
+	binary.LittleEndian.PutUint32(p[4:8], uint32(length))
+
+	return out
 }
 
 func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
@@ -304,7 +317,12 @@ func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
 	}
 
 	writeData := req[16 : 16+writeLen]
-	readData := make([]byte, readLen)
+
+	// The response buffer doubles as the read target: one pooled
+	// allocation per request, no intermediate buffer.
+	out := respBuffer(8 + int(readLen))
+	p := beginFrame(out, header, ads.CmdReadWrite, 8+int(readLen))
+	readData := p[8:]
 
 	s.mu.Lock()
 	var err ads.ErrorCode
@@ -321,7 +339,10 @@ func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
 		s.checkNotifications(indexGroup, indexOffset)
 	}
 
-	return buildReadWriteResponse(header, err, readData)
+	binary.LittleEndian.PutUint32(p[0:4], uint32(err))
+	binary.LittleEndian.PutUint32(p[4:8], uint32(readLen))
+
+	return out
 }
 
 func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
@@ -594,11 +615,6 @@ func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 		return
 	}
 
-	payload := ads.BuildNotificationStream(filetimeNow(), ads.NotificationSample{
-		Handle: n.handle,
-		Data:   data,
-	})
-
 	// Snapshot the connection under s.mu: Stop may nil it concurrently.
 	// Pushing on an already closed connection just fails below, which
 	// deletes the notification.
@@ -608,8 +624,34 @@ func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 	if conn == nil {
 		return
 	}
-	frame := buildNotificationFrame(n.targetNetId, n.targetPort, conn.NetId(), conn.Port(), payload)
-	if err := conn.Push(frame); err != nil {
+
+	// One pooled buffer carries the whole frame: [TCP header][AMS header]
+	// [notification stream]. The stream is built straight into the payload
+	// area — no intermediate allocation. Notifications travel as requests
+	// (state flags 0x0004): the official client dispatches command 8 only
+	// from its request path and silently drops response-flagged frames.
+	// InvokeID stays 0; clients dispatch it by its command ID.
+	streamLen := ads.NotificationStreamSize(len(data))
+	out := ams.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + streamLen)
+
+	binary.LittleEndian.PutUint16(out[0:2], ams.AmsTcpCmdPacket)
+	binary.LittleEndian.PutUint32(out[2:6], uint32(ams.HeaderSize+streamLen))
+	var h ams.Header
+	h.TargetNetId = n.targetNetId
+	h.TargetPort = n.targetPort
+	h.SourceNetId = conn.NetId()
+	h.SourcePort = conn.Port()
+	h.CommandID = ads.CmdNotification
+	h.StateFlags = ams.AmsStateRequest
+	h.DataLength = uint32(streamLen)
+	h.EncodeTo(out[ams.TcpHeaderSize:])
+
+	ads.BuildNotificationStreamInto(out[ams.TcpHeaderSize+ams.HeaderSize:],
+		filetimeNow(), ads.NotificationSample{Handle: n.handle, Data: data})
+
+	err := conn.Push(out)
+	ams.PutBuffer(out)
+	if err != nil {
 		s.log.Warn("Device notification push failed, deleting notification",
 			"handle", n.handle,
 			"error", err,

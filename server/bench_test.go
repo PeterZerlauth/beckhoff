@@ -32,9 +32,14 @@ func BenchmarkHandlePacketRead(b *testing.B) {
 	req := buildReq(ads.CmdRead, 1, rPayload(1, 7, 2))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := srv.HandlePacket(req); err != nil {
+		resp, err := srv.HandlePacket(req)
+		if err != nil {
 			b.Fatal(err)
 		}
+		// Recycle the response frame, as the ams connection worker does
+		// after sending it — this keeps the packet buffer pool warm and
+		// the benchmark allocation-free in steady state.
+		ams.PutBuffer(resp)
 	}
 }
 
@@ -117,13 +122,23 @@ func BenchmarkNotifyPush(b *testing.B) {
 		b.Fatalf("register notification: %v", err)
 	}
 
+	// Build the write request once and mutate the data bytes in place each
+	// iteration (the value must change for the push to fire): rebuilding the
+	// frame per iteration would attribute the test harness's own allocations
+	// to the push path.
 	data := make([]byte, 2)
+	req := buildReq(ads.CmdWrite, 2, writePayload(1, 7, data))
+	const dataOff = 32 + 12 // AMS header + group/offset/length of writePayload
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		binary.LittleEndian.PutUint16(data, uint16(i+1))
-		req := buildReq(ads.CmdWrite, uint32(i+2), writePayload(1, 7, data))
-		if _, err := ss.HandlePacket(req); err != nil {
+		copy(req[dataOff:], data)
+		resp, err := ss.HandlePacket(req)
+		if err != nil {
 			b.Fatal(err)
 		}
+		// Recycle the write response, as the ams connection worker does
+		// after sending it.
+		ams.PutBuffer(resp)
 	}
 }

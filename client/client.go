@@ -786,10 +786,13 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 	}
 
 	// Wire frame: [6-byte TCP header][32-byte AMS header][payload], where
-	// the TCP header carries a reserved LE16 zero and the LE32 length of
-	// everything that follows. Assembled in a single allocation; the header
-	// is written straight into it.
-	frame := make([]byte, ams.TcpHeaderSize+ams.HeaderSize+len(payload))
+	// the TCP header carries the AMS data command word and the LE32 length
+	// of everything that follows. Pooled buffer, header written straight
+	// into it; recycled once the write is done — conn.Write consumes it
+	// synchronously. The command word is written explicitly: pooled
+	// buffers carry previous contents.
+	frame := ams.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + len(payload))
+	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPacket)
 	binary.LittleEndian.PutUint32(frame[2:6], uint32(ams.HeaderSize+len(payload)))
 	h.EncodeTo(frame[ams.TcpHeaderSize:])
 	copy(frame[ams.TcpHeaderSize+ams.HeaderSize:], payload)
@@ -807,12 +810,15 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 	c.inflightMu.Unlock()
 
 	if err := c.conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
+		ams.PutBuffer(frame)
 		c.clearInflight(inf)
 		return nil, err
 	}
-	if _, err := c.conn.Write(frame); err != nil {
+	_, writeErr := c.conn.Write(frame)
+	ams.PutBuffer(frame) // the write consumed the frame; recycle it
+	if writeErr != nil {
 		c.clearInflight(inf)
-		return nil, fmt.Errorf("ads %s: write: %w", op, err)
+		return nil, fmt.Errorf("ads %s: write: %w", op, writeErr)
 	}
 
 	// NewTimer + Stop instead of time.After: a fresh timer per request would

@@ -43,12 +43,6 @@ func (c *Connection) SetRouterAddress(addr string) {
 	c.routerAddr = addr
 }
 
-var bufPool = sync.Pool{
-	New: func() any {
-		return make([]byte, 0, 1024)
-	},
-}
-
 func NewConnection(port uint16, h Handler, log *slog.Logger) *Connection {
 	return &Connection{
 		port:    port,
@@ -196,9 +190,13 @@ func (c *Connection) worker() {
 			resp, err := c.handler.HandlePacket(p)
 			if err == nil && resp != nil {
 				c.send(resp)
+				// The response frame came from the handler's buffer
+				// pool (see GetBuffer): recycle it once sent.
+				PutBuffer(resp)
 			}
 
-			bufPool.Put(p[:0])
+			// Recycle the request buffer for the next readPacket.
+			PutBuffer(p)
 		}
 	}
 }
@@ -216,11 +214,9 @@ func (c *Connection) readPacket() ([]byte, error) {
 		return nil, fmt.Errorf("packet length %d exceeds maximum %d", length, MaxPacketSize)
 	}
 
-	buf := bufPool.Get().([]byte)
-	if cap(buf) < int(length) {
-		buf = make([]byte, length)
-	}
-	buf = buf[:length]
+	// Pooled buffer, zero allocations once the pool is warm; the worker
+	// recycles it with PutBuffer after the handler is done.
+	buf := GetBuffer(int(length))
 
 	_, err = io.ReadFull(c.conn, buf)
 	if err != nil {

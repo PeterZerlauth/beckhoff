@@ -318,8 +318,16 @@ func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, le
 	if !ok {
 		return buildReadResponse(header, ads.DeviceInvalidOffset, nil)
 	}
+	if length > ams.MaxPacketSize {
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
+	}
 
-	data := make([]byte, length)
+	// The response buffer doubles as the read target (as in Server.
+	// handleRead): one pooled allocation, no intermediate buffer.
+	out := respBuffer(8 + int(length))
+	p := beginFrame(out, header, ads.CmdRead, 8+int(length))
+	data := p[8:]
+
 	ss.mu.RLock()
 	var err ads.ErrorCode
 	switch {
@@ -332,7 +340,10 @@ func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, le
 	}
 	ss.mu.RUnlock()
 
-	return buildReadResponse(header, err, data)
+	binary.LittleEndian.PutUint32(p[0:4], uint32(err))
+	binary.LittleEndian.PutUint32(p[4:8], uint32(length))
+
+	return out
 }
 
 func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle uint32, data []byte) []byte {
@@ -371,8 +382,16 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 	if !ok {
 		return buildReadWriteResponse(header, ads.DeviceInvalidOffset, nil)
 	}
+	if readLen > ams.MaxPacketSize {
+		return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil)
+	}
 
-	readBuf := make([]byte, readLen)
+	// The response buffer doubles as the read target (as in Server.
+	// handleReadWrite): one pooled allocation, no intermediate buffer.
+	out := respBuffer(8 + int(readLen))
+	p := beginFrame(out, header, ads.CmdReadWrite, 8+int(readLen))
+	readBuf := p[8:]
+
 	ss.mu.Lock()
 	var err ads.ErrorCode
 	switch {
@@ -408,7 +427,10 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 		ss.checkNotifications(sym.IndexGroup, sym.IndexOffset)
 	}
 
-	return buildReadWriteResponse(header, err, readBuf)
+	binary.LittleEndian.PutUint32(p[0:4], uint32(err))
+	binary.LittleEndian.PutUint32(p[4:8], uint32(readLen))
+
+	return out
 }
 
 func (ss *SymbolicServer) handleSymbolRelease(header *ams.Header, data []byte) []byte {
@@ -441,11 +463,12 @@ func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, r
 	}
 
 	// Same request, but addressed to the symbol's raw data.
-	raw := make([]byte, len(req))
+	raw := ams.GetBuffer(len(req))
 	copy(raw, req)
 	binary.LittleEndian.PutUint32(raw[0:4], sym.IndexGroup)
 	binary.LittleEndian.PutUint32(raw[4:8], sym.IndexOffset)
 	resp := ss.Server.handleAddDeviceNotification(header, raw)
+	ams.PutBuffer(raw)
 
 	// The response is a full AMS/TCP frame: [6-byte TCP header][32-byte AMS
 	// header][result][notification handle]. Remember the mapping so that
@@ -499,9 +522,13 @@ func (ss *SymbolicServer) handleSymbolVersion(header *ams.Header, length uint32)
 	if length == 0 || length > ams.MaxPacketSize {
 		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
 	}
-	buf := make([]byte, length)
-	buf[0] = byte(ss.symVersion.Load())
-	return buildReadResponse(header, ads.NoError, buf)
+	out := respBuffer(8 + int(length))
+	p := beginFrame(out, header, ads.CmdRead, 8+int(length))
+	binary.LittleEndian.PutUint32(p[0:4], uint32(ads.NoError))
+	binary.LittleEndian.PutUint32(p[4:8], uint32(length))
+	p[8] = byte(ss.symVersion.Load())
+	// The rest of the data area stays zero — zero-padded, as before.
+	return out
 }
 
 // bumpSymbolVersion increments the symbol-version counter and fires the
