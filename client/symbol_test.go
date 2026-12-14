@@ -1621,18 +1621,17 @@ func TestSymbolUploadFlow(t *testing.T) {
 		resCh <- result{syms: syms, err: err}
 	}()
 
-	// Step 1: UPLOADINFO -> count, size and hash.
+	// Step 1: UPLOADINFO -> count and blob size (the version-1 record).
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
 	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo {
 		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO", got)
 	}
-	infoBody := make([]byte, 12)
+	infoBody := make([]byte, 8)
 	binary.LittleEndian.PutUint32(infoBody[0:4], 2)
 	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
-	binary.LittleEndian.PutUint32(infoBody[8:12], symbol.Hash(blob))
-	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+12), readBody(0, infoBody))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+8), readBody(0, infoBody))
 
 	// Step 2: UPLOAD at offset 0 -> the whole blob.
 	body = readRequestFrame(t, peer)
@@ -1692,11 +1691,10 @@ func TestSymbolUploadChunked(t *testing.T) {
 	// Step 1: UPLOADINFO.
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	infoBody := make([]byte, 12)
+	infoBody := make([]byte, 8)
 	binary.LittleEndian.PutUint32(infoBody[0:4], 2)
 	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
-	binary.LittleEndian.PutUint32(infoBody[8:12], symbol.Hash(blob))
-	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+12), readBody(0, infoBody))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+8), readBody(0, infoBody))
 
 	// Step 2: first chunk at offset 0.
 	body = readRequestFrame(t, peer)
@@ -1879,11 +1877,10 @@ func TestUploadSymbolsErrors(t *testing.T) {
 	answerInfo := func(t *testing.T, peer net.Conn, size uint32) *ams.Header {
 		body := readRequestFrame(t, peer)
 		hdr, _ := ams.Decode(body[:ams.HeaderSize])
-		infoBody := make([]byte, 12)
+		infoBody := make([]byte, 8)
 		binary.LittleEndian.PutUint32(infoBody[0:4], 1) // symbol count
 		binary.LittleEndian.PutUint32(infoBody[4:8], size)
-		binary.LittleEndian.PutUint32(infoBody[8:12], symbol.Hash(blob))
-		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+12), readBody(0, infoBody))
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+8), readBody(0, infoBody))
 		return hdr
 	}
 

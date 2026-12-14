@@ -802,15 +802,14 @@ func TestSymbolicServerSymbolUpload(t *testing.T) {
 		Size: 32, DataType: ads.DtString, Type: "STRING(31)",
 	})
 
-	// UPLOADINFO: count, blob size and hash.
+	// UPLOADINFO: the version-1 record — symbol count and blob size.
 	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
-		rPayload(ads.IgrpSymUploadInfo, 0, 12)))
+		rPayload(ads.IgrpSymUploadInfo, 0, 8)))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("uploadinfo result = 0x%04X, want NoError", uint32(code))
 	}
 	count := binary.LittleEndian.Uint32(body[8:12])
 	size := binary.LittleEndian.Uint32(body[12:16])
-	hash := binary.LittleEndian.Uint32(body[16:20])
 	if count != 2 {
 		t.Errorf("symbol count = %d, want 2", count)
 	}
@@ -822,9 +821,6 @@ func TestSymbolicServerSymbolUpload(t *testing.T) {
 		t.Fatalf("blob data length = %d, want %d", got, size)
 	}
 	blob := body[8 : 8+size]
-	if hash != symbol.Hash(blob) {
-		t.Errorf("hash = 0x%08X, want 0x%08X (hash of the blob)", hash, symbol.Hash(blob))
-	}
 	syms, err := symbol.ParseEntries(blob)
 	if err != nil {
 		t.Fatalf("ParseEntries: %v", err)
@@ -872,11 +868,27 @@ func TestSymbolicServerSymbolUpload(t *testing.T) {
 	}
 }
 
+// TestSymbolicServerUploadInfo2Rejected verifies that the 2nd-version symbol
+// upload info (ADSIGRP_SYM_UPLOADINFO2, 0xF00F) — not implemented by this
+// server — is rejected with DeviceServiceNotSupported, the code official
+// clients' ReadWithFallback treats as "fall back to version 1". Answering
+// with any other error would abort the official clients'
+// CreateVariableHandle instead of letting it fall back to 0xF00C.
+func TestSymbolicServerUploadInfo2Rejected(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+
+	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
+		rPayload(ads.IgrpSymUploadInfo2, 0, 12)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceServiceNotSupported {
+		t.Errorf("uploadinfo2 result = 0x%04X, want DeviceServiceNotSupported", uint32(code))
+	}
+}
+
 func TestSymbolicServerSymbolUploadEmpty(t *testing.T) {
 	ss := newTestSymbolicServer(t, "Test")
 
 	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
-		rPayload(ads.IgrpSymUploadInfo, 0, 12)))
+		rPayload(ads.IgrpSymUploadInfo, 0, 8)))
 	if count := binary.LittleEndian.Uint32(body[8:12]); count != 0 {
 		t.Errorf("symbol count = %d, want 0", count)
 	}

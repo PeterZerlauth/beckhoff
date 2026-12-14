@@ -177,6 +177,16 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 			case ads.IgrpSymUploadInfo:
 				// ADSIGRP_SYM_UPLOADINFO: symbol-table summary.
 				return ss.handleSymbolUploadInfo(header), true
+			case ads.IgrpSymUploadInfo2:
+				// ADSIGRP_SYM_UPLOADINFO2 (the 2nd-version symbol upload
+				// info carrying string-encoding metadata): not implemented
+				// — reject with the code official clients' ReadWithFallback
+				// treats as "fall back to version 1" (ADSIGRP_SYM_UPLOADINFO
+				// above), which this server serves. Answering with anything
+				// else (e.g. DeviceInvalidOffset from the raw read path)
+				// would abort the official clients' CreateVariableHandle
+				// instead of letting it fall back.
+				return buildReadResponse(header, ads.DeviceServiceNotSupported, nil), true
 			case ads.IgrpSymUpload:
 				// ADSIGRP_SYM_UPLOAD: symbol-table blob; indexOffset is a
 				// byte offset into it, so clients may read in chunks.
@@ -288,18 +298,23 @@ func (ss *SymbolicServer) handleSymbolInfoByNameEx(header *ams.Header, writeData
 }
 
 // handleSymbolUploadInfo implements ADSIGRP_SYM_UPLOADINFO (0xF00C): the
-// response is the official AdsSymbolUploadInfo record — the number of
-// symbols (4 bytes), the total size of the symbol blob in bytes (4) and a
-// hash over that blob (4). Clients query this first, then download the blob
-// itself with ADSIGRP_SYM_UPLOAD.
+// response is the official AdsSymbolUploadInfo record, version 1 — the
+// number of symbols (4 bytes) and the total size of the symbol blob in bytes
+// (4). Clients query this first, then download the blob itself with
+// ADSIGRP_SYM_UPLOAD.
 func (ss *SymbolicServer) handleSymbolUploadInfo(header *ams.Header) []byte {
 	syms := ss.Symbols()
 	blob := symbol.BuildEntries(syms)
 
-	var data [12]byte
+	// Version 1 layout, the format every official client can parse: the
+	// symbol count (4 bytes) and the blob size (4 bytes). Later versions
+	// (24/64 bytes) add type counts, dynamic-symbol counts, the string
+	// encoding code page and flags — official clients detect the version
+	// from the response length, so an unusual size (e.g. an extra hash
+	// field) makes them fail instead of reading the table.
+	var data [8]byte
 	binary.LittleEndian.PutUint32(data[0:4], uint32(len(syms)))
 	binary.LittleEndian.PutUint32(data[4:8], uint32(len(blob)))
-	binary.LittleEndian.PutUint32(data[8:12], symbol.Hash(blob))
 	return buildReadResponse(header, ads.NoError, data[:])
 }
 

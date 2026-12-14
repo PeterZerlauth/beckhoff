@@ -312,12 +312,10 @@ func (c *Client) WriteStringByName(name, s string) error {
 
 // UploadInfo is the symbol-table summary returned by ADSIGRP_SYM_UPLOADINFO
 // (the official AdsSymbolUploadInfo record): how many symbols the server
-// exposes, how many bytes their entries occupy in the upload blob, and a
-// hash over that blob which clients use to detect table changes.
+// exposes, how many bytes their entries occupy in the upload blob.
 type UploadInfo struct {
 	SymbolCount uint32
 	SymbolSize  uint32
-	Hash        uint32
 }
 
 // uploadChunkSize bounds a single ADSIGRP_SYM_UPLOAD read; tables larger
@@ -328,16 +326,17 @@ var uploadChunkSize = uint32(ams.MaxPacketSize)
 // SymbolUploadInfo queries the server's symbol-table summary with
 // ADSIGRP_SYM_UPLOADINFO (0xF00C) — the first step of the official
 // symbol-discovery flow that TwinCAT XAE and the TcXaeMgmt PowerShell module
-// use to browse a server's symbols.
+// use to browse a server's symbols. The response is the version-1 record
+// (symbol count + blob size, 8 bytes); official clients detect the record
+// version from the response length, so servers must not append extra fields.
 func (c *Client) SymbolUploadInfo() (*UploadInfo, error) {
-	buf := make([]byte, 12)
+	buf := make([]byte, 8)
 	if err := c.Read(ads.IgrpSymUploadInfo, 0, buf); err != nil {
 		return nil, err
 	}
 	return &UploadInfo{
 		SymbolCount: binary.LittleEndian.Uint32(buf[0:4]),
 		SymbolSize:  binary.LittleEndian.Uint32(buf[4:8]),
-		Hash:        binary.LittleEndian.Uint32(buf[8:12]),
 	}, nil
 }
 

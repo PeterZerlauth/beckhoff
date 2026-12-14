@@ -151,7 +151,7 @@ When the server is a `SymbolicServer` (see the
 // Discover the server's whole symbol table — the official symbol-upload
 // flow (ADSIGRP_SYM_UPLOADINFO + ADSIGRP_SYM_UPLOAD) that TwinCAT XAE and
 // Get-TcSymbol use to browse a server.
-uploadInfo, err := c.SymbolUploadInfo() // symbol count, blob size, hash
+uploadInfo, err := c.SymbolUploadInfo() // symbol count, blob size
 syms, err := c.UploadSymbols()          // []SymbolInfo for every symbol
 
 // Resolve metadata.
