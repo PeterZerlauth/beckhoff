@@ -21,30 +21,46 @@ type Header struct {
 	InvokeID   uint32
 }
 
+// Encode writes the header into a fresh 32-byte buffer. Prefer EncodeTo on
+// hot paths: it writes into a caller-owned buffer and allocates nothing.
 func (h *Header) Encode() []byte {
-	var buf [32]byte
-
-	copy(buf[0:6], h.TargetNetId[:])
-	binary.LittleEndian.PutUint16(buf[6:8], h.TargetPort)
-
-	copy(buf[8:14], h.SourceNetId[:])
-	binary.LittleEndian.PutUint16(buf[14:16], h.SourcePort)
-
-	binary.LittleEndian.PutUint16(buf[16:18], h.CommandID)
-	binary.LittleEndian.PutUint16(buf[18:20], h.StateFlags)
-	binary.LittleEndian.PutUint32(buf[20:24], h.DataLength)
-	binary.LittleEndian.PutUint32(buf[24:28], h.ErrorCode)
-	binary.LittleEndian.PutUint32(buf[28:32], h.InvokeID)
-
-	return buf[:]
+	buf := make([]byte, HeaderSize)
+	h.EncodeTo(buf)
+	return buf
 }
 
-func Decode(data []byte) (*Header, error) {
-	if len(data) < 32 {
-		return nil, fmt.Errorf("invalid AMS header size: %d", len(data))
-	}
+// EncodeTo writes the header into dst, which must be at least HeaderSize
+// (32) bytes — the zero-allocation counterpart of Encode.
+func (h *Header) EncodeTo(dst []byte) {
+	copy(dst[0:6], h.TargetNetId[:])
+	binary.LittleEndian.PutUint16(dst[6:8], h.TargetPort)
 
+	copy(dst[8:14], h.SourceNetId[:])
+	binary.LittleEndian.PutUint16(dst[14:16], h.SourcePort)
+
+	binary.LittleEndian.PutUint16(dst[16:18], h.CommandID)
+	binary.LittleEndian.PutUint16(dst[18:20], h.StateFlags)
+	binary.LittleEndian.PutUint32(dst[20:24], h.DataLength)
+	binary.LittleEndian.PutUint32(dst[24:28], h.ErrorCode)
+	binary.LittleEndian.PutUint32(dst[28:32], h.InvokeID)
+}
+
+// Decode parses a 32-byte AMS header, allocating a Header. Prefer DecodeInto
+// on hot paths: it decodes into a caller-owned Header and allocates nothing.
+func Decode(data []byte) (*Header, error) {
 	h := &Header{}
+	if err := DecodeInto(data, h); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// DecodeInto parses a 32-byte AMS header from data into h — the
+// zero-allocation counterpart of Decode.
+func DecodeInto(data []byte, h *Header) error {
+	if len(data) < HeaderSize {
+		return fmt.Errorf("invalid AMS header size: %d", len(data))
+	}
 
 	copy(h.TargetNetId[:], data[0:6])
 	h.TargetPort = binary.LittleEndian.Uint16(data[6:8])
@@ -58,5 +74,5 @@ func Decode(data []byte) (*Header, error) {
 	h.ErrorCode = binary.LittleEndian.Uint32(data[24:28])
 	h.InvokeID = binary.LittleEndian.Uint32(data[28:32])
 
-	return h, nil
+	return nil
 }

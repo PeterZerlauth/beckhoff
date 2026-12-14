@@ -144,17 +144,14 @@ func buildNotificationFrame(targetNetId ams.NetId, targetPort uint16, sourceNetI
 
 // frame wraps an AMS header and payload in one AMS/TCP frame: the 6-byte TCP
 // header (reserved LE16 zero + LE32 length of everything that follows) plus
-// the 32-byte AMS header and the payload.
+// the 32-byte AMS header and the payload. The whole frame is assembled in a
+// single allocation; the header is written straight into it.
 func frame(h *ams.Header, payload []byte) []byte {
-	headerBytes := h.Encode()
+	out := make([]byte, ams.TcpHeaderSize+ams.HeaderSize+len(payload))
 
-	out := make([]byte, 0, ams.TcpHeaderSize+len(headerBytes)+len(payload))
-
-	out = binary.LittleEndian.AppendUint16(out, 0)
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(headerBytes)+len(payload)))
-
-	out = append(out, headerBytes...)
-	out = append(out, payload...)
+	binary.LittleEndian.PutUint32(out[2:6], uint32(ams.HeaderSize+len(payload)))
+	h.EncodeTo(out[ams.TcpHeaderSize:])
+	copy(out[ams.TcpHeaderSize+ams.HeaderSize:], payload)
 
 	return out
 }

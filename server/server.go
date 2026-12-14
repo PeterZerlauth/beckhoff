@@ -188,8 +188,10 @@ func (s *Server) HandlePacket(amsPackage []byte) ([]byte, error) {
 		return nil, nil
 	}
 
-	header, err := ams.Decode(amsPackage)
-	if err != nil {
+	// Decode into a stack header: handlers only read fields to build their
+	// synchronous response, so the header never escapes to the heap.
+	var header ams.Header
+	if err := ams.DecodeInto(amsPackage, &header); err != nil {
 		s.log.Error("Ams Packet decoding failed", "error", err)
 		return nil, err
 	}
@@ -199,28 +201,28 @@ func (s *Server) HandlePacket(amsPackage []byte) ([]byte, error) {
 	switch header.CommandID {
 
 	case ads.CmdReadDeviceInfo:
-		return s.buildReadDeviceInfo(header, s.name, 1, 2, 3), nil
+		return s.buildReadDeviceInfo(&header, s.name, 1, 2, 3), nil
 
 	case ads.CmdReadState:
-		return s.buildReadState(header), nil
+		return s.buildReadState(&header), nil
 
 	case ads.CmdRead:
-		return s.handleRead(header, req), nil
+		return s.handleRead(&header, req), nil
 
 	case ads.CmdWrite:
-		return s.handleWrite(header, req), nil
+		return s.handleWrite(&header, req), nil
 
 	case ads.CmdReadWrite:
-		return s.handleReadWrite(header, req), nil
+		return s.handleReadWrite(&header, req), nil
 
 	case ads.CmdWriteControl:
-		return s.handleWriteControl(header, req), nil
+		return s.handleWriteControl(&header, req), nil
 
 	case ads.CmdAddNotification:
-		return s.handleAddDeviceNotification(header, req), nil
+		return s.handleAddDeviceNotification(&header, req), nil
 
 	case ads.CmdDeleteNotification:
-		return s.handleDeleteDeviceNotification(header, req), nil
+		return s.handleDeleteDeviceNotification(&header, req), nil
 	}
 
 	s.log.Warn("unknown command", "cmd", header.CommandID)

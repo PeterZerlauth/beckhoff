@@ -3,6 +3,8 @@ package ams
 import (
 	"bytes"
 	"testing"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
 )
 
 func TestHeaderEncodeDecode(t *testing.T) {
@@ -69,5 +71,49 @@ func TestHeaderEncodeDecode(t *testing.T) {
 func TestDecodeTooShort(t *testing.T) {
 	if _, err := Decode(make([]byte, HeaderSize-1)); err == nil {
 		t.Error("Decode of a buffer shorter than the AMS header should fail")
+	}
+}
+
+// TestHeaderEncodeDecodeTo verifies the zero-allocation counterparts: the
+// caller-owned buffer variants must produce byte-identical output to the
+// allocating ones and round-trip through DecodeInto.
+func TestHeaderEncodeDecodeTo(t *testing.T) {
+	h := &Header{
+		TargetNetId: NetId{1, 2, 3, 4, 5, 6},
+		TargetPort:  851,
+
+		SourceNetId: NetId{6, 5, 4, 3, 2, 1},
+		SourcePort:  852,
+
+		CommandID:  ads.CmdRead,
+		StateFlags: AmsStateRequest,
+		DataLength: 512,
+		ErrorCode:  0,
+		InvokeID:   7,
+	}
+
+	dst := make([]byte, HeaderSize)
+	h.EncodeTo(dst)
+	if !bytes.Equal(dst, h.Encode()) {
+		t.Errorf("EncodeTo = % X, Encode = % X", dst, h.Encode())
+	}
+
+	var got Header
+	if err := DecodeInto(dst, &got); err != nil {
+		t.Fatalf("DecodeInto: %v", err)
+	}
+	if got.CommandID != h.CommandID || got.StateFlags != h.StateFlags ||
+		got.DataLength != h.DataLength || got.InvokeID != h.InvokeID ||
+		got.TargetPort != h.TargetPort || got.SourcePort != h.SourcePort ||
+		!bytes.Equal(got.TargetNetId[:], h.TargetNetId[:]) ||
+		!bytes.Equal(got.SourceNetId[:], h.SourceNetId[:]) {
+		t.Errorf("round trip mismatch: %+v", got)
+	}
+}
+
+func TestDecodeIntoTooShort(t *testing.T) {
+	var h Header
+	if err := DecodeInto(make([]byte, HeaderSize-1), &h); err == nil {
+		t.Error("DecodeInto of a buffer shorter than the AMS header should fail")
 	}
 }

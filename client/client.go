@@ -787,12 +787,12 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 
 	// Wire frame: [6-byte TCP header][32-byte AMS header][payload], where
 	// the TCP header carries a reserved LE16 zero and the LE32 length of
-	// everything that follows.
-	frame := make([]byte, 0, ams.TcpHeaderSize+ams.HeaderSize+len(payload))
-	frame = binary.LittleEndian.AppendUint16(frame, 0)
-	frame = binary.LittleEndian.AppendUint32(frame, uint32(ams.HeaderSize+len(payload)))
-	frame = append(frame, h.Encode()...)
-	frame = append(frame, payload...)
+	// everything that follows. Assembled in a single allocation; the header
+	// is written straight into it.
+	frame := make([]byte, ams.TcpHeaderSize+ams.HeaderSize+len(payload))
+	binary.LittleEndian.PutUint32(frame[2:6], uint32(ams.HeaderSize+len(payload)))
+	h.EncodeTo(frame[ams.TcpHeaderSize:])
+	copy(frame[ams.TcpHeaderSize+ams.HeaderSize:], payload)
 
 	// Register the in-flight request before writing, so a fast response
 	// can never be missed by the reader.
@@ -870,8 +870,10 @@ func (c *Client) readLoop(conn net.Conn) {
 			return
 		}
 
-		h, err := ams.Decode(buf[:ams.HeaderSize])
-		if err != nil {
+		// Stack header: deliverResponse only reads fields to validate the
+		// response, so the header never escapes to the heap.
+		var h ams.Header
+		if err := ams.DecodeInto(buf[:ams.HeaderSize], &h); err != nil {
 			continue // undecodable frame: ignore and keep reading
 		}
 
@@ -880,7 +882,7 @@ func (c *Client) readLoop(conn net.Conn) {
 			continue
 		}
 
-		c.deliverResponse(h, buf[ams.HeaderSize:])
+		c.deliverResponse(&h, buf[ams.HeaderSize:])
 	}
 }
 

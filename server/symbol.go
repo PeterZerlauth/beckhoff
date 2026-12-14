@@ -135,8 +135,11 @@ func (ss *SymbolicServer) Start() error {
 // to the wrapped normal server.
 func (ss *SymbolicServer) HandlePacket(amsPackage []byte) ([]byte, error) {
 	if len(amsPackage) >= ams.HeaderSize {
-		if header, err := ams.Decode(amsPackage); err == nil {
-			if resp, handled := ss.handleSymbolCommand(header, amsPackage[ams.HeaderSize:]); handled {
+		// Stack header, as in Server.HandlePacket: read-only during the
+		// synchronous symbol command dispatch.
+		var header ams.Header
+		if err := ams.DecodeInto(amsPackage, &header); err == nil {
+			if resp, handled := ss.handleSymbolCommand(&header, amsPackage[ams.HeaderSize:]); handled {
 				return resp, nil
 			}
 		}
