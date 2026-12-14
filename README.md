@@ -18,8 +18,9 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
 * ADS device notifications (AddDeviceNotification / DeleteDeviceNotification,
   on-change and cyclic transmission modes)
 * Named symbol access via `SymbolicServer` (ADSIGRP_SYM_*: handle-by-name,
-  value-by-handle — read, write and read-write — release, info-by-name-ex)
-  and matching client helpers (see [Named symbols](#named-symbols))
+  value-by-handle — read, write and read-write — release, info-by-name-ex,
+  symbol-table upload for client symbol discovery) and matching client
+  helpers (see [Named symbols](#named-symbols))
 * Structured logging to:
 
   * Terminal
@@ -28,10 +29,11 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
 
 ## Known limitations
 
-* **No symbol file upload/download** (ADSIGRP_SYM_UPLOAD/DOWNLOAD): clients
-  cannot enumerate a server's symbol table, only look up exact names (see
-  `SymbolicServer`). Official discovery tooling (`Get-TcSymbol`,
-  `Read-TcValue -path`) therefore cannot browse this server's symbols yet.
+* **No data-type upload or symbol download**: symbol-table upload
+  (`ADSIGRP_SYM_UPLOAD`/`UPLOADINFO`) is implemented, so clients and official
+  tooling can enumerate a server's symbols — but data *type* definitions
+  (struct members, arrays, enums; `ADSIGRP_SYM_DT_UPLOAD`) are not exchanged,
+  and symbol download (client → server) is not implemented.
 * **No ADS type system**: symbols are flat name → address records. Structs,
   arrays and enums are not described to clients (their values come back as
   opaque raw bytes), and nested instance paths (`MAIN.myStruct.name`,
@@ -391,6 +393,12 @@ Write **and Read/Write**), `ADSIGRP_SYM_RELEASEHND` and `ADSIGRP_SYM_INFOBYNAMEE
 On the client side:
 
 ```go
+// Discover the server's whole symbol table — the official symbol-upload
+// flow (ADSIGRP_SYM_UPLOADINFO + ADSIGRP_SYM_UPLOAD) that TwinCAT XAE and
+// Get-TcSymbol use to browse a server.
+uploadInfo, err := c.SymbolUploadInfo() // symbol count, blob size, hash
+syms, err := c.UploadSymbols()          // []SymbolInfo for every symbol
+
 // Resolve metadata.
 info, err := c.SymbolInfoByName("MAIN.nCounter")
 

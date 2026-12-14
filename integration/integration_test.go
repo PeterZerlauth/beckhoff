@@ -965,6 +965,90 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 // OnReadSymbol), and the client resolves the symbol by name and decodes the
 // fields itself. Typed marshalling of structs is not implemented, so
 // ReadValue must return the raw bytes rather than fail or guess.
+// TestSymbolUploadEndToEnd verifies the official symbol-discovery flow over
+// the full stack: the client uploads the server's symbol table with
+// ADSIGRP_SYM_UPLOADINFO + ADSIGRP_SYM_UPLOAD — the path TwinCAT XAE and the
+// TcXaeMgmt PowerShell module use to browse a server's symbols — and the
+// uploaded records serve regular access.
+func TestSymbolUploadEndToEnd(t *testing.T) {
+	startRouter(t)
+	ss := startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	info, err := c.SymbolUploadInfo()
+	if err != nil {
+		t.Fatalf("SymbolUploadInfo: %v", err)
+	}
+	if info.SymbolCount != 4 {
+		t.Errorf("symbol count = %d, want 4", info.SymbolCount)
+	}
+	if info.SymbolSize == 0 {
+		t.Error("symbol size = 0, want the total blob size")
+	}
+
+	syms, err := c.UploadSymbols()
+	if err != nil {
+		t.Fatalf("UploadSymbols: %v", err)
+	}
+	if len(syms) != int(info.SymbolCount) {
+		t.Fatalf("uploaded %d symbols, want %d", len(syms), info.SymbolCount)
+	}
+
+	// The blob is sorted by name.
+	wantNames := []string{"MAIN.nCounter", "MAIN.nTrigger", "MAIN.nValue", "MAIN.sGreeting"}
+	for i, want := range wantNames {
+		if syms[i].Name != want {
+			t.Errorf("symbol %d = %q, want %q", i, syms[i].Name, want)
+		}
+	}
+
+	// An uploaded record carries the full metadata.
+	var nValue *client.SymbolInfo
+	for i := range syms {
+		if syms[i].Name == "MAIN.nValue" {
+			nValue = &syms[i]
+			break
+		}
+	}
+	if nValue == nil {
+		t.Fatal("MAIN.nValue not in the uploaded table")
+	}
+	if nValue.IndexGroup != 1 || nValue.IndexOffset != 1 || nValue.Size != 2 ||
+		nValue.DataType != ads.DtInt16 || nValue.Type != "INT" || nValue.Comment != "the value" {
+		t.Errorf("MAIN.nValue = %+v, want (1,1) size 2 INT 'the value'", *nValue)
+	}
+
+	// The uploaded address serves a regular read: the fixture value is 42.
+	buf := make([]byte, 2)
+	if err := c.Read(nValue.IndexGroup, nValue.IndexOffset, buf); err != nil {
+		t.Fatalf("Read via uploaded address: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 42 {
+		t.Errorf("value = %d, want 42", got)
+	}
+
+	// The upload reflects the current table: removing a symbol shows up in
+	// the next info and upload.
+	if !ss.RemoveSymbol("MAIN.nTrigger") {
+		t.Fatal("RemoveSymbol(MAIN.nTrigger) = false, want true")
+	}
+	info2, err := c.SymbolUploadInfo()
+	if err != nil {
+		t.Fatalf("SymbolUploadInfo after remove: %v", err)
+	}
+	if info2.SymbolCount != 3 {
+		t.Errorf("symbol count after remove = %d, want 3", info2.SymbolCount)
+	}
+	syms2, err := c.UploadSymbols()
+	if err != nil {
+		t.Fatalf("UploadSymbols after remove: %v", err)
+	}
+	if len(syms2) != 3 {
+		t.Errorf("uploaded %d symbols after remove, want 3", len(syms2))
+	}
+}
+
 func TestStructSymbolEndToEnd(t *testing.T) {
 	startRouter(t)
 

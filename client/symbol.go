@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
@@ -288,6 +289,73 @@ func (c *Client) WriteStringByName(name, s string) error {
 		return err
 	}
 	return c.WriteString(info, s)
+}
+
+/* ===================== SYMBOL UPLOAD ===================== */
+
+// UploadInfo is the symbol-table summary returned by ADSIGRP_SYM_UPLOADINFO
+// (the official AdsSymbolUploadInfo record): how many symbols the server
+// exposes, how many bytes their entries occupy in the upload blob, and a
+// hash over that blob which clients use to detect table changes.
+type UploadInfo struct {
+	SymbolCount uint32
+	SymbolSize  uint32
+	Hash        uint32
+}
+
+// uploadChunkSize bounds a single ADSIGRP_SYM_UPLOAD read; tables larger
+// than one chunk are downloaded in several offset-based reads. It is a
+// variable (not a constant) so tests can exercise the chunked path.
+var uploadChunkSize = uint32(ams.MaxPacketSize)
+
+// SymbolUploadInfo queries the server's symbol-table summary with
+// ADSIGRP_SYM_UPLOADINFO (0xF00C) — the first step of the official
+// symbol-discovery flow that TwinCAT XAE and the TcXaeMgmt PowerShell module
+// use to browse a server's symbols.
+func (c *Client) SymbolUploadInfo() (*UploadInfo, error) {
+	buf := make([]byte, 12)
+	if err := c.Read(ads.IgrpSymUploadInfo, 0, buf); err != nil {
+		return nil, err
+	}
+	return &UploadInfo{
+		SymbolCount: binary.LittleEndian.Uint32(buf[0:4]),
+		SymbolSize:  binary.LittleEndian.Uint32(buf[4:8]),
+		Hash:        binary.LittleEndian.Uint32(buf[8:12]),
+	}, nil
+}
+
+// UploadSymbols downloads the server's whole symbol table with
+// ADSIGRP_SYM_UPLOAD (0xF00B) and parses it into symbol records — the
+// counterpart of the official symbol enumeration (Get-TcSymbol). The blob is
+// read through the read command's offset/length interface and chunked at
+// uploadChunkSize, so tables larger than a single response work too. An
+// empty table yields an empty (nil) slice and no error.
+func (c *Client) UploadSymbols() ([]SymbolInfo, error) {
+	const op = "symbolupload"
+
+	info, err := c.SymbolUploadInfo()
+	if err != nil {
+		return nil, err
+	}
+
+	blob := make([]byte, 0, info.SymbolSize)
+	for uint32(len(blob)) < info.SymbolSize {
+		want := info.SymbolSize - uint32(len(blob))
+		if want > uploadChunkSize {
+			want = uploadChunkSize
+		}
+		buf := make([]byte, want)
+		if err := c.Read(ads.IgrpSymUpload, uint32(len(blob)), buf); err != nil {
+			return nil, err
+		}
+		blob = append(blob, buf...)
+	}
+
+	syms, err := symbol.ParseEntries(blob)
+	if err != nil {
+		return nil, fmt.Errorf("ads %s: %w", op, err)
+	}
+	return syms, nil
 }
 
 /* ===================== CACHED SYMBOLS ===================== */

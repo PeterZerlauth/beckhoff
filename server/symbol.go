@@ -130,11 +130,23 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 	switch header.CommandID {
 
 	case ads.CmdRead:
-		// ADSIGRP_SYM_VALBYHND: indexOffset = handle, length = size.
-		if len(req) >= 12 && binary.LittleEndian.Uint32(req[0:4]) == ads.IgrpSymValueByHandle {
-			return ss.handleSymbolValueByRead(header,
-				binary.LittleEndian.Uint32(req[4:8]),
-				binary.LittleEndian.Uint32(req[8:12])), true
+		if len(req) >= 12 {
+			switch binary.LittleEndian.Uint32(req[0:4]) {
+			case ads.IgrpSymValueByHandle:
+				// ADSIGRP_SYM_VALBYHND: indexOffset = handle, length = size.
+				return ss.handleSymbolValueByRead(header,
+					binary.LittleEndian.Uint32(req[4:8]),
+					binary.LittleEndian.Uint32(req[8:12])), true
+			case ads.IgrpSymUploadInfo:
+				// ADSIGRP_SYM_UPLOADINFO: symbol-table summary.
+				return ss.handleSymbolUploadInfo(header), true
+			case ads.IgrpSymUpload:
+				// ADSIGRP_SYM_UPLOAD: symbol-table blob; indexOffset is a
+				// byte offset into it, so clients may read in chunks.
+				return ss.handleSymbolUpload(header,
+					binary.LittleEndian.Uint32(req[4:8]),
+					binary.LittleEndian.Uint32(req[8:12])), true
+			}
 		}
 
 	case ads.CmdWrite:
@@ -214,6 +226,44 @@ func (ss *SymbolicServer) handleSymbolInfoByNameEx(header *ams.Header, writeData
 	}
 
 	return buildReadWriteResponse(header, ads.NoError, symbol.BuildEntry(sym))
+}
+
+// handleSymbolUploadInfo implements ADSIGRP_SYM_UPLOADINFO (0xF00C): the
+// response is the official AdsSymbolUploadInfo record — the number of
+// symbols (4 bytes), the total size of the symbol blob in bytes (4) and a
+// hash over that blob (4). Clients query this first, then download the blob
+// itself with ADSIGRP_SYM_UPLOAD.
+func (ss *SymbolicServer) handleSymbolUploadInfo(header *ams.Header) []byte {
+	syms := ss.Symbols()
+	blob := symbol.BuildEntries(syms)
+
+	var data [12]byte
+	binary.LittleEndian.PutUint32(data[0:4], uint32(len(syms)))
+	binary.LittleEndian.PutUint32(data[4:8], uint32(len(blob)))
+	binary.LittleEndian.PutUint32(data[8:12], symbol.Hash(blob))
+	return buildReadResponse(header, ads.NoError, data[:])
+}
+
+// handleSymbolUpload implements ADSIGRP_SYM_UPLOAD (0xF00B): the symbol
+// table as a blob of consecutive AdsSymbolEntry records, sorted by name.
+// indexOffset is a byte offset into the blob and length bounds the response,
+// so clients may read the table in chunks; a read reaching past the end of
+// the blob returns the remaining bytes (a short read).
+func (ss *SymbolicServer) handleSymbolUpload(header *ams.Header, offset, length uint32) []byte {
+	if length > ams.MaxPacketSize {
+		return buildReadResponse(header, ads.InvalidParameter, nil)
+	}
+
+	blob := symbol.BuildEntries(ss.Symbols())
+	if uint64(offset) > uint64(len(blob)) {
+		return buildReadResponse(header, ads.InvalidIndexOffset, nil)
+	}
+
+	end := uint64(offset) + uint64(length)
+	if end > uint64(len(blob)) {
+		end = uint64(len(blob))
+	}
+	return buildReadResponse(header, ads.NoError, blob[int(offset):int(end)])
 }
 
 func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, length uint32) []byte {

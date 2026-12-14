@@ -11,6 +11,7 @@ import (
 	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/logger"
 	"github.com/PeterZerlauth/beckhoff/server"
+	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
 // newTestSymbolicServer returns a SymbolicServer with the logger redirected
@@ -686,5 +687,109 @@ func TestSymbolicServerOnStartHook(t *testing.T) {
 	}
 	if called {
 		t.Error("OnStart must not run when Start fails")
+	}
+}
+
+func TestSymbolicServerSymbolUpload(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nCounter", IndexGroup: 1000, IndexOffset: 1,
+		Size: 2, DataType: ads.DtInt16, Type: "INT", Comment: "counter",
+	})
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.sGreeting", IndexGroup: 1000, IndexOffset: 16,
+		Size: 32, DataType: ads.DtString, Type: "STRING(31)",
+	})
+
+	// UPLOADINFO: count, blob size and hash.
+	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
+		rPayload(ads.IgrpSymUploadInfo, 0, 12)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("uploadinfo result = 0x%04X, want NoError", uint32(code))
+	}
+	count := binary.LittleEndian.Uint32(body[8:12])
+	size := binary.LittleEndian.Uint32(body[12:16])
+	hash := binary.LittleEndian.Uint32(body[16:20])
+	if count != 2 {
+		t.Errorf("symbol count = %d, want 2", count)
+	}
+
+	// UPLOAD: the whole blob; parse it and compare against the records.
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
+		rPayload(ads.IgrpSymUpload, 0, size)))
+	if got := binary.LittleEndian.Uint32(body[4:8]); got != size {
+		t.Fatalf("blob data length = %d, want %d", got, size)
+	}
+	blob := body[8 : 8+size]
+	if hash != symbol.Hash(blob) {
+		t.Errorf("hash = 0x%08X, want 0x%08X (hash of the blob)", hash, symbol.Hash(blob))
+	}
+	syms, err := symbol.ParseEntries(blob)
+	if err != nil {
+		t.Fatalf("ParseEntries: %v", err)
+	}
+	if len(syms) != 2 {
+		t.Fatalf("parsed %d symbols, want 2", len(syms))
+	}
+	// Sorted by name: MAIN.nCounter before MAIN.sGreeting.
+	if syms[0].Name != "MAIN.nCounter" || syms[0].IndexGroup != 1000 || syms[0].IndexOffset != 1 ||
+		syms[0].Size != 2 || syms[0].DataType != ads.DtInt16 || syms[0].Type != "INT" || syms[0].Comment != "counter" {
+		t.Errorf("first symbol = %+v, want the MAIN.nCounter record", syms[0])
+	}
+	if syms[1].Name != "MAIN.sGreeting" || syms[1].Size != 32 || syms[1].DataType != ads.DtString {
+		t.Errorf("second symbol = %+v, want the MAIN.sGreeting record", syms[1])
+	}
+
+	// Chunked read: first half, then the rest; the concatenation parses.
+	half := size / 2
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 3,
+		rPayload(ads.IgrpSymUpload, 0, half)))
+	first := append([]byte(nil), body[8:]...)
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 4,
+		rPayload(ads.IgrpSymUpload, half, size-half)))
+	second := body[8:]
+	chunked, err := symbol.ParseEntries(append(first, second...))
+	if err != nil {
+		t.Fatalf("ParseEntries(chunked): %v", err)
+	}
+	if len(chunked) != 2 {
+		t.Errorf("chunked parse = %d symbols, want 2", len(chunked))
+	}
+
+	// A read past the end of the blob is rejected.
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 5,
+		rPayload(ads.IgrpSymUpload, size+1, 4)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidIndexOffset {
+		t.Errorf("past-end result = 0x%04X, want InvalidIndexOffset", uint32(code))
+	}
+
+	// An oversized read length is rejected.
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 6,
+		rPayload(ads.IgrpSymUpload, 0, ams.MaxPacketSize+1)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
+		t.Errorf("oversized result = 0x%04X, want InvalidParameter", uint32(code))
+	}
+}
+
+func TestSymbolicServerSymbolUploadEmpty(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+
+	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
+		rPayload(ads.IgrpSymUploadInfo, 0, 12)))
+	if count := binary.LittleEndian.Uint32(body[8:12]); count != 0 {
+		t.Errorf("symbol count = %d, want 0", count)
+	}
+	if size := binary.LittleEndian.Uint32(body[12:16]); size != 0 {
+		t.Errorf("blob size = %d, want 0", size)
+	}
+
+	// Uploading an empty table yields an empty blob.
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
+		rPayload(ads.IgrpSymUpload, 0, 16)))
+	if dataLen := binary.LittleEndian.Uint32(body[4:8]); dataLen != 0 {
+		t.Errorf("empty blob data length = %d, want 0", dataLen)
+	}
+	if syms, err := symbol.ParseEntries(nil); err != nil || len(syms) != 0 {
+		t.Errorf("ParseEntries(empty) = %v, %v, want nil, nil", syms, err)
 	}
 }

@@ -1348,3 +1348,155 @@ func TestAddDeviceNotificationByNameZeroSize(t *testing.T) {
 		t.Error("unexpected second request on the wire")
 	}
 }
+
+func TestSymbolUploadFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	blob := symbol.BuildEntries([]symbol.Symbol{
+		{Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 0, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
+		{Name: "MAIN.sGreeting", IndexGroup: 1, IndexOffset: 16, Size: 8, DataType: ads.DtString, Type: "STRING(7)"},
+	})
+
+	type result struct {
+		syms []SymbolInfo
+		err  error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		syms, err := c.UploadSymbols()
+		resCh <- result{syms: syms, err: err}
+	}()
+
+	// Step 1: UPLOADINFO -> count, size and hash.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo {
+		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO", got)
+	}
+	infoBody := make([]byte, 12)
+	binary.LittleEndian.PutUint32(infoBody[0:4], 2)
+	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
+	binary.LittleEndian.PutUint32(infoBody[8:12], symbol.Hash(blob))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+12), readBody(0, infoBody))
+
+	// Step 2: UPLOAD at offset 0 -> the whole blob.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUpload {
+		t.Fatalf("step 2 group = 0x%04X, want UPLOAD", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
+		t.Errorf("step 2 offset = %d, want 0", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != uint32(len(blob)) {
+		t.Errorf("step 2 length = %d, want %d", got, len(blob))
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(blob)), readBody(0, blob))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("UploadSymbols: %v", res.err)
+	}
+	if len(res.syms) != 2 {
+		t.Fatalf("uploaded %d symbols, want 2", len(res.syms))
+	}
+	if res.syms[0].Name != "MAIN.nCounter" || res.syms[0].DataType != ads.DtUInt32 || res.syms[0].Type != "UDINT" {
+		t.Errorf("first symbol = %+v, want the MAIN.nCounter record", res.syms[0])
+	}
+	if res.syms[1].Name != "MAIN.sGreeting" || res.syms[1].Size != 8 || res.syms[1].DataType != ads.DtString {
+		t.Errorf("second symbol = %+v, want the MAIN.sGreeting record", res.syms[1])
+	}
+}
+
+func TestSymbolUploadChunked(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	blob := symbol.BuildEntries([]symbol.Symbol{
+		{Name: "MAIN.a", IndexGroup: 1, Size: 2, DataType: ads.DtInt16},
+		{Name: "MAIN.b", IndexGroup: 1, Size: 2, DataType: ads.DtInt16},
+	})
+
+	// Shrink the chunk size so the download splits into two reads; tests run
+	// sequentially, so the defer restores it for the next test.
+	old := uploadChunkSize
+	uploadChunkSize = uint32(len(blob) / 2)
+	defer func() { uploadChunkSize = old }()
+
+	type result struct {
+		syms []SymbolInfo
+		err  error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		syms, err := c.UploadSymbols()
+		resCh <- result{syms: syms, err: err}
+	}()
+
+	// Step 1: UPLOADINFO.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	infoBody := make([]byte, 12)
+	binary.LittleEndian.PutUint32(infoBody[0:4], 2)
+	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
+	binary.LittleEndian.PutUint32(infoBody[8:12], symbol.Hash(blob))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+12), readBody(0, infoBody))
+
+	// Step 2: first chunk at offset 0.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUpload {
+		t.Fatalf("step 2 group = 0x%04X, want UPLOAD", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
+		t.Errorf("step 2 offset = %d, want 0", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != uploadChunkSize {
+		t.Errorf("step 2 length = %d, want %d (the chunk size)", got, uploadChunkSize)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+int(uploadChunkSize)),
+		readBody(0, blob[:uploadChunkSize]))
+
+	// Step 3: the rest, at the chunk offset.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != uploadChunkSize {
+		t.Errorf("step 3 offset = %d, want %d", got, uploadChunkSize)
+	}
+	rest := blob[uploadChunkSize:]
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(rest)), readBody(0, rest))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("UploadSymbols(chunked): %v", res.err)
+	}
+	if len(res.syms) != 2 || res.syms[0].Name != "MAIN.a" || res.syms[1].Name != "MAIN.b" {
+		t.Errorf("chunked upload = %+v, want MAIN.a and MAIN.b", res.syms)
+	}
+}
+
+func TestSymbolUploadInfoError(t *testing.T) {
+	// A server error on the UPLOADINFO read propagates before any upload.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.UploadSymbols()
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.SymbolNotFound), nil))
+
+	if err := <-errCh; err == nil {
+		t.Fatal("UploadSymbols err = nil, want error")
+	}
+}

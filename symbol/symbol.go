@@ -125,6 +125,65 @@ func readNString(entry []byte, off, length int) (string, int, error) {
 	return s, off + length + 1, nil
 }
 
+/* ===================== SYMBOL UPLOAD ===================== */
+
+// BuildEntries encodes the symbols as a blob of consecutive AdsSymbolEntry
+// records — the wire format of ADSIGRP_SYM_UPLOAD (0xF00B). Each record is
+// exactly a BuildEntry, so a reader can walk the blob entry by entry using
+// the entryLength field.
+func BuildEntries(syms []Symbol) []byte {
+	size := 0
+	for _, sym := range syms {
+		size += ads.SymbolEntryHeaderSize + len(sym.Name) + 1 + len(sym.Type) + 1 + len(sym.Comment) + 1
+	}
+
+	blob := make([]byte, 0, size)
+	for _, sym := range syms {
+		blob = append(blob, BuildEntry(&sym)...)
+	}
+	return blob
+}
+
+// ParseEntries decodes a blob of consecutive AdsSymbolEntry records, as
+// returned by ADSIGRP_SYM_UPLOAD. A truncated or inconsistent blob is
+// reported as an error.
+func ParseEntries(blob []byte) ([]Symbol, error) {
+	var out []Symbol
+	for off := 0; off < len(blob); {
+		if off+4 > len(blob) {
+			return nil, fmt.Errorf("ads symbol upload: truncated entry length at offset %d", off)
+		}
+		n := int(binary.LittleEndian.Uint32(blob[off : off+4]))
+		if n < ads.SymbolEntryHeaderSize || off+n > len(blob) {
+			return nil, fmt.Errorf("ads symbol upload: invalid entry length %d at offset %d", n, off)
+		}
+		sym, err := ParseEntry(blob[off : off+n])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *sym)
+		off += n
+	}
+	return out, nil
+}
+
+// Hash returns the FNV-1a hash of a symbol blob, reported as the hash field
+// of ADSIGRP_SYM_UPLOADINFO (0xF00C). Clients use it to detect symbol-table
+// changes; the algorithm itself is not fixed by the protocol, any consistent
+// hash works — this implementation just has to be stable for a given table.
+func Hash(blob []byte) uint32 {
+	const (
+		offset32 = 2166136261
+		prime32  = 16777619
+	)
+	h := uint32(offset32)
+	for _, b := range blob {
+		h ^= uint32(b)
+		h *= prime32
+	}
+	return h
+}
+
 /* ===================== NAME WIRE FORMAT ===================== */
 
 // TerminatedName returns name as a NUL-terminated byte slice, the wire

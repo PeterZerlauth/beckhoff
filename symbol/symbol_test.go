@@ -223,3 +223,62 @@ func TestEncodeWString(t *testing.T) {
 		t.Error("EncodeWString(size 1) err = nil, want error")
 	}
 }
+
+func TestBuildParseEntriesRoundTrip(t *testing.T) {
+	syms := []Symbol{
+		{Name: "MAIN.b", IndexGroup: 1, IndexOffset: 8, Size: 2, DataType: ads.DtInt16, Type: "INT"},
+		{Name: "MAIN.a", IndexGroup: 1, IndexOffset: 0, Size: 4, DataType: ads.DtUInt32, Type: "UDINT", Comment: "a counter"},
+		{Name: "MAIN.c", DataType: ads.DtBit}, // bit symbol: size 0, no type/comment
+	}
+	blob := BuildEntries(syms)
+	got, err := ParseEntries(blob)
+	if err != nil {
+		t.Fatalf("ParseEntries: %v", err)
+	}
+	if len(got) != len(syms) {
+		t.Fatalf("parsed %d symbols, want %d", len(got), len(syms))
+	}
+	for i := range syms {
+		if got[i] != syms[i] {
+			t.Errorf("symbol %d = %+v, want %+v", i, got[i], syms[i])
+		}
+	}
+}
+
+func TestParseEntriesTruncated(t *testing.T) {
+	blob := BuildEntries([]Symbol{{Name: "MAIN.a", Type: "INT", DataType: ads.DtInt16}})
+
+	// Truncated entry-length field.
+	if _, err := ParseEntries(blob[:2]); err == nil {
+		t.Error("ParseEntries(truncated length) err = nil, want error")
+	}
+
+	// Entry length beyond the blob.
+	bad := append([]byte(nil), blob...)
+	binary.LittleEndian.PutUint32(bad[0:4], uint32(len(blob)+10))
+	if _, err := ParseEntries(bad); err == nil {
+		t.Error("ParseEntries(oversized entry) err = nil, want error")
+	}
+
+	// Entry length below the header size.
+	bad = append([]byte(nil), blob...)
+	binary.LittleEndian.PutUint32(bad[0:4], 4)
+	if _, err := ParseEntries(bad); err == nil {
+		t.Error("ParseEntries(tiny entry) err = nil, want error")
+	}
+}
+
+func TestHash(t *testing.T) {
+	// FNV-1a test vector for "a".
+	if got := Hash([]byte("a")); got != 0xe40c292c {
+		t.Errorf("Hash(\"a\") = 0x%08X, want 0xE40C292C", got)
+	}
+	// Deterministic, and different blobs hash differently.
+	blob := []byte("hello")
+	if Hash(blob) != Hash(blob) {
+		t.Error("Hash is not deterministic")
+	}
+	if Hash(blob) == Hash([]byte("hellp")) {
+		t.Error("Hash collides for different inputs")
+	}
+}
