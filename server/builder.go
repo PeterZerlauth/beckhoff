@@ -120,9 +120,11 @@ func buildAms(req *ams.Header, cmd uint16, payload []byte) []byte {
 }
 
 // buildNotificationFrame builds an unsolicited server→client AMS/TCP frame
-// for a device notification (command 0x0008). Unlike a response it is not
-// paired to a request, so the InvokeID stays 0; clients dispatch it by its
-// command ID.
+// for a device notification (command 0x0008). The official TwinCAT stack
+// sends notifications as *requests* (state flags 0x0004): the official
+// client dispatches command 8 only from its request path and silently
+// drops response-flagged frames. InvokeID stays 0; clients dispatch it by
+// its command ID.
 func buildNotificationFrame(targetNetId ams.NetId, targetPort uint16, sourceNetId ams.NetId, sourcePort uint16, payload []byte) []byte {
 	return frame(&ams.Header{
 		TargetNetId: targetNetId,
@@ -132,7 +134,7 @@ func buildNotificationFrame(targetNetId ams.NetId, targetPort uint16, sourceNetI
 		SourcePort:  sourcePort,
 
 		CommandID:  ads.CmdNotification,
-		StateFlags: ams.AmsStateResponse,
+		StateFlags: ams.AmsStateRequest,
 
 		DataLength: uint32(len(payload)),
 		ErrorCode:  0,

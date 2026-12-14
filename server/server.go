@@ -362,8 +362,10 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 	offset := binary.LittleEndian.Uint32(req[4:8])
 	length := binary.LittleEndian.Uint32(req[8:12])
 	transMode := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16]))
-	// Max delay (req[16:20]) and cycle time (req[20:24]) in milliseconds.
-	cycleMS := binary.LittleEndian.Uint32(req[20:24])
+	// Max delay (req[16:20]) and cycle time (req[20:24]) are 100-nanosecond
+	// ticks on the wire — the official client marshals its millisecond
+	// settings as value * 10000 — so convert to milliseconds here.
+	cycleMS := binary.LittleEndian.Uint32(req[20:24]) / 10000
 
 	if length == 0 || length > ams.MaxPacketSize {
 		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)

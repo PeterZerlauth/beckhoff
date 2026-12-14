@@ -552,8 +552,8 @@ func TestAddDeviceNotification(t *testing.T) {
 	}()
 
 	// Verify the request: command 0x0006 and the official 40-byte payload
-	// (group, offset, length, trans mode, max delay ms, cycle time ms,
-	// 16 reserved zero bytes).
+	// (group, offset, length, trans mode, max delay in 100ns ticks, cycle
+	// time in 100ns ticks, 16 reserved zero bytes).
 	body := readRequestFrame(t, peer)
 	h, err := ams.Decode(body[:ams.HeaderSize])
 	if err != nil {
@@ -578,11 +578,11 @@ func TestAddDeviceNotification(t *testing.T) {
 	if got := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16])); got != ads.AdsTransServerOnCha {
 		t.Errorf("trans mode = %d, want AdsTransServerOnCha", got)
 	}
-	if got := binary.LittleEndian.Uint32(req[16:20]); got != 50 {
-		t.Errorf("max delay = %d ms, want 50", got)
+	if got := binary.LittleEndian.Uint32(req[16:20]); got != 500000 {
+		t.Errorf("max delay = %d (100ns ticks), want 500000 (50 ms)", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[20:24]); got != 0 {
-		t.Errorf("cycle time = %d ms, want 0", got)
+		t.Errorf("cycle time = %d (100ns ticks), want 0", got)
 	}
 	for i, b := range req[24:40] {
 		if b != 0 {

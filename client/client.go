@@ -539,8 +539,8 @@ func (c *Client) WriteAnyString(indexGroup, indexOffset uint32, s string) error 
 // The server pushes samples with command 0x0008 whenever the monitored data
 // changes (ads.AdsTransServerOnCha, checked after every successful write to
 // it) or every cycleTime (ads.AdsTransServerCycle). maxDelay and cycleTime
-// are sent in the wire's millisecond resolution; values below 1ms are sent
-// as 0.
+// are sent as 100-nanosecond ticks on the wire (the official resolution);
+// values below 100ns are sent as 0.
 //
 // Returns the notification handle assigned by the server; pass it to
 // DeleteDeviceNotification to stop the stream. handler runs on the client's
@@ -554,15 +554,16 @@ func (c *Client) AddDeviceNotification(indexGroup, indexOffset uint32, length ui
 	}
 
 	// Official request layout: index group (4) + index offset (4) + length
-	// (4) + transmission mode (4) + max delay ms (4) + cycle time ms (4) +
-	// 16 reserved bytes (zero).
+	// (4) + transmission mode (4) + max delay (4) + cycle time (4) +
+	// 16 reserved bytes (zero). Max delay and cycle time are 100-nanosecond
+	// ticks on the wire (the official client sends ms * 10000).
 	payload := make([]byte, 40)
 	binary.LittleEndian.PutUint32(payload[0:4], indexGroup)
 	binary.LittleEndian.PutUint32(payload[4:8], indexOffset)
 	binary.LittleEndian.PutUint32(payload[8:12], length)
 	binary.LittleEndian.PutUint32(payload[12:16], uint32(mode))
-	binary.LittleEndian.PutUint32(payload[16:20], durationToMS(maxDelay))
-	binary.LittleEndian.PutUint32(payload[20:24], durationToMS(cycleTime))
+	binary.LittleEndian.PutUint32(payload[16:20], durationTo100ns(maxDelay))
+	binary.LittleEndian.PutUint32(payload[20:24], durationTo100ns(cycleTime))
 
 	const op = "adddevicenotification"
 	resp, err := c.do(op, ads.CmdAddNotification, payload)
@@ -673,6 +674,21 @@ func durationToMS(d time.Duration) uint32 {
 	const maxMS = uint64(^uint32(0))
 	if ms := uint64(d.Milliseconds()); ms <= maxMS {
 		return uint32(ms)
+	}
+	return ^uint32(0)
+}
+
+// durationTo100ns converts d to the official wire resolution of the
+// AddDeviceNotification max-delay/cycle-time fields: 100-nanosecond ticks
+// (the official client marshals its millisecond settings as value * 10000),
+// clamped to the uint32 range.
+func durationTo100ns(d time.Duration) uint32 {
+	if d <= 0 {
+		return 0
+	}
+	const maxTicks = uint64(^uint32(0))
+	if ticks := uint64(d.Nanoseconds()) / 100; ticks <= maxTicks {
+		return uint32(ticks)
 	}
 	return ^uint32(0)
 }

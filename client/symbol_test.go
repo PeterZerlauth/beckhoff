@@ -1227,7 +1227,7 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 
 	// Step 2: the notification is registered on the symbol's address:
 	// group 1000, offset 6, length 16 (the symbol size), mode ONCHA,
-	// max delay 50 ms, cycle time 0.
+	// max delay 50 ms (500000 × 100ns ticks on the wire), cycle time 0.
 	body = readRequestFrame(t, peer)
 	hdr, err = ams.Decode(body[:ams.HeaderSize])
 	if err != nil {
@@ -1252,11 +1252,11 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 	if m := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16])); m != ads.AdsTransServerOnCha {
 		t.Errorf("trans mode = %d, want AdsTransServerOnCha", m)
 	}
-	if v := binary.LittleEndian.Uint32(req[16:20]); v != 50 {
-		t.Errorf("max delay = %d ms, want 50", v)
+	if v := binary.LittleEndian.Uint32(req[16:20]); v != 500000 {
+		t.Errorf("max delay = %d (100ns ticks), want 500000 (50 ms)", v)
 	}
 	if v := binary.LittleEndian.Uint32(req[20:24]); v != 0 {
-		t.Errorf("cycle time = %d ms, want 0", v)
+		t.Errorf("cycle time = %d (100ns ticks), want 0", v)
 	}
 
 	// Answer with result NoError and handle 42.

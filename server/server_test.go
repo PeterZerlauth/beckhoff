@@ -104,15 +104,17 @@ func TestHandlePacketUnknownCommand(t *testing.T) {
 
 // notifReq assembles an AddDeviceNotification request with the official
 // layout: index group (4) + index offset (4) + length (4) + transmission
-// mode (4) + max delay (4) + cycle time (4) + 16 reserved zero bytes.
+// mode (4) + max delay (4) + cycle time (4) + 16 reserved zero bytes. Max
+// delay and cycle time go in as milliseconds and are encoded as 100ns ticks
+// on the wire, like the official client.
 func notifReq(group, offset, length uint32, mode ads.AdsTransMode, maxDelayMS, cycleTimeMS uint32) []byte {
 	payload := make([]byte, 40)
 	binary.LittleEndian.PutUint32(payload[0:4], group)
 	binary.LittleEndian.PutUint32(payload[4:8], offset)
 	binary.LittleEndian.PutUint32(payload[8:12], length)
 	binary.LittleEndian.PutUint32(payload[12:16], uint32(mode))
-	binary.LittleEndian.PutUint32(payload[16:20], maxDelayMS)
-	binary.LittleEndian.PutUint32(payload[20:24], cycleTimeMS)
+	binary.LittleEndian.PutUint32(payload[16:20], maxDelayMS*10000)
+	binary.LittleEndian.PutUint32(payload[20:24], cycleTimeMS*10000)
 	return buildReq(ads.CmdAddNotification, 3, payload)
 }
 

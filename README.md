@@ -316,7 +316,9 @@ Notes:
 * On-change detection compares each new sample against the last one sent;
   writing the same value again does not push. The baseline is snapshotted
   when the notification is registered.
-* `maxDelay`/`cycleTime` are sent in the wire's millisecond resolution.
+* `maxDelay`/`cycleTime` are sent as 100-nanosecond ticks on the wire — the
+  official resolution the C# client marshals its millisecond settings into
+  (ms × 10000); the server converts them back.
 * Name-based registration (the C# `AddDeviceNotification("MAIN.nCounter", ...)`
   overload) is available through `AddDeviceNotificationByName` when the server
   is a `SymbolicServer` (see [Named symbols](#named-symbols)).
