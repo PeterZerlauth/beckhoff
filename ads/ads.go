@@ -1,5 +1,7 @@
 package ads
 
+import "fmt"
+
 // ADS command IDs, as defined in the TwinCAT 3 ADS documentation. The
 // notification commands are named after their official counterparts:
 // AddDeviceNotification (0x0006), DeleteDeviceNotification (0x0007) and
@@ -152,6 +154,219 @@ const (
 	ClientSyncPortLocked   ErrorCode = 0x0755
 	ClientRequestCancelled ErrorCode = 0x0756
 )
+
+// String returns the official constant name of the error code (the same name
+// as the Beckhoff.TwinCAT.Ads AdsErrorCode enum member), or a hex fallback
+// for codes this package does not name. It makes error logs self-describing:
+// "server error 0x0710 (DeviceSymbolNotFound)".
+func (c ErrorCode) String() string {
+	switch c {
+	// Global error codes.
+	case NoError:
+		return "NoError"
+	case InternalError:
+		return "InternalError"
+	case NoRTime:
+		return "NoRTime"
+	case LockedMemoryError:
+		return "LockedMemoryError"
+	case MailBoxError:
+		return "MailBoxError"
+	case WrongHMsg:
+		return "WrongHMsg"
+	case TargetPortNotFound:
+		return "TargetPortNotFound"
+	case TargetMachineNotFound:
+		return "TargetMachineNotFound"
+	case UnknownCommandID:
+		return "UnknownCommandID"
+	case BadTaskID:
+		return "BadTaskID"
+	case NoIO:
+		return "NoIO"
+	case UnknownAmsCommand:
+		return "UnknownAmsCommand"
+	case Win32Error:
+		return "Win32Error"
+	case PortNotConnected:
+		return "PortNotConnected"
+	case InvalidAmsLength:
+		return "InvalidAmsLength"
+	case InvalidAmsNetID:
+		return "InvalidAmsNetID"
+	case LowInstallLevel:
+		return "LowInstallLevel"
+	case NoDebug:
+		return "NoDebug"
+	case PortDisabled:
+		return "PortDisabled"
+	case PortConnected:
+		return "PortConnected"
+	case AmsSyncWin32Error:
+		return "AmsSyncWin32Error"
+	case SyncTimeOut:
+		return "SyncTimeOut"
+	case AmsSyncAmsError:
+		return "AmsSyncAmsError"
+	case AmsSyncNoIndexMap:
+		return "AmsSyncNoIndexMap"
+	case InvalidAmsPort:
+		return "InvalidAmsPort"
+	case NoMemory:
+		return "NoMemory"
+	case TCPSendError:
+		return "TCPSendError"
+	case HostUnreachable:
+		return "HostUnreachable"
+	case AmsInvalidFragment:
+		return "AmsInvalidFragment"
+	case TlsSendError:
+		return "TlsSendError"
+	case AccessDenied:
+		return "AccessDenied"
+
+	// Router error codes.
+	case NoLockedMemory:
+		return "NoLockedMemory"
+	case ResizeMemory:
+		return "ResizeMemory"
+	case MailboxFull:
+		return "MailboxFull"
+	case DebugBoxFull:
+		return "DebugBoxFull"
+	case UnknownPortType:
+		return "UnknownPortType"
+	case RouterNotInitialized:
+		return "RouterNotInitialized"
+	case PortAlreadyInUse:
+		return "PortAlreadyInUse"
+	case PortNotRegistered:
+		return "PortNotRegistered"
+	case NoMoreQueues:
+		return "NoMoreQueues"
+	case InvalidPort:
+		return "InvalidPort"
+	case RouterNotActive:
+		return "RouterNotActive"
+	case RouterFragmentBoxFull:
+		return "RouterFragmentBoxFull"
+	case RouterFragmentTimeout:
+		return "RouterFragmentTimeout"
+	case RouterPortToBeRemoved:
+		return "RouterPortToBeRemoved"
+
+	// Device error codes.
+	case DeviceError:
+		return "DeviceError"
+	case DeviceServiceNotSupported:
+		return "DeviceServiceNotSupported"
+	case DeviceInvalidGroup:
+		return "DeviceInvalidGroup"
+	case DeviceInvalidOffset:
+		return "DeviceInvalidOffset"
+	case DeviceInvalidAccess:
+		return "DeviceInvalidAccess"
+	case DeviceInvalidSize:
+		return "DeviceInvalidSize"
+	case DeviceInvalidData:
+		return "DeviceInvalidData"
+	case DeviceNotReady:
+		return "DeviceNotReady"
+	case DeviceBusy:
+		return "DeviceBusy"
+	case DeviceInvalidContext:
+		return "DeviceInvalidContext"
+	case DeviceNoMemory:
+		return "DeviceNoMemory"
+	case DeviceInvalidParam:
+		return "DeviceInvalidParam"
+	case DeviceNotFound:
+		return "DeviceNotFound"
+	case DeviceSyntaxError:
+		return "DeviceSyntaxError"
+	case DeviceIncompatible:
+		return "DeviceIncompatible"
+	case DeviceExists:
+		return "DeviceExists"
+	case DeviceSymbolNotFound:
+		return "DeviceSymbolNotFound"
+	case DeviceSymbolVersionInvalid:
+		return "DeviceSymbolVersionInvalid"
+	case DeviceInvalidState:
+		return "DeviceInvalidState"
+	case DeviceTransModeNotSupported:
+		return "DeviceTransModeNotSupported"
+	case DeviceNotifyHandleInvalid:
+		return "DeviceNotifyHandleInvalid"
+	case DeviceClientUnknown:
+		return "DeviceClientUnknown"
+	case DeviceNoMoreHandles:
+		return "DeviceNoMoreHandles"
+	case DeviceInvalidWatchsize:
+		return "DeviceInvalidWatchsize"
+	case DeviceNotInitialized:
+		return "DeviceNotInitialized"
+	case DeviceTimeOut:
+		return "DeviceTimeOut"
+	case DeviceNoInterface:
+		return "DeviceNoInterface"
+	case DeviceInvalidInterface:
+		return "DeviceInvalidInterface"
+	case DeviceInvalidCLSID:
+		return "DeviceInvalidCLSID"
+	case DeviceInvalidObjectID:
+		return "DeviceInvalidObjectID"
+	case DeviceRequestIsPending:
+		return "DeviceRequestIsPending"
+	case DeviceRequestIsAborted:
+		return "DeviceRequestIsAborted"
+	case DeviceSignalWarning:
+		return "DeviceSignalWarning"
+	case DeviceInvalidArrayIndex:
+		return "DeviceInvalidArrayIndex"
+	case DeviceSymbolNotActive:
+		return "DeviceSymbolNotActive"
+	case DeviceAccessDenied:
+		return "DeviceAccessDenied"
+
+	// Client error codes.
+	case ClientError:
+		return "ClientError"
+	case ClientInvalidParameter:
+		return "ClientInvalidParameter"
+	case ClientListEmpty:
+		return "ClientListEmpty"
+	case ClientVariableInUse:
+		return "ClientVariableInUse"
+	case ClientDuplicateInvokeID:
+		return "ClientDuplicateInvokeID"
+	case ClientSyncTimeOut:
+		return "ClientSyncTimeOut"
+	case ClientW32Error:
+		return "ClientW32Error"
+	case ClientTimeoutInvalid:
+		return "ClientTimeoutInvalid"
+	case ClientPortNotOpen:
+		return "ClientPortNotOpen"
+	case ClientNoAmsAddr:
+		return "ClientNoAmsAddr"
+	case ClientSyncInternal:
+		return "ClientSyncInternal"
+	case ClientAddHash:
+		return "ClientAddHash"
+	case ClientRemoveHash:
+		return "ClientRemoveHash"
+	case ClientNoMoreSymbols:
+		return "ClientNoMoreSymbols"
+	case ClientSyncResInvalid:
+		return "ClientSyncResInvalid"
+	case ClientSyncPortLocked:
+		return "ClientSyncPortLocked"
+	case ClientRequestCancelled:
+		return "ClientRequestCancelled"
+	}
+	return fmt.Sprintf("ErrorCode(0x%04X)", uint32(c))
+}
 
 type ADSState uint16
 
