@@ -431,6 +431,20 @@ func (s *Server) handleDeleteDeviceNotification(header *ams.Header, req []byte) 
 	}
 	handle := binary.LittleEndian.Uint32(req[0:4])
 
+	if !s.deleteNotification(handle) {
+		return buildDeleteNotificationResponse(header, ads.InvalidParameter)
+	}
+
+	s.log.Info("Device notification deleted", "handle", handle)
+	return buildDeleteNotificationResponse(header, ads.NoError)
+}
+
+// deleteNotification removes the notification with the given handle, if it
+// still exists, and tears its state down (ticker, pending state). It returns
+// whether the notification existed; used by the delete command and by
+// internal teardown (e.g. when a symbol handle a notification was registered
+// on is released).
+func (s *Server) deleteNotification(handle uint32) bool {
 	s.notifMu.Lock()
 	n, ok := s.notifs[handle]
 	if ok {
@@ -438,13 +452,7 @@ func (s *Server) handleDeleteDeviceNotification(header *ams.Header, req []byte) 
 		s.teardownLocked(n)
 	}
 	s.notifMu.Unlock()
-
-	if !ok {
-		return buildDeleteNotificationResponse(header, ads.InvalidParameter)
-	}
-
-	s.log.Info("Device notification deleted", "handle", handle)
-	return buildDeleteNotificationResponse(header, ads.NoError)
+	return ok
 }
 
 // NotifyChange fires the on-change device notifications registered for the
@@ -537,12 +545,16 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 
 // pushNotification sends one sample to the client that registered the
 // notification, as an official ADS Device Notification (command 0x0008)
-// carrying an AdsNotificationHeader:
+// carrying an AdsNotificationStream — the stamp-batch wire format the TwinCAT
+// runtime and the official C# client use (see ads.BuildNotificationStream):
 //
-//	hNotification  4 bytes
-//	nTimeStamp     8 bytes   (Windows FILETIME, 100ns since 1601-01-01)
-//	cbSampleSize   4 bytes
-//	data           n bytes
+//	Length     4 bytes   size of everything after this field
+//	Stamps     4 bytes   1
+//	TimeStamp  8 bytes   Windows FILETIME (100ns since 1601-01-01)
+//	Samples    4 bytes   1
+//	Handle     4 bytes   notification handle
+//	Size       4 bytes   sample size
+//	data       n bytes
 //
 // A failed push (the client's route vanished, e.g. it disconnected) removes
 // the notification so it cannot leak.
@@ -554,11 +566,10 @@ func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 		return
 	}
 
-	payload := make([]byte, 16+len(data))
-	binary.LittleEndian.PutUint32(payload[0:4], n.handle)
-	binary.LittleEndian.PutUint64(payload[4:12], filetimeNow())
-	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(data)))
-	copy(payload[16:], data)
+	payload := ads.BuildNotificationStream(filetimeNow(), ads.NotificationSample{
+		Handle: n.handle,
+		Data:   data,
+	})
 
 	// Snapshot the connection under s.mu: Stop may nil it concurrently.
 	// Pushing on an already closed connection just fails below, which

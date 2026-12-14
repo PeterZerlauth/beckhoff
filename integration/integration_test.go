@@ -1049,6 +1049,81 @@ func TestSymbolUploadEndToEnd(t *testing.T) {
 	}
 }
 
+// TestNotificationBySymbolHandleEndToEnd verifies the official symbol-path
+// subscription flow over the full stack: the client resolves a symbol to a
+// variable handle (HNDBYNAME) and subscribes on ADSIGRP_SYM_VALBYHND with
+// that handle — the flow the official C# client uses for
+// AddDeviceNotification(symbolPath, ...). The server translates the handle to
+// the symbol's address, so writes push samples, and releasing the handle
+// tears the subscription down.
+func TestNotificationBySymbolHandleEndToEnd(t *testing.T) {
+	startRouter(t)
+	startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	// MAIN.nTrigger is the writable uint16 at (1,7).
+	handle, err := c.SymbolHandleByName("MAIN.nTrigger")
+	if err != nil {
+		t.Fatalf("SymbolHandleByName: %v", err)
+	}
+
+	notes := make(chan client.DeviceNotification, 4)
+	notifHandle, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, handle, 2,
+		ads.AdsTransServerOnCha, 0, 0, func(n client.DeviceNotification) { notes <- n })
+	if err != nil {
+		t.Fatalf("AddDeviceNotification on symbol handle: %v", err)
+	}
+	t.Cleanup(func() { _ = c.DeleteDeviceNotification(notifHandle) })
+
+	// Registering snapshots the baseline; nothing is pushed yet.
+	select {
+	case n := <-notes:
+		t.Fatalf("unexpected notification before any change: %+v", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// A write through the handle pushes the new sample.
+	if err := c.WriteByHandle(handle, []byte{0x39, 0x00}); err != nil {
+		t.Fatalf("WriteByHandle: %v", err)
+	}
+	select {
+	case n := <-notes:
+		if n.Handle != notifHandle {
+			t.Errorf("notification handle = %d, want %d", n.Handle, notifHandle)
+		}
+		if len(n.Data) < 2 || binary.LittleEndian.Uint16(n.Data) != 0x39 {
+			t.Errorf("sample = % X, want 39 00", n.Data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after handle-based write")
+	}
+
+	// Writing the same value again must not push (on-change semantics).
+	if err := c.WriteByHandle(handle, []byte{0x39, 0x00}); err != nil {
+		t.Fatalf("WriteByHandle (same value): %v", err)
+	}
+	select {
+	case n := <-notes:
+		t.Fatalf("unexpected notification for unchanged value: %+v", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Releasing the symbol handle tears the subscription down: a later write
+	// through the (now invalid) handle fails, and no further samples arrive.
+	if err := c.ReleaseSymbolHandle(handle); err != nil {
+		t.Fatalf("ReleaseSymbolHandle: %v", err)
+	}
+	if err := c.WriteByHandle(handle, []byte{0x3A, 0x00}); err == nil {
+		t.Error("WriteByHandle after release = nil, want error")
+	}
+	select {
+	case n := <-notes:
+		t.Fatalf("unexpected notification after release: %+v", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 func TestStructSymbolEndToEnd(t *testing.T) {
 	startRouter(t)
 

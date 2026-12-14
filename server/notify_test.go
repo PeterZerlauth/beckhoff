@@ -254,23 +254,26 @@ func TestNotificationOnChaPush(t *testing.T) {
 		t.Errorf("InvokeID = %d, want 0 (unsolicited)", hdr.InvokeID)
 	}
 
-	// AdsNotificationHeader: handle (4) + FILETIME (8) + sample size (4) + data.
-	if got := binary.LittleEndian.Uint32(payload[0:4]); got != h {
-		t.Errorf("notification handle = %d, want %d", got, h)
+	// The push must be an official AdsNotificationStream (stamp format).
+	samples, err := ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v (payload % X)", err, payload)
 	}
-	if got := binary.LittleEndian.Uint32(payload[12:16]); got != 2 {
-		t.Errorf("sample size = %d, want 2", got)
+	if len(samples) != 1 {
+		t.Fatalf("stream carries %d samples, want 1", len(samples))
 	}
-	if !bytes.Equal(payload[16:18], []byte{0x39, 0x00}) {
-		t.Errorf("sample = % X, want 39 00", payload[16:18])
+	if samples[0].Handle != h {
+		t.Errorf("notification handle = %d, want %d", samples[0].Handle, h)
+	}
+	if !bytes.Equal(samples[0].Data, []byte{0x39, 0x00}) {
+		t.Errorf("sample = % X, want 39 00", samples[0].Data)
 	}
 	// The timestamp must be a plausible FILETIME (within a minute of now).
 	const windowsToUnix = 116444736000000000
-	ft := binary.LittleEndian.Uint64(payload[4:12])
 	lo := uint64(time.Now().Add(-time.Minute).Unix())*10_000_000 + windowsToUnix
 	hi := uint64(time.Now().Add(time.Minute).Unix())*10_000_000 + windowsToUnix
-	if ft < lo || ft > hi {
-		t.Errorf("FILETIME %d outside plausible range [%d, %d]", ft, lo, hi)
+	if samples[0].Timestamp < lo || samples[0].Timestamp > hi {
+		t.Errorf("FILETIME %d outside plausible range [%d, %d]", samples[0].Timestamp, lo, hi)
 	}
 
 	// Writing the same value again must not push (on-change semantics).
@@ -280,8 +283,12 @@ func TestNotificationOnChaPush(t *testing.T) {
 	// A different value pushes again.
 	handle(t, srv, buildReq(ads.CmdWrite, 4, writePayload(1, 7, []byte{0x3A, 0x00})))
 	_, payload = parsePushedFrame(t, fr.nextFrame(t))
-	if !bytes.Equal(payload[16:18], []byte{0x3A, 0x00}) {
-		t.Errorf("sample = % X, want 3A 00", payload[16:18])
+	samples, err = ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v", err)
+	}
+	if len(samples) != 1 || !bytes.Equal(samples[0].Data, []byte{0x3A, 0x00}) {
+		t.Errorf("sample = %+v, want 3A 00", samples)
 	}
 
 	// A successful write to an address without a notification must not push.
@@ -305,11 +312,12 @@ func TestNotificationCyclePush(t *testing.T) {
 		if hdr.CommandID != ads.CmdNotification {
 			t.Errorf("CommandID = 0x%04X, want 0x%04X", hdr.CommandID, ads.CmdNotification)
 		}
-		if got := binary.LittleEndian.Uint32(payload[0:4]); got != h {
-			t.Errorf("notification handle = %d, want %d", got, h)
+		samples, err := ads.ParseNotificationStream(payload)
+		if err != nil {
+			t.Fatalf("push %d is not an official notification stream: %v", i, err)
 		}
-		if !bytes.Equal(payload[16:18], []byte{0, 0}) {
-			t.Errorf("sample = % X, want 00 00 (unchanged)", payload[16:18])
+		if len(samples) != 1 || samples[0].Handle != h || !bytes.Equal(samples[0].Data, []byte{0, 0}) {
+			t.Errorf("push %d = %+v, want one unchanged sample for handle %d", i, samples, h)
 		}
 	}
 
@@ -435,11 +443,15 @@ func TestNotifyChange(t *testing.T) {
 	if hdr.CommandID != ads.CmdNotification {
 		t.Errorf("CommandID = 0x%04X, want 0x%04X", hdr.CommandID, ads.CmdNotification)
 	}
-	if got := binary.LittleEndian.Uint32(payload[0:4]); got != h {
-		t.Errorf("notification handle = %d, want %d", got, h)
+	samples, err := ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v", err)
 	}
-	if !bytes.Equal(payload[16:18], []byte{0x02, 0x01}) {
-		t.Errorf("sample = % X, want 02 01", payload[16:18])
+	if len(samples) != 1 || samples[0].Handle != h {
+		t.Fatalf("stream = %+v, want one sample for handle %d", samples, h)
+	}
+	if !bytes.Equal(samples[0].Data, []byte{0x02, 0x01}) {
+		t.Errorf("sample = % X, want 02 01", samples[0].Data)
 	}
 
 	// NotifyChange without an actual change must not push (on-change
@@ -455,7 +467,158 @@ func TestNotifyChange(t *testing.T) {
 	// The changed value is pushed once the monitored address is notified.
 	srv.NotifyChange(1, 7)
 	_, payload = parsePushedFrame(t, fr.nextFrame(t))
-	if !bytes.Equal(payload[16:18], []byte{0x04, 0x03}) {
-		t.Errorf("sample = % X, want 04 03", payload[16:18])
+	samples, err = ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v", err)
+	}
+	if len(samples) != 1 || !bytes.Equal(samples[0].Data, []byte{0x04, 0x03}) {
+		t.Errorf("sample = %+v, want 04 03", samples)
+	}
+}
+
+// startNotifSymbolicServer starts a SymbolicServer against the fake router
+// and exposes a writable uint16 symbol MAIN.nValue at (1,7).
+func startNotifSymbolicServer(t *testing.T, fr *fakeRouter) *server.SymbolicServer {
+	t.Helper()
+	logger.GetLogger(t.TempDir(), 7)
+
+	var v uint16 // only touched from callbacks, which the server serialises
+	ss := server.NewSymbolicServer(25000, "NotifSymTest")
+	ss.SetRouterAddress(fr.addr())
+	ss.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 7 && len(buf) >= 2 {
+			binary.LittleEndian.PutUint16(buf, v)
+			return ads.NoError
+		}
+		return ads.SymbolNotFound
+	}
+	ss.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 7 && len(data) >= 2 {
+			v = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		}
+		return ads.SymbolNotFound
+	}
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nValue", IndexGroup: 1, IndexOffset: 7,
+		Size: 2, DataType: ads.DtInt16, Type: "INT",
+	})
+
+	if err := ss.Start(); err != nil {
+		t.Fatalf("server start: %v", err)
+	}
+	t.Cleanup(ss.Stop)
+	return ss
+}
+
+// symbolHandle resolves a symbol name to a variable handle (HNDBYNAME).
+func symbolHandle(t *testing.T, ss *server.SymbolicServer, name string) uint32 {
+	t.Helper()
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq(name))))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("HNDBYNAME(%s) result = 0x%04X, want NoError", name, uint32(code))
+	}
+	h := binary.LittleEndian.Uint32(body[8:12])
+	if h == 0 {
+		t.Fatalf("HNDBYNAME(%s) handle = 0", name)
+	}
+	return h
+}
+
+// TestNotificationBySymbolHandle verifies the official symbol-path
+// subscription flow: the client resolves the symbol to a variable handle and
+// registers the notification on ADSIGRP_SYM_VALBYHND (IG 0xF005) with the
+// handle as indexOffset — the server translates it to the symbol's raw
+// address, pushes samples when the variable changes, and tears the
+// notification down when the handle is released.
+func TestNotificationBySymbolHandle(t *testing.T) {
+	fr := newFakeRouter(t)
+	ss := startNotifSymbolicServer(t, fr)
+
+	symHandle := symbolHandle(t, ss, "MAIN.nValue")
+
+	// Register an on-change notification on the symbol handle.
+	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+		ads.AdsTransServerOnCha, 0, 0))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("notification result = 0x%04X, want NoError", uint32(code))
+	}
+	notifHandle := binary.LittleEndian.Uint32(body[4:8])
+	if notifHandle == 0 {
+		t.Fatal("notification handle = 0")
+	}
+
+	// Registering snapshots the baseline; nothing is pushed yet.
+	fr.expectNoFrame(t, 100*time.Millisecond)
+
+	// A write through the symbol handle pushes the new sample.
+	handleSym(t, ss, buildReq(ads.CmdWrite, 2,
+		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x39, 0x00})))
+	hdr, payload := parsePushedFrame(t, fr.nextFrame(t))
+	if hdr.CommandID != ads.CmdNotification {
+		t.Errorf("CommandID = 0x%04X, want 0x%04X", hdr.CommandID, ads.CmdNotification)
+	}
+	samples, err := ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v", err)
+	}
+	if len(samples) != 1 || samples[0].Handle != notifHandle {
+		t.Fatalf("stream = %+v, want one sample for handle %d", samples, notifHandle)
+	}
+	if !bytes.Equal(samples[0].Data, []byte{0x39, 0x00}) {
+		t.Errorf("sample = % X, want 39 00", samples[0].Data)
+	}
+
+	// Writing the same value again must not push (on-change semantics).
+	handleSym(t, ss, buildReq(ads.CmdWrite, 3,
+		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x39, 0x00})))
+	fr.expectNoFrame(t, 200*time.Millisecond)
+
+	// Releasing the symbol handle tears the notification down: the
+	// notification handle no longer resolves, and a raw write pushes nothing.
+	handleSym(t, ss, buildReq(ads.CmdWrite, 4,
+		wPayload(ads.IgrpSymReleaseHandle, 0, le32(symHandle))))
+	_, delBody := handle(t, ss.Server, buildReq(ads.CmdDeleteNotification, 5, le32(notifHandle)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.InvalidParameter {
+		t.Errorf("delete after release = 0x%04X, want InvalidParameter", uint32(code))
+	}
+	handle(t, ss.Server, buildReq(ads.CmdWrite, 6, writePayload(1, 7, []byte{0x3A, 0x00})))
+	fr.expectNoFrame(t, 200*time.Millisecond)
+}
+
+// TestNotificationBySymbolHandleUnknownHandle verifies that subscribing on an
+// unknown symbol handle is rejected with SymbolNotFound — the official client
+// recovers by re-resolving the symbol.
+func TestNotificationBySymbolHandleUnknownHandle(t *testing.T) {
+	fr := newFakeRouter(t)
+	ss := startNotifSymbolicServer(t, fr)
+
+	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, 999999, 2,
+		ads.AdsTransServerOnCha, 0, 0))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.SymbolNotFound {
+		t.Errorf("result = 0x%04X, want SymbolNotFound", uint32(code))
+	}
+}
+
+// TestNotificationBySymbolHandleRemovedSymbol verifies that removing the
+// symbol releases its handle and tears down the notification registered on
+// it.
+func TestNotificationBySymbolHandleRemovedSymbol(t *testing.T) {
+	fr := newFakeRouter(t)
+	ss := startNotifSymbolicServer(t, fr)
+
+	symHandle := symbolHandle(t, ss, "MAIN.nValue")
+	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+		ads.AdsTransServerOnCha, 0, 0))
+	notifHandle := binary.LittleEndian.Uint32(body[4:8])
+
+	if !ss.RemoveSymbol("MAIN.nValue") {
+		t.Fatal("RemoveSymbol = false, want true")
+	}
+
+	_, delBody := handle(t, ss.Server, buildReq(ads.CmdDeleteNotification, 3, le32(notifHandle)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.InvalidParameter {
+		t.Errorf("delete after remove = 0x%04X, want InvalidParameter", uint32(code))
 	}
 }

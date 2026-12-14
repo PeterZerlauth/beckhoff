@@ -326,16 +326,11 @@ func TestStatusErrorMessage(t *testing.T) {
 	}
 }
 
-// writeNotificationFrame sends an unsolicited device notification (command
-// 0x0008) from the peer end: [6-byte TCP header][AMS header][AdsNotificationHeader][data].
-func writeNotificationFrame(t *testing.T, peer net.Conn, handle uint32, filetime uint64, data []byte) {
+// sendNotificationPayload sends an unsolicited device notification (command
+// 0x0008) carrying the given payload from the peer end: [6-byte TCP
+// header][AMS header][payload].
+func sendNotificationPayload(t *testing.T, peer net.Conn, payload []byte) {
 	t.Helper()
-
-	payload := make([]byte, 16+len(data))
-	binary.LittleEndian.PutUint32(payload[0:4], handle)
-	binary.LittleEndian.PutUint64(payload[4:12], filetime)
-	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(data)))
-	copy(payload[16:], data)
 
 	h := &ams.Header{
 		TargetNetId: ams.NetId{10, 0, 0, 9, 1, 1},
@@ -348,6 +343,15 @@ func writeNotificationFrame(t *testing.T, peer net.Conn, handle uint32, filetime
 		InvokeID:    0,
 	}
 	writeResponse(t, peer, h, payload)
+}
+
+// writeNotificationFrame sends an unsolicited device notification (command
+// 0x0008) from the peer end in the official AdsNotificationStream stamp
+// format: [6-byte TCP header][AMS header][stream][data].
+func writeNotificationFrame(t *testing.T, peer net.Conn, handle uint32, filetime uint64, data []byte) {
+	t.Helper()
+	sendNotificationPayload(t, peer, ads.BuildNotificationStream(filetime,
+		ads.NotificationSample{Handle: handle, Data: data}))
 }
 
 func TestNotificationDispatch(t *testing.T) {
@@ -387,6 +391,114 @@ func TestNotificationDispatch(t *testing.T) {
 	// A malformed (too short) notification must be dropped as well; the
 	// connection stays usable for both cases.
 	peer.Write(make([]byte, ams.TcpHeaderSize+ams.HeaderSize+4))
+}
+
+func TestNotificationDispatchMultiSampleStream(t *testing.T) {
+	// A stamp stream batching several samples (how the TwinCAT runtime
+	// flushes its notification buffer) dispatches one handler call per
+	// sample, each with its own stamp timestamp.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	const (
+		filetime1 = uint64(1765680000+11644473600) * 10_000_000
+		filetime2 = filetime1 + 10_000_000 // one second later
+	)
+	got := make(chan DeviceNotification, 2)
+	c.notifMu.Lock()
+	c.notifs[7] = func(n DeviceNotification) { got <- n }
+	c.notifs[8] = func(n DeviceNotification) { got <- n }
+	c.notifMu.Unlock()
+
+	// Two stamps, one sample each — built by hand to exercise the multi-stamp
+	// walk (BuildNotificationStream emits a single stamp).
+	payload := []byte{
+		0, 0, 0, 0, // Length (advisory)
+		2, 0, 0, 0, // Stamps
+	}
+	for _, s := range []struct {
+		ft     uint64
+		handle uint32
+		data   byte
+	}{
+		{filetime1, 7, 0xA1},
+		{filetime2, 8, 0xB2},
+	} {
+		payload = binary.LittleEndian.AppendUint64(payload, s.ft)
+		payload = binary.LittleEndian.AppendUint32(payload, 1) // Samples
+		payload = binary.LittleEndian.AppendUint32(payload, s.handle)
+		payload = binary.LittleEndian.AppendUint32(payload, 1) // size
+		payload = append(payload, s.data)
+	}
+	sendNotificationPayload(t, peer, payload)
+
+	for i, want := range []struct {
+		handle uint32
+		ft     uint64
+		data   byte
+	}{{7, filetime1, 0xA1}, {8, filetime2, 0xB2}} {
+		select {
+		case n := <-got:
+			if n.Handle != want.handle || n.Data[0] != want.data {
+				t.Errorf("sample %d = %+v, want handle %d data % X", i, n, want.handle, want.data)
+			}
+			if !n.Timestamp.Equal(filetimeToTime(want.ft)) {
+				t.Errorf("sample %d timestamp = %v, want %v", i, n.Timestamp, filetimeToTime(want.ft))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("sample %d was not dispatched", i)
+		}
+	}
+}
+
+func TestNotificationDispatchClassic(t *testing.T) {
+	// Go-to-Go compatibility path: pushes in the classic AdsNotificationHeader
+	// format ([handle][FILETIME][cbSample][data]), as sent by older versions
+	// of this library, are still dispatched.
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	const handle = uint32(7)
+	got := make(chan DeviceNotification, 1)
+	c.notifMu.Lock()
+	c.notifs[handle] = func(n DeviceNotification) { got <- n }
+	c.notifMu.Unlock()
+
+	const unix = int64(1765680000)
+	const filetime = uint64(unix+11644473600) * 10_000_000
+
+	payload := make([]byte, 16+2)
+	binary.LittleEndian.PutUint32(payload[0:4], handle)
+	binary.LittleEndian.PutUint64(payload[4:12], filetime)
+	binary.LittleEndian.PutUint32(payload[12:16], 2)
+	copy(payload[16:], []byte{0x2A, 0x00})
+	sendNotificationPayload(t, peer, payload)
+
+	select {
+	case n := <-got:
+		if n.Handle != handle || !bytes.Equal(n.Data, []byte{0x2A, 0x00}) {
+			t.Errorf("notification = %+v, want handle %d data 2A 00", n, handle)
+		}
+		if want := time.Unix(unix, 0); !n.Timestamp.Equal(want) {
+			t.Errorf("Timestamp = %v, want %v", n.Timestamp, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("classic notification handler was not called")
+	}
+
+	// A truncated classic payload (size field past the end) is dropped, and a
+	// following official-format push still works — the connection stays
+	// usable.
+	sendNotificationPayload(t, peer, make([]byte, 20))
+	writeNotificationFrame(t, peer, handle, filetime, []byte{0x2B, 0x00})
+	select {
+	case n := <-got:
+		if !bytes.Equal(n.Data, []byte{0x2B, 0x00}) {
+			t.Errorf("Data = % X, want 2B 00", n.Data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("notification after truncated classic frame was not dispatched")
+	}
 }
 
 func TestFiletimeToTime(t *testing.T) {

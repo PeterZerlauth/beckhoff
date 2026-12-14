@@ -609,38 +609,57 @@ func (c *Client) DeleteDeviceNotification(handle uint32) error {
 }
 
 // dispatchNotification parses and dispatches one pushed device notification
-// (command 0x0008). The payload is an AdsNotificationHeader:
+// (command 0x0008). It understands both notification wire formats:
 //
-//	hNotification  4 bytes
-//	nTimeStamp     8 bytes   (Windows FILETIME)
-//	cbSampleSize   4 bytes
-//	data           n bytes
+//   - the classic AdsNotificationHeader format — [handle][FILETIME][cbSample]
+//     [data], one sample per packet — pushed by older versions of this
+//     library, kept as the Go-to-Go compatibility path;
+//   - the official TwinCAT 3 AdsNotificationStream stamp format — see
+//     ads.ParseNotificationStream — pushed by the TwinCAT runtime and the
+//     official C# client, and by current servers of this library.
+//
+// The classic parse runs first and cannot be confused with the stamp format:
+// the classic sample-size field lands on the high half of a stream FILETIME
+// (tens of millions of bytes), so it never fits in the payload and the
+// official format is parsed instead.
 //
 // Notifications for unknown handles (e.g. deleted, or registered by another
-// client on the same connection) are dropped.
+// client on the same connection) are dropped; malformed payloads are ignored.
 func (c *Client) dispatchNotification(payload []byte) {
-	if len(payload) < 16 {
-		return // malformed header: ignore
-	}
-	handle := binary.LittleEndian.Uint32(payload[0:4])
-	filetime := binary.LittleEndian.Uint64(payload[4:12])
-	size := binary.LittleEndian.Uint32(payload[12:16])
-	if uint64(size) > uint64(len(payload)-16) {
-		return // truncated sample: ignore
+	// Classic single-sample format.
+	if len(payload) >= 16 {
+		handle := binary.LittleEndian.Uint32(payload[0:4])
+		filetime := binary.LittleEndian.Uint64(payload[4:12])
+		size := binary.LittleEndian.Uint32(payload[12:16])
+		if uint64(size) <= uint64(len(payload)-16) {
+			c.deliverNotification(handle, filetime, payload[16:16+int(size)])
+			return
+		}
 	}
 
-	data := make([]byte, size)
-	copy(data, payload[16:16+int(size)])
+	// Official stamp-batch format; malformed streams are dropped.
+	if samples, err := ads.ParseNotificationStream(payload); err == nil {
+		for _, s := range samples {
+			c.deliverNotification(s.Handle, s.Timestamp, s.Data)
+		}
+	}
+}
 
+// deliverNotification looks up the handler registered for a notification
+// handle and dispatches one sample on it (as a copy of data); unknown handles
+// are dropped without a panic.
+func (c *Client) deliverNotification(handle uint32, filetime uint64, data []byte) {
 	c.notifMu.Lock()
 	handler := c.notifs[handle]
 	c.notifMu.Unlock()
 
 	if handler != nil {
+		sample := make([]byte, len(data))
+		copy(sample, data)
 		handler(DeviceNotification{
 			Handle:    handle,
 			Timestamp: filetimeToTime(filetime),
-			Data:      data,
+			Data:      sample,
 		})
 	}
 }

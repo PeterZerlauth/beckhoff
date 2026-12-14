@@ -75,6 +75,12 @@ type SymbolicServer struct {
 	symbols          map[string]*Symbol
 	symHandles       map[uint32]*Symbol
 	nextSymbolHandle uint32
+
+	// handleNotifs maps a symbol handle to the device-notification handles
+	// registered on it (AddDeviceNotification on ADSIGRP_SYM_VALBYHND — how
+	// the official client subscribes to a symbol path), guarded by symMu.
+	// Releasing the symbol handle tears those notifications down.
+	handleNotifs map[uint32][]uint32
 }
 
 // NewSymbolicServer creates a SymbolicServer on the given AMS port. It is a
@@ -83,9 +89,10 @@ type SymbolicServer struct {
 func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 	inner := NewServer(port, name)
 	ss := &SymbolicServer{
-		Server:     inner,
-		symbols:    make(map[string]*Symbol),
-		symHandles: make(map[uint32]*Symbol),
+		Server:       inner,
+		symbols:      make(map[string]*Symbol),
+		symHandles:   make(map[uint32]*Symbol),
+		handleNotifs: make(map[uint32][]uint32),
 	}
 
 	// Re-point the AMS connection's handler at the SymbolicServer so symbol
@@ -191,6 +198,15 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 						writeData), true
 				}
 			}
+		}
+
+	case ads.CmdAddNotification:
+		// AddDeviceNotification on ADSIGRP_SYM_VALBYHND: the official
+		// client subscribes to a symbol path by resolving it to a variable
+		// handle and registering on IG 0xF005 with that handle as index
+		// offset. Translate the handle to the symbol's raw address.
+		if len(req) >= 24 && binary.LittleEndian.Uint32(req[0:4]) == ads.IgrpSymValueByHandle {
+			return ss.handleNotificationBySymbolHandle(header, req), true
 		}
 	}
 
@@ -368,8 +384,64 @@ func (ss *SymbolicServer) handleSymbolRelease(header *ams.Header, data []byte) [
 	if len(data) < 4 {
 		return buildWriteResponse(header, ads.InvalidParameter)
 	}
-	ss.releaseHandle(binary.LittleEndian.Uint32(data[0:4]))
+	symHandle := binary.LittleEndian.Uint32(data[0:4])
+	ss.releaseHandle(symHandle)
+	ss.deleteHandleNotifications(symHandle)
 	return buildWriteResponse(header, ads.NoError)
+}
+
+// handleNotificationBySymbolHandle serves AddDeviceNotification (command
+// 0x0006) on ADSIGRP_SYM_VALBYHND: the official client registers symbol-path
+// notifications by resolving the name to a variable handle and subscribing on
+// IG 0xF005 with that handle as indexOffset — it never subscribes on the
+// symbol's raw address. The handle is translated to the symbol's raw index
+// group/offset and the registration is delegated to the wrapped server, so
+// the notification machinery (on-change baseline, cycle ticker, change checks
+// on write and NotifyChange) monitors the variable behind the handle. The
+// mapping is remembered so that releasing the handle tears the notification
+// down, like the official servers do when a handle becomes invalid.
+func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, req []byte) []byte {
+	symHandle := binary.LittleEndian.Uint32(req[4:8])
+
+	sym, ok := ss.lookupHandle(symHandle)
+	if !ok {
+		ss.log.Warn("device notification on unknown symbol handle", "handle", symHandle)
+		return buildAddNotificationResponse(header, ads.SymbolNotFound, 0)
+	}
+
+	// Same request, but addressed to the symbol's raw data.
+	raw := make([]byte, len(req))
+	copy(raw, req)
+	binary.LittleEndian.PutUint32(raw[0:4], sym.IndexGroup)
+	binary.LittleEndian.PutUint32(raw[4:8], sym.IndexOffset)
+	resp := ss.Server.handleAddDeviceNotification(header, raw)
+
+	// The response is a full AMS/TCP frame: [6-byte TCP header][32-byte AMS
+	// header][result][notification handle]. Remember the mapping so that
+	// releasing the handle tears the notification down.
+	if n := ams.TcpHeaderSize + ams.HeaderSize; len(resp) >= n+8 &&
+		ads.ErrorCode(binary.LittleEndian.Uint32(resp[n:n+4])) == ads.NoError {
+		notifHandle := binary.LittleEndian.Uint32(resp[n+4 : n+8])
+		ss.symMu.Lock()
+		ss.handleNotifs[symHandle] = append(ss.handleNotifs[symHandle], notifHandle)
+		ss.symMu.Unlock()
+	}
+	return resp
+}
+
+// deleteHandleNotifications removes the device notifications registered on a
+// symbol handle (VALBYHND subscriptions). Official servers stop pushing once
+// a handle is invalid; this mirrors that when the handle is released or its
+// symbol is removed.
+func (ss *SymbolicServer) deleteHandleNotifications(symHandle uint32) {
+	ss.symMu.Lock()
+	notifHandles := ss.handleNotifs[symHandle]
+	delete(ss.handleNotifs, symHandle)
+	ss.symMu.Unlock()
+
+	for _, h := range notifHandles {
+		ss.Server.deleteNotification(h)
+	}
 }
 
 /* ===================== SYMBOL TABLE ===================== */
@@ -397,30 +469,46 @@ func (ss *SymbolicServer) AddSymbol(sym Symbol) {
 }
 
 // RemoveSymbol deletes the symbol with the given name and releases any
-// outstanding handles for it. It reports whether the symbol existed.
+// outstanding handles for it, tearing down the device notifications registered
+// on those handles. It reports whether the symbol existed.
 func (ss *SymbolicServer) RemoveSymbol(name string) bool {
 	ss.symMu.Lock()
-	defer ss.symMu.Unlock()
-
 	sym, ok := ss.symbols[name]
 	if !ok {
+		ss.symMu.Unlock()
 		return false
 	}
 	delete(ss.symbols, name)
+	var freed []uint32
 	for h, s := range ss.symHandles {
 		if s == sym {
 			delete(ss.symHandles, h)
+			freed = append(freed, h)
 		}
+	}
+	ss.symMu.Unlock()
+
+	for _, h := range freed {
+		ss.deleteHandleNotifications(h)
 	}
 	return true
 }
 
-// ClearSymbols removes all symbols and releases all outstanding handles.
+// ClearSymbols removes all symbols and releases all outstanding handles,
+// tearing down the device notifications registered on them.
 func (ss *SymbolicServer) ClearSymbols() {
 	ss.symMu.Lock()
-	defer ss.symMu.Unlock()
+	freed := make([]uint32, 0, len(ss.symHandles))
+	for h := range ss.symHandles {
+		freed = append(freed, h)
+	}
 	ss.symbols = make(map[string]*Symbol)
 	ss.symHandles = make(map[uint32]*Symbol)
+	ss.symMu.Unlock()
+
+	for _, h := range freed {
+		ss.deleteHandleNotifications(h)
+	}
 }
 
 // acquireHandle resolves a symbol name to a freshly assigned handle. Each

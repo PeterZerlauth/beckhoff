@@ -16,7 +16,8 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
   * Read State
   * Write Control
 * ADS device notifications (AddDeviceNotification / DeleteDeviceNotification,
-  on-change and cyclic transmission modes)
+  on-change and cyclic transmission modes), pushed in the official TwinCAT 3
+  notification-stamp format
 * Named symbol access via `SymbolicServer` (ADSIGRP_SYM_*: handle-by-name,
   value-by-handle — read, write and read-write — release, info-by-name-ex,
   symbol-table upload for client symbol discovery) and matching client
@@ -40,6 +41,12 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
   `MAIN.myArray[0]`) cannot be addressed.
 * **No RPC method invocation** (`InvokeRpcMethod`); PLC method calls can only
   be emulated with Read/Write on `ADSIGRP_SYM_VALBYHND`.
+* **Symbol-handle notifications** (AddDeviceNotification on
+  `ADSIGRP_SYM_VALBYHND`, the flow official clients use for symbol paths) are
+  served from the symbol's raw address through `OnRead`/`OnWrite`; a server
+  that only provides `OnReadSymbol`/`OnWriteSymbol` callbacks is not covered.
+* The AMS router does not answer the `GetLocalId` (AMS/TCP 0x1002) request;
+  official clients recover from the missing reply, so it is left unimplemented.
 * **ADS router for standalone operation on linux** is experimental.
 
 ## Demo
@@ -298,9 +305,14 @@ Notes:
 
 * The handler runs on the client's reader goroutine — do not block on client
   calls that await responses (Read, Write, ...) inside it.
-* Samples are pushed as an `AdsNotificationHeader` (handle, Windows FILETIME
-  timestamp, sample size, data); the client converts the timestamp to a
-  `time.Time` and hands over a copy of the data.
+* Samples are pushed in the official **TwinCAT 3 notification-stamp format**:
+  `[Length][Stamps]` → per stamp `[FILETIME timestamp][SampleCount]` → per
+  sample `[Handle][SampleSize][Data]` (see `ads.BuildNotificationStream`/
+  `ads.ParseNotificationStream`). The client accepts both this format and the
+  classic single-sample layout, so Go clients and servers interoperate in
+  either direction, and official TwinCAT clients receive the format they
+  expect. The client converts the FILETIME timestamp to a `time.Time` and
+  hands over a copy of the sample data.
 * On-change detection compares each new sample against the last one sent;
   writing the same value again does not push. The baseline is snapshotted
   when the notification is registered.
@@ -389,8 +401,10 @@ srv.OnReadWriteSymbol = func(sym server.Symbol, readBuf, writeData []byte) ads.E
 ```
 
 The server answers `ADSIGRP_SYM_HNDBYNAME`, `ADSIGRP_SYM_VALBYHND` (Read,
-Write **and Read/Write**), `ADSIGRP_SYM_RELEASEHND` and `ADSIGRP_SYM_INFOBYNAMEEX`.
-On the client side:
+Write **and Read/Write**, plus AddDeviceNotification — the subscription
+official clients register for symbol paths), `ADSIGRP_SYM_RELEASEHND` (which
+tears down notifications registered on the handle) and
+`ADSIGRP_SYM_INFOBYNAMEEX`. On the client side:
 
 ```go
 // Discover the server's whole symbol table — the official symbol-upload
