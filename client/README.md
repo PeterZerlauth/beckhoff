@@ -1,0 +1,209 @@
+# ADS Client (Go)
+
+The `client` package provides an ADS client modeled after Beckhoff's C#
+`TcAdsClient`. It connects through the local AMS router (see the
+[router README](../router/README.md)) and supports the core data-access
+commands (read, write, read/write, state, device info, write control) plus raw
+and string "any" helpers — the string ones take the official length/encoding
+parameters (`StringEncoding`: ANSI or UTF-16LE for `WSTRING(n)` symbols, which
+carry 2n+2 wire bytes).
+
+The client and router speak the official Beckhoff AMS/TCP wire protocol: the
+`PortConnect`/`PortClose` router handshake — including the `GetLocalId`
+(AMS/TCP 0x1002) request official clients send to discover the router's NetId,
+answered with `[0x1002][len=6][netid]` — the 6-byte AMS/TCP + 32-byte AMS
+header framing, the standard ADS command IDs and payloads, and the AMS state
+flags. As a result the client registers with — and can talk to — a standard
+TwinCAT AMS router, and the router accepts official ADS clients and servers.
+Following the official model, clients register with `UNFIXEDPORT` (port 0)
+and the router assigns them a free dynamic AMS port from the client range
+(32768–65534), together with the machine NetId that all local devices share;
+devices are told apart by their AMS port.
+
+## Example
+
+```go
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"log"
+
+	"github.com/PeterZerlauth/beckhoff/client"
+)
+
+func main() {
+	c := client.NewClient()
+	defer c.Close()
+
+	// Connect to the ADS device through the local AMS router.
+	if err := c.Connect("192.168.1.20.1.1", 25000); err != nil {
+		log.Fatal(err)
+	}
+
+	// Read the identification and version number of the device.
+	info, err := c.ReadDeviceInfo()
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Device: %s v%d.%d.%d",
+		info.Name, info.Version.Major, info.Version.Minor, info.Version.Build)
+
+	// Read the state of the device.
+	state, err := c.ReadState()
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("AdsState: %d", state.AdsState)
+
+	// Read a value.
+	buf := make([]byte, 2)
+	if err := c.Read(1000, 1, buf); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Value: %d", binary.LittleEndian.Uint16(buf))
+
+	// Write a value, then read it back with a combined read/write.
+	if err := c.Write(1000, 5, []byte{0x78, 0x56, 0x34, 0x12}); err != nil {
+		log.Fatal(err)
+	}
+
+	// Server-side error codes are returned as *client.StatusError.
+	if err := c.Read(9999, 0, buf); err != nil {
+		var se *client.StatusError
+		if errors.As(err, &se) {
+			log.Printf("server returned error 0x%04X", uint32(se.Code))
+		}
+	}
+}
+```
+
+If the local router uses a non-default `TcpPort`, point the client at it
+before connecting (servers have the same `SetRouterAddress` method):
+
+```go
+c.SetRouterAddress("127.0.0.1:50000")
+```
+
+## Ads device notifications
+
+The client implements the official ADS device notification commands:
+`AddDeviceNotification` (0x0006), `DeleteDeviceNotification` (0x0007) and
+`DeviceNotification` (0x0008, the server push). Register a notification on an
+index group/offset and the server pushes samples whenever the data changes
+(`AdsTransServerOnCha`) or every cycle time (`AdsTransServerCycle`):
+
+```go
+// Register an on-change notification on a uint16 at (1000, 1).
+handle, err := c.AddDeviceNotification(1000, 1, 2,
+    ads.AdsTransServerOnCha, 0, 0,
+    func(n client.DeviceNotification) {
+        fmt.Printf("sample %d at %v: %v\n", n.Handle, n.Timestamp, n.Data)
+    })
+if err != nil {
+    log.Fatal(err)
+}
+defer c.DeleteDeviceNotification(handle)
+```
+
+Notes:
+
+* The handler runs on the client's reader goroutine — do not block on client
+  calls that await responses (Read, Write, ...) inside it.
+* Samples are pushed in the official **TwinCAT 3 notification-stamp format**:
+  `[Length][Stamps]` → per stamp `[FILETIME timestamp][SampleCount]` → per
+  sample `[Handle][SampleSize][Data]` (see `ads.BuildNotificationStream`/
+  `ads.ParseNotificationStream`). The client accepts both this format and the
+  classic single-sample layout, so Go clients and servers interoperate in
+  either direction, and official TwinCAT clients receive the format they
+  expect. The client converts the FILETIME timestamp to a `time.Time` and
+  hands over a copy of the sample data.
+* Name-based registration (the C# `AddDeviceNotification("MAIN.nCounter", ...)`
+  overload) is available through `AddDeviceNotificationByName` when the server
+  is a `SymbolicServer` (see [Named symbols](#named-symbols) below).
+
+The server side of notifications (on-change detection, `NotifyChange`, cyclic
+push) is documented in the [server README](../server/README.md).
+
+## Named symbols
+
+When the server is a `SymbolicServer` (see the
+[server README](../server/README.md)), the client can address variables
+**by name**:
+
+```go
+// Discover the server's whole symbol table — the official symbol-upload
+// flow (ADSIGRP_SYM_UPLOADINFO + ADSIGRP_SYM_UPLOAD) that TwinCAT XAE and
+// Get-TcSymbol use to browse a server.
+uploadInfo, err := c.SymbolUploadInfo() // symbol count, blob size, hash
+syms, err := c.UploadSymbols()          // []SymbolInfo for every symbol
+
+// Resolve metadata.
+info, err := c.SymbolInfoByName("MAIN.nCounter")
+
+// Read / write by name (handle → value → release, the official flow).
+buf, err := c.ReadByNameAny("MAIN.nCounter", 4)
+err = c.WriteByName("MAIN.nCounter", []byte{0x01, 0x00, 0x00, 0x00})
+
+// Read-write in one command (the C# ReadWrite(variableHandle, ...) overload).
+err = c.ReadWriteByName("MAIN.nCounter", readBuf, []byte{0x01, 0x00, 0x00, 0x00})
+err = c.ReadWriteByHandle(handle, readBuf, []byte{0x01, 0x00, 0x00, 0x00})
+
+// Read the value marshalled to a Go value matching the symbol's data type
+// (the C# AdsClient.ReadValue(ISymbol) counterpart): INT -> int16,
+// UDINT -> uint32, REAL -> float32, BOOL -> bool, STRING -> string;
+// types without a Go mapping come back as raw []byte.
+value, err := c.ReadValue(info) // info from SymbolInfoByName above
+
+// One-step resolve + read + marshal (the C# ReadValue(instancePath)
+// counterpart — TwinCAT symbol names are typically fully-qualified, e.g.
+// "MAIN.prog.var").
+value, err = c.ReadValueByName("MAIN.nCounter")
+
+// Typed variants with a compile-time type (the C# ReadValue<T>(ISymbol) /
+// ReadValue<T>(instancePath) counterparts); a mismatched type is an error,
+// not a panic. They are package-level functions rather than methods, because
+// the minimum supported Go version (1.26) has no generic methods — the
+// client is passed explicitly.
+counter, err := client.ReadValueAs[uint32](c, info)
+counter, err = client.ReadValueByNameAs[uint32](c, "MAIN.nCounter")
+
+// Write a Go string to a STRING/WSTRING symbol, encoded per the symbol's
+// data type and truncated to its size (the write-side counterpart of
+// ReadValue): STRING -> raw bytes + NUL, WSTRING -> UTF-16LE + NUL code unit.
+err = c.WriteString(info, "hello")
+err = c.WriteStringByName("MAIN.sGreeting", "hello")
+err = sym.WriteString("hello") // cached-symbol variant
+
+// Lower-level handle access, if you want to reuse a handle across calls.
+handle, err := c.SymbolHandleByName("MAIN.nCounter")
+err = c.ReadByHandle(handle, buf)
+err = c.ReleaseSymbolHandle(handle)
+
+// Or let the client cache the handle for you: NewSymbol resolves the name
+// once, and every Read/Write/Value after the first costs a single round trip
+// instead of the three-round-trip handle flow.
+sym, err := c.NewSymbol("MAIN.nCounter")
+value, err = sym.Value()
+err = sym.Release() // free the server-side handle when done
+
+// Register a notification by name.
+handle, err = c.AddDeviceNotificationByName("MAIN.nCounter",
+    ads.AdsTransServerOnCha, 0, 0, func(n client.DeviceNotification) { ... })
+
+// Watch the symbol version (the official RegisterSymbolVersionChanged
+// counterpart): the handler fires — with the new version byte as sample
+// data — whenever the server's symbol table changes. Official clients set
+// this watch up at connect to detect symbol-table changes.
+handle, err = c.RegisterSymbolVersionChanged(func(n client.DeviceNotification) { ... })
+```
+
+`server.Symbol` and `client.SymbolInfo` are the same record, shared through
+the `symbol` package — which also holds the `AdsSymbolEntry` wire codec
+(`BuildEntry`/`ParseEntry`), the symbol-name wire format, and value
+marshalling in both directions (`DecodeValue` / `EncodeString`,
+`EncodeWString`) — so symbol metadata and string encodings are consistent
+between client and server.
+
+Symbol names are matched exactly (case-sensitive).
