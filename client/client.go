@@ -899,16 +899,21 @@ func (c *Client) readLoop(conn net.Conn) {
 			})
 			return
 		}
-		if length < ams.HeaderSize {
-			continue // frame too short for an AMS header: ignore, keep reading
-		}
 
+		// Read the body for every frame, including short ones: router note
+		// frames (command 0x1001) are shorter than an AMS header, and
+		// skipping their body would desynchronise the stream — the next
+		// header read would consume note payload bytes.
 		buf := make([]byte, length)
 		if _, err := io.ReadFull(conn, buf); err != nil {
 			c.failInflight(func(op string, cause error) error {
 				return fmt.Errorf("ads %s: read payload: %w", op, err)
 			})
 			return
+		}
+
+		if length < ams.HeaderSize {
+			continue // too short for an AMS header (a router note): discard
 		}
 
 		// Stack header: deliverResponse only reads fields to validate the

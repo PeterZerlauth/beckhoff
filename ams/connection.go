@@ -26,11 +26,25 @@ type Connection struct {
 	handler Handler
 	log     *slog.Logger
 
+	// noteHandler, when set, receives the payloads of router note frames
+	// (AmsTcpCmdRouterNote) instead of them going to the packet handler —
+	// the Go router announces peer disconnects this way (see
+	// BuildRouterNotePeerClosed). It runs on the connection's reader
+	// goroutine and must not block; the payload buffer is recycled right
+	// after it returns.
+	noteHandler func(payload []byte)
+
 	jobs chan []byte
 	stop chan struct{}
 
 	wmu       sync.Mutex
 	closeOnce sync.Once
+}
+
+// SetNoteHandler sets the handler for router note frames (see noteHandler).
+// Notes are optional: without a handler they are dropped.
+func (c *Connection) SetNoteHandler(fn func(payload []byte)) {
+	c.noteHandler = fn
 }
 
 // defaultRouterAddress is the standard local AMS router endpoint.
@@ -147,7 +161,7 @@ func (c *Connection) loop() {
 		default:
 		}
 
-		p, err := c.readPacket()
+		command, p, err := c.readPacket()
 		if err != nil {
 			if c.isClosing() {
 				return
@@ -159,11 +173,23 @@ func (c *Connection) loop() {
 			c.log.Error("connection closed", "err", err)
 			return
 		}
-		select {
-		case c.jobs <- p:
-		case <-c.stop:
-			return
+
+		if command == AmsTcpCmdPacket {
+			select {
+			case c.jobs <- p:
+			case <-c.stop:
+				return
+			}
+			continue
 		}
+
+		// Router-level frame: a router note goes to the note handler,
+		// anything else is dropped (the worker's HandlePacket path only
+		// speaks the AMS packet command).
+		if command == AmsTcpCmdRouterNote && c.noteHandler != nil {
+			c.noteHandler(p)
+		}
+		PutBuffer(p)
 	}
 }
 
@@ -201,29 +227,33 @@ func (c *Connection) worker() {
 	}
 }
 
-func (c *Connection) readPacket() ([]byte, error) {
+// readPacket reads one AMS/TCP frame into a pooled buffer and returns the
+// frame's command word (the first two header bytes) plus the body. The
+// caller owns buf and recycles it with PutBuffer.
+func (c *Connection) readPacket() (command uint16, buf []byte, err error) {
 	var tcp [TcpHeaderSize]byte
 
-	_, err := io.ReadFull(c.conn, tcp[:])
+	_, err = io.ReadFull(c.conn, tcp[:])
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
+	command = binary.LittleEndian.Uint16(tcp[0:2])
 
 	length := binary.LittleEndian.Uint32(tcp[2:])
 	if length > MaxPacketSize {
-		return nil, fmt.Errorf("packet length %d exceeds maximum %d", length, MaxPacketSize)
+		return command, nil, fmt.Errorf("packet length %d exceeds maximum %d", length, MaxPacketSize)
 	}
 
 	// Pooled buffer, zero allocations once the pool is warm; the worker
 	// recycles it with PutBuffer after the handler is done.
-	buf := GetBuffer(int(length))
+	buf = GetBuffer(int(length))
 
 	_, err = io.ReadFull(c.conn, buf)
 	if err != nil {
-		return nil, err
+		return command, nil, err
 	}
 
-	return buf, nil
+	return command, buf, nil
 }
 
 func (c *Connection) send(buf []byte) {

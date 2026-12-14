@@ -1328,6 +1328,75 @@ func TestSubscribeAllEndToEnd(t *testing.T) {
 	}
 }
 
+// TestClientDisconnectReap covers the disconnect lifecycle over the full
+// stack: when a client disconnects, the Go router announces it to the server
+// (ams.RouterNotePeerClosed), the server fires OnClientDisconnect and reaps
+// the disconnecting client's device notifications — while the notifications
+// of other, still-connected clients keep working.
+func TestClientDisconnectReap(t *testing.T) {
+	startRouter(t)
+	ss := startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	hookCh := make(chan struct{}, 1)
+	ss.Server.OnClientDisconnect = func(netId ams.NetId, port uint16) { hookCh <- struct{}{} }
+
+	// Client A registers an on-change notification, then disconnects. Its
+	// connection is managed manually (not connectClient) so the test
+	// controls when the disconnect happens.
+	cA := client.NewClient()
+	cA.SetTimeout(3 * time.Second)
+	cA.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := cA.Connect(testNetId, serverPort1); err != nil {
+		t.Fatalf("connect client A: %v", err)
+	}
+	handleA, err := cA.AddDeviceNotificationByName("MAIN.nCounter", ads.AdsTransServerOnCha, 0, 0,
+		func(client.DeviceNotification) {})
+	if err != nil {
+		t.Fatalf("client A AddDeviceNotificationByName: %v", err)
+	}
+
+	// Client B keeps its own notification on the same symbol.
+	cB := connectClient(t, serverPort1)
+	notesB := make(chan client.DeviceNotification, 8)
+	handleB, err := cB.AddDeviceNotificationByName("MAIN.nCounter", ads.AdsTransServerOnCha, 0, 0,
+		func(n client.DeviceNotification) { notesB <- n })
+	if err != nil {
+		t.Fatalf("client B AddDeviceNotificationByName: %v", err)
+	}
+
+	// Disconnect A: the router announces it, the server reaps A's
+	// notification (before the hook fires) and fires the hook.
+	if err := cA.Close(); err != nil {
+		t.Fatalf("close client A: %v", err)
+	}
+	select {
+	case <-hookCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnClientDisconnect did not fire")
+	}
+
+	// A's notification is reaped: deleting its handle now reports it
+	// invalid (from B's connection — the delete is handle-based).
+	err = cB.DeleteDeviceNotification(handleA)
+	var se *client.StatusError
+	if !errors.As(err, &se) || se.Code != ads.DeviceNotifyHandleInvalid {
+		t.Errorf("delete of reaped handle: err = %v, want StatusError DeviceNotifyHandleInvalid", err)
+	}
+
+	// B's notification survived the selective reap: a write pushes to B.
+	if err := cB.WriteByName("MAIN.nCounter", []byte{0x2A, 0x00, 0x00, 0x00}); err != nil {
+		t.Fatalf("WriteByName(MAIN.nCounter): %v", err)
+	}
+	select {
+	case n := <-notesB:
+		if n.Handle != handleB {
+			t.Errorf("pushed handle = %d, want %d (client B's)", n.Handle, handleB)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("client B's notification did not push after client A's disconnect")
+	}
+}
+
 // TestSymbolDownloadEndToEnd covers the symbol-table migration story: a
 // table uploaded from one server is downloaded into another (the Go-stack
 // ADSIGRP_SYM_DOWNLOAD counterpart of UploadSymbols). The downloaded records

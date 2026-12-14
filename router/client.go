@@ -18,12 +18,28 @@ type Client struct {
 	netId  ams.NetId
 	port   uint16
 	mu     sync.Mutex
+
+	// registered marks a client that completed the PortConnect handshake
+	// (a local device, server or client alike). Only registered clients
+	// get peer tracking and announce their disconnect: remote router
+	// connections manage their own clients and must not emit notes into
+	// the local network.
+	registered bool
+
+	// peers records the local routes this client forwarded packets to, so
+	// its disconnect can be announced to them (ams.RouterNotePeerClosed
+	// — the server uses it to reap the client's orphaned device
+	// notifications and fire lifecycle hooks). Only touched from this
+	// client's own goroutine (routeAMS and the deferred shutdown run
+	// sequentially), so it needs no lock.
+	peers map[routeKey]struct{}
 }
 
 func NewClient(conn net.Conn, r *Router) *Client {
 	return &Client{
 		conn:   conn,
 		router: r,
+		peers:  make(map[routeKey]struct{}),
 	}
 }
 
@@ -112,7 +128,17 @@ func (c *Client) routeAMS(frame []byte) {
 	dest := ams.NetId(body[0:6])
 	destPort := binary.LittleEndian.Uint16(body[6:8])
 
-	if err := c.router.Forward(dest, destPort, frame); err != nil {
+	err := c.router.Forward(dest, destPort, frame)
+	if err == nil && c.registered {
+		// Record the destination so this endpoint can be told when the
+		// client disconnects (see notifyPeersClosed). The map write only
+		// happens on the first packet to each destination.
+		key := routeKey{netId: dest, port: destPort}
+		if _, ok := c.peers[key]; !ok {
+			c.peers[key] = struct{}{}
+		}
+	}
+	if err != nil {
 		log.Println("Forward error:", err)
 	}
 	ams.PutBuffer(frame)
@@ -174,6 +200,7 @@ func (c *Client) handlePortConnect(body []byte) error {
 		return err
 	}
 	c.port = port
+	c.registered = true
 
 	var res [14]byte
 	binary.LittleEndian.PutUint16(res[0:2], ams.AmsTcpCmdPortConnect)
@@ -219,5 +246,34 @@ func (c *Client) shutdown() {
 		c.router.Unregister(c.netId, c.port, c)
 	}
 	c.router.RemoveClient(c)
+
+	// Announce the disconnect to the local endpoints this client talked
+	// to, so they can clean up per-client state (orphaned device
+	// notifications, lifecycle hooks). Best effort: a peer that is gone
+	// or unreachable is simply skipped.
+	c.notifyPeersClosed()
+
 	c.conn.Close()
+}
+
+// notifyPeersClosed sends every recorded peer a peer-closed note
+// (ams.BuildRouterNotePeerClosed) carrying this client's AMS identity.
+func (c *Client) notifyPeersClosed() {
+	if !c.registered || len(c.peers) == 0 {
+		return
+	}
+	for key := range c.peers {
+		peer := c.router.localPeer(key)
+		if peer == nil || peer == c {
+			continue
+		}
+		frame := make([]byte, ams.TcpHeaderSize+ams.RouterNotePeerClosedSize)
+		binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdRouterNote)
+		binary.LittleEndian.PutUint32(frame[2:6], ams.RouterNotePeerClosedSize)
+		copy(frame[ams.TcpHeaderSize:],
+			ams.BuildRouterNotePeerClosed(c.netId, c.port))
+		if err := peer.Send(frame); err != nil {
+			log.Printf("Peer note failed: %v\n", err)
+		}
+	}
 }

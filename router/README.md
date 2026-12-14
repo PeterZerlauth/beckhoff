@@ -76,6 +76,22 @@ func main() {
 }
 ```
 
+## Peer disconnect notes (Go extension)
+
+When a registered client disconnects, the router announces it to every local
+endpoint that client had forwarded packets to: an AMS/TCP frame with command
+`AmsTcpCmdRouterNote` (0x1001) carrying a peer-closed note (note type 1, the
+endpoint's AMS NetId and port — see `ams.BuildRouterNotePeerClosed`). Servers
+use this to reap the disconnecting client's device notifications and fire
+lifecycle hooks (see `Server.OnClientDisconnect` in
+[server/README.md](../server/README.md)).
+
+Notes are a **Go-stack extension**: the official router never sends them,
+and Go endpoints treat them as optional (clients drop them). The announcement
+is best effort — a peer that is gone or unreachable is skipped — and only
+registered clients (those that completed the PortConnect handshake) announce;
+remote-router connections manage their own clients.
+
 ## Limitations
 
 The router for standalone operation on Linux is **experimental**.

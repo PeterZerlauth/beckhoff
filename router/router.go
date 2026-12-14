@@ -228,6 +228,16 @@ func (r *Router) RemoveClient(c *Client) {
 	}
 }
 
+// localPeer looks up the local device registered under the given route key,
+// or nil when no local route exists (or the key names a remote router).
+// Used by the disconnect announcement (notifyPeersClosed): only local
+// endpoints get peer-closed notes.
+func (r *Router) localPeer(key routeKey) *Client {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.routes[key]
+}
+
 /* ===================== FORWARD ===================== */
 
 func (r *Router) Forward(dest ams.NetId, destPort uint16, data []byte) error {

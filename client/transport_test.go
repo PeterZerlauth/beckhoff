@@ -1431,3 +1431,57 @@ func TestNotificationDoErrors(t *testing.T) {
 		}
 	})
 }
+
+// TestReadLoopSkipsRouterNote covers the client reader's resilience to
+// router note frames: the Go router announces peer disconnects with
+// AmsTcpCmdRouterNote frames (command 0x1001), shorter than an AMS header.
+// The reader must consume their bodies — skipping the body would leave note
+// payload bytes in the stream, desynchronising every following frame — and
+// deliver the next response normally. The note and the response are written
+// in one burst so the reader has to frame both correctly.
+func TestReadLoopSkipsRouterNote(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	type readResult struct {
+		buf []byte
+		err error
+	}
+	resCh := make(chan readResult, 1)
+	go func() {
+		buf := make([]byte, 2)
+		resCh <- readResult{buf, c.Read(1, 1, buf)}
+	}()
+
+	// Drain the read request the client sent, to learn its invoke ID.
+	reqBody := readRequestFrame(t, peer)
+	reqHdr, err := ams.Decode(reqBody[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+
+	// A peer-closed note (as the router sends it), coalesced with the
+	// response that must still arrive.
+	burst := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdRouterNote)
+	burst = binary.LittleEndian.AppendUint32(burst, ams.RouterNotePeerClosedSize)
+	burst = append(burst, ams.BuildRouterNotePeerClosed(ams.NetId{192, 168, 1, 30, 1, 1}, 40000)...)
+
+	respBody := readBody(0, []byte{0x39, 0x00}) // 57 as uint16
+	respFrame := binary.LittleEndian.AppendUint16(nil, 0)
+	respFrame = binary.LittleEndian.AppendUint32(respFrame, uint32(ams.HeaderSize+len(respBody)))
+	respFrame = append(respFrame, respHeader(ads.CmdRead, reqHdr.InvokeID, 0, len(respBody)).Encode()...)
+	respFrame = append(respFrame, respBody...)
+	burst = append(burst, respFrame...)
+
+	if _, err := peer.Write(burst); err != nil {
+		t.Fatalf("write note+response burst: %v", err)
+	}
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("Read after router note: %v (the note frame desynchronised the stream)", res.err)
+	}
+	if got := binary.LittleEndian.Uint16(res.buf); got != 57 {
+		t.Errorf("value = %d, want 57", got)
+	}
+}

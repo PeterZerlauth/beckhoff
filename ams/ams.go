@@ -1,5 +1,7 @@
 package ams
 
+import "encoding/binary"
+
 const (
 	TcpHeaderSize = 6
 	HeaderSize    = 32
@@ -23,6 +25,45 @@ const (
 	AmsTcpCmdRouterNote  uint16 = 0x1001 // Router state notification
 	AmsTcpCmdGetLocalId  uint16 = 0x1002 // Requests the router's local AMS NetId
 )
+
+// Router notes: payloads of AmsTcpCmdRouterNote (0x1001) frames. The
+// official router's note format is not publicly documented; this stack
+// defines one note — a peer-closed announcement the Go router sends to the
+// endpoints a disconnecting client talked to — so servers can clean up
+// per-client state (orphaned device notifications, lifecycle hooks).
+// Real TwinCAT routers never send these notes, and Go servers treat them
+// as optional: everything works without them.
+const (
+	RouterNotePeerClosed uint16 = 1 // a peer AMS endpoint disconnected
+)
+
+// RouterNotePeerClosedSize is the payload size of a peer-closed note:
+// note type (2) + AMS NetId (6) + AMS port (2).
+const RouterNotePeerClosedSize = 10
+
+// BuildRouterNotePeerClosed builds the payload of a peer-closed note for
+// the endpoint identified by netId and port.
+func BuildRouterNotePeerClosed(netId NetId, port uint16) []byte {
+	payload := make([]byte, RouterNotePeerClosedSize)
+	binary.LittleEndian.PutUint16(payload[0:2], RouterNotePeerClosed)
+	copy(payload[2:8], netId[:])
+	binary.LittleEndian.PutUint16(payload[8:10], port)
+	return payload
+}
+
+// ParseRouterNotePeerClosed decodes a peer-closed note payload and reports
+// the endpoint it announces; ok is false when the payload is too short or
+// carries a different note type.
+func ParseRouterNotePeerClosed(payload []byte) (netId NetId, port uint16, ok bool) {
+	if len(payload) < RouterNotePeerClosedSize {
+		return NetId{}, 0, false
+	}
+	if binary.LittleEndian.Uint16(payload[0:2]) != RouterNotePeerClosed {
+		return NetId{}, 0, false
+	}
+	copy(netId[:], payload[2:8])
+	return netId, binary.LittleEndian.Uint16(payload[8:10]), true
+}
 
 // AMS header state flags. Bit 2 (0x0004) marks an ADS command; bit 0
 // (0x0001) distinguishes a response (1) from a request (0).

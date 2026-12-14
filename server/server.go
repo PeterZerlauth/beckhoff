@@ -28,6 +28,18 @@ type Server struct {
 	OnWrite     func(uint32, uint32, []byte) ads.ErrorCode
 	OnReadWrite func(uint32, uint32, []byte, []byte) ads.ErrorCode
 
+	// OnClientDisconnect, when set, is invoked when a client that talked
+	// to this server disconnects — the Go counterpart of a per-client
+	// lifecycle hook. The router announces the disconnect with a router
+	// note (ams.RouterNotePeerClosed, a Go-stack extension: official
+	// routers never send it), so the hook needs a Go router in the path;
+	// against an official router it never fires. Besides the hook, the
+	// server reaps the disconnecting client's device notifications
+	// automatically — without that they would push samples to a dead
+	// address forever. It runs on the connection's reader goroutine and
+	// must not block.
+	OnClientDisconnect func(netId ams.NetId, port uint16)
+
 	// symRead, when set, is consulted before OnRead by the notification
 	// sample read path (readSample), which internal pushes go through and
 	// which SymbolicServer cannot intercept at packet level. It serves
@@ -100,6 +112,7 @@ func NewServer(port uint16, name string) *Server {
 	}
 
 	s.conn = ams.NewConnection(port, s, s.log)
+	s.conn.SetNoteHandler(s.handleRouterNote)
 	return s
 }
 
@@ -542,6 +555,55 @@ func (s *Server) deleteNotification(handle uint32) bool {
 	}
 	s.notifMu.Unlock()
 	return ok
+}
+
+// handleRouterNote processes a router note (AmsTcpCmdRouterNote) received
+// on the server's router connection. The Go router announces peer
+// disconnects this way (ams.RouterNotePeerClosed): the OnClientDisconnect
+// hook fires, and the notifications registered by the disconnecting
+// endpoint are reaped — without that they would push samples to a dead
+// address forever. Unknown note types are logged and dropped.
+func (s *Server) handleRouterNote(payload []byte) {
+	netId, port, ok := ams.ParseRouterNotePeerClosed(payload)
+	if !ok {
+		s.log.Warn("unknown router note", "len", len(payload))
+		return
+	}
+
+	s.log.Info("Client disconnected", "netid", netId, "port", port)
+
+	// Reap before the hook fires: when user code runs, the orphaned
+	// notifications are already gone, so a request arriving in parallel
+	// cannot push samples to the dead address in between.
+	s.reapNotificationsFor(netId, port)
+
+	// The hook runs outside the server lock: user code may block, and
+	// the lock would serialize it against every request.
+	s.mu.RLock()
+	hook := s.OnClientDisconnect
+	s.mu.RUnlock()
+	if hook != nil {
+		hook(netId, port)
+	}
+}
+
+// reapNotificationsFor tears down the device notifications registered by
+// the endpoint identified by netId and port — the registrations of a
+// disconnecting client, which would otherwise keep pushing samples (and
+// burning cycle tickers) towards a dead AMS address.
+func (s *Server) reapNotificationsFor(netId ams.NetId, port uint16) {
+	s.notifMu.Lock()
+	stale := make([]uint32, 0, s.notifCount.Load())
+	for h, n := range s.notifs {
+		if n.targetNetId == netId && n.targetPort == port {
+			stale = append(stale, h)
+		}
+	}
+	s.notifMu.Unlock()
+
+	for _, h := range stale {
+		s.deleteNotification(h)
+	}
 }
 
 // NotifyChange fires the on-change device notifications registered for the
