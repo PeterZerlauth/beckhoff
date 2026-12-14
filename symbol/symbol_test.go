@@ -222,6 +222,19 @@ func TestEncodeWString(t *testing.T) {
 	if _, err := EncodeWString("x", 1); err == nil {
 		t.Error("EncodeWString(size 1) err = nil, want error")
 	}
+
+	// WSTRING(0): a 2-byte symbol holds just the terminator — the
+	// truncation must not index into the emptied unit slice.
+	got, err = EncodeWString("x", 2)
+	if err != nil {
+		t.Fatalf("EncodeWString(size 2): %v", err)
+	}
+	if v := DecodeValue(ads.DtWString, got); v != "" {
+		t.Errorf("WSTRING(0) = %q, want empty", v)
+	}
+	if len(got) != 2 {
+		t.Errorf("WSTRING(0) = % X, want 2 bytes of NUL", got)
+	}
 }
 
 func TestBuildParseEntriesRoundTrip(t *testing.T) {

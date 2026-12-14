@@ -152,10 +152,10 @@ func TestClient(t *testing.T) {
 	})
 
 	t.Run("StringRoundTrip", func(t *testing.T) {
-		if err := c.WriteAnyString(1000, 6, "hello ads"); err != nil {
+		if err := c.WriteAnyString(1000, 6, "hello ads", 16, client.EncodingAnsi); err != nil {
 			t.Fatalf("WriteAnyString: %v", err)
 		}
-		s, err := c.ReadAnyString(1000, 6, 16)
+		s, err := c.ReadAnyString(1000, 6, 16, client.EncodingAnsi)
 		if err != nil {
 			t.Fatalf("ReadAnyString: %v", err)
 		}

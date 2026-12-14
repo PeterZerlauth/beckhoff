@@ -259,14 +259,15 @@ func DecodeValue(dt ads.DataType, buf []byte) any {
 		}
 		return string(buf)
 	case ads.DtWString:
-		return decodeWString(buf)
+		return DecodeWString(buf)
 	}
 	return buf
 }
 
-// decodeWString decodes a UTF-16LE string terminated at the first NUL code
-// unit, mirroring the C# WSTRING marshalling.
-func decodeWString(buf []byte) string {
+// DecodeWString decodes a UTF-16LE string terminated at the first NUL code
+// unit, mirroring the C# WSTRING marshalling — the read-side counterpart of
+// EncodeWString.
+func DecodeWString(buf []byte) string {
 	units := make([]uint16, 0, len(buf)/2)
 	for i := 0; i+1 < len(buf); i += 2 {
 		r := binary.LittleEndian.Uint16(buf[i:])
@@ -321,8 +322,11 @@ func EncodeWString(s string, sizeBytes uint32) ([]byte, error) {
 	if len(units) > maxUnits {
 		units = units[:maxUnits]
 		// Truncation must not end on a lone high surrogate (D800–DBFF).
-		if last := rune(units[len(units)-1]); last >= 0xD800 && last <= 0xDBFF {
-			units = units[:len(units)-1]
+		// maxUnits may be 0 (WSTRING(0)): nothing is left to check then.
+		if len(units) > 0 {
+			if last := rune(units[len(units)-1]); last >= 0xD800 && last <= 0xDBFF {
+				units = units[:len(units)-1]
+			}
 		}
 	}
 

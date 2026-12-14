@@ -646,10 +646,10 @@ func TestAnyAccessHelpers(t *testing.T) {
 
 	// WriteAnyString + ReadAnyString round-trip on the string symbol; the
 	// read trims the NUL padding of the 16-byte buffer.
-	if err := c.WriteAnyString(1, 6, "HELLO"); err != nil {
+	if err := c.WriteAnyString(1, 6, "HELLO", 16, client.EncodingAnsi); err != nil {
 		t.Fatalf("WriteAnyString: %v", err)
 	}
-	s, err := c.ReadAnyString(1, 6, 16)
+	s, err := c.ReadAnyString(1, 6, 16, client.EncodingAnsi)
 	if err != nil {
 		t.Fatalf("ReadAnyString: %v", err)
 	}
@@ -660,6 +660,69 @@ func TestAnyAccessHelpers(t *testing.T) {
 	// Reading an unknown symbol surfaces the server's error code.
 	if _, err := c.ReadAny(9999, 0, 4); err == nil {
 		t.Error("ReadAny on unknown symbol should fail")
+	}
+}
+
+// TestWStringSymbolEndToEnd verifies the WSTRING round trip over the full
+// stack: the client writes a Go string into a fixed-size WSTRING symbol and
+// reads it back decoded — via the symbol path (WriteStringByName /
+// ReadValueByName) and via the raw-address any-string helpers with
+// EncodingUnicode. The server stores the value as UTF-16LE, the official
+// WSTRING wire format (WSTRING(13) = 28 bytes: 13 code units + terminator).
+func TestWStringSymbolEndToEnd(t *testing.T) {
+	startRouter(t)
+
+	const wstrSize = 28 // WSTRING(13)
+	srv := server.NewSymbolicServer(serverPort1, "PLC-W")
+	var wstr [wstrSize]byte
+	srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 100 && len(buf) >= len(wstr) {
+			copy(buf, wstr[:])
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	srv.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 100 && len(data) <= len(wstr) {
+			copy(wstr[:], data)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	srv.AddSymbol(server.Symbol{
+		Name: "MAIN.sWStr", IndexGroup: 1, IndexOffset: 100,
+		Size: wstrSize, DataType: ads.DtWString, Type: "WSTRING(13)",
+	})
+	srv.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start WSTRING server: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+
+	c := connectClient(t, serverPort1)
+
+	// Symbol path: write a Go string, read it back decoded.
+	if err := c.WriteStringByName("MAIN.sWStr", "grüezi"); err != nil {
+		t.Fatalf("WriteStringByName: %v", err)
+	}
+	v, err := c.ReadValueByName("MAIN.sWStr")
+	if err != nil {
+		t.Fatalf("ReadValueByName: %v", err)
+	}
+	if v != "grüezi" {
+		t.Errorf("ReadValueByName = %v, want %q", v, "grüezi")
+	}
+
+	// Raw-address path: the any-string helpers with EncodingUnicode.
+	if err := c.WriteAnyString(1, 100, "tc", 13, client.EncodingUnicode); err != nil {
+		t.Fatalf("WriteAnyString: %v", err)
+	}
+	s, err := c.ReadAnyString(1, 100, wstrSize, client.EncodingUnicode)
+	if err != nil {
+		t.Fatalf("ReadAnyString: %v", err)
+	}
+	if s != "tc" {
+		t.Errorf("ReadAnyString = %q, want %q", s, "tc")
 	}
 }
 

@@ -202,7 +202,9 @@ srv.OnReadWrite = func(indexGroup, indexOffset uint32, readData []byte, writeDat
 The `client` package provides an ADS client modeled after Beckhoff's C#
 `TcAdsClient`. It connects through the local AMS router and supports the core
 data-access commands (read, write, read/write, state, device info, write
-control) plus raw and string "any" helpers.
+control) plus raw and string "any" helpers — the string ones take the
+official length/encoding parameters (`StringEncoding`: ANSI or UTF-16LE for
+`WSTRING(n)` symbols, which carry 2n+2 wire bytes).
 
 The client and router speak the official Beckhoff AMS/TCP wire protocol: the
 `PortConnect`/`PortClose` router handshake — including the `GetLocalId`

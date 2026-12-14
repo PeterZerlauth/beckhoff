@@ -13,7 +13,9 @@
 //     so the C# Try* variants are unnecessary; inspect a *StatusError with
 //     errors.As to obtain the ADS error code returned by the server.
 //   - ReadAny / WriteAny / ReadAnyString / WriteAnyString mirror the C# "any"
-//     access helpers (raw byte and string access without symbol type info).
+//     access helpers (raw byte and string access without symbol type info);
+//     the string helpers take the official length/encoding parameters
+//     (StringEncoding: ANSI or UTF-16LE for WSTRING).
 //   - Symbol access mirrors the C# name-based API (see symbol.go):
 //     SymbolInfoByName / SymbolHandleByName / ReleaseSymbolHandle, the
 //     Read*/Write*/ReadWrite* by-name and by-handle helpers, the typed
@@ -40,6 +42,7 @@ import (
 
 	"github.com/PeterZerlauth/beckhoff/ads"
 	"github.com/PeterZerlauth/beckhoff/ams"
+	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
 const (
@@ -511,22 +514,74 @@ func (c *Client) WriteAny(indexGroup, indexOffset uint32, data []byte) error {
 	return c.Write(indexGroup, indexOffset, data)
 }
 
+// StringEncoding selects the wire encoding of the any-string helpers,
+// mirroring the Encoding parameter of the official C# WriteAnyString /
+// ReadAnyString.
+type StringEncoding int
+
+const (
+	// EncodingAnsi writes and reads single-byte characters — the official
+	// DefaultValueEncoding is the system ANSI code page, and for ASCII that
+	// is the raw bytes. This is the encoding of STRING(n) symbols.
+	EncodingAnsi StringEncoding = iota
+
+	// EncodingUnicode is UTF-16LE with a NUL code unit terminator — the
+	// wire format of WSTRING(n) symbols. A WSTRING(n) symbol carries
+	// 2*n+2 bytes on the wire (n UTF-16 code units plus the terminator
+	// code unit): WSTRING(80) is 162 bytes.
+	EncodingUnicode
+)
+
 // ReadAnyString reads size bytes from the device at indexGroup/indexOffset
-// and returns them as a string, trimming trailing NUL padding, mirroring C#
-// ReadAnyString(UInt32, UInt32, Int32, Encoding).
-func (c *Client) ReadAnyString(indexGroup, indexOffset uint32, size int) (string, error) {
+// and returns them as a string, mirroring C# ReadAnyString(UInt32, UInt32,
+// Int32, Encoding). EncodingAnsi trims trailing NUL padding; EncodingUnicode
+// decodes UTF-16LE terminated at the first NUL code unit (WSTRING).
+func (c *Client) ReadAnyString(indexGroup, indexOffset uint32, size int, encoding StringEncoding) (string, error) {
 	buf, err := c.ReadAny(indexGroup, indexOffset, size)
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimRight(string(buf), "\x00"), nil
+	switch encoding {
+	case EncodingAnsi:
+		return strings.TrimRight(string(buf), "\x00"), nil
+	case EncodingUnicode:
+		return symbol.DecodeWString(buf), nil
+	default:
+		return "", fmt.Errorf("ads readanystring: unknown encoding %d", encoding)
+	}
 }
 
-// WriteAnyString writes s to the device at indexGroup/indexOffset as raw
-// bytes, mirroring C# WriteAnyString(UInt32, UInt32, String, Int32,
-// Encoding).
-func (c *Client) WriteAnyString(indexGroup, indexOffset uint32, s string) error {
-	return c.Write(indexGroup, indexOffset, []byte(s))
+// WriteAnyString writes value to the device at indexGroup/indexOffset,
+// mirroring C# WriteAnyString(UInt32, UInt32, String, Int32, Encoding):
+// value is truncated to length characters — the PLC character count, the
+// number a WSTRING(n) is declared with (write WSTRING(80) with length 80,
+// even though its wire size is 162 bytes) — and written as those characters
+// plus a NUL terminator, without padding up to the full symbol size.
+// EncodingAnsi writes the truncated value plus a NUL byte; EncodingUnicode
+// writes UTF-16LE plus a NUL code unit (truncation never splits a surrogate
+// pair). For raw, unencoded writes use WriteAny.
+func (c *Client) WriteAnyString(indexGroup, indexOffset uint32, value string, length int, encoding StringEncoding) error {
+	if length < 0 {
+		return fmt.Errorf("ads writestringany: negative length %d", length)
+	}
+
+	var data []byte
+	var err error
+	switch encoding {
+	case EncodingAnsi:
+		// length characters plus the NUL terminator byte.
+		data, err = symbol.EncodeString(ads.DtString, value, uint32(length)+1)
+	case EncodingUnicode:
+		// length UTF-16 code units plus the NUL terminator code unit:
+		// 2*length+2 wire bytes, the WSTRING(n) convention.
+		data, err = symbol.EncodeWString(value, uint32(length)*2+2)
+	default:
+		return fmt.Errorf("ads writestringany: unknown encoding %d", encoding)
+	}
+	if err != nil {
+		return err
+	}
+	return c.Write(indexGroup, indexOffset, data)
 }
 
 /* ===================== DEVICE NOTIFICATIONS ===================== */

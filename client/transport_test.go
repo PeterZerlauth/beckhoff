@@ -811,3 +811,169 @@ func TestRegisterSymbolVersionChanged(t *testing.T) {
 		t.Errorf("handle = %d, want 7", res.handle)
 	}
 }
+
+// writeRespBody answers a pending Write request with result NoError.
+func writeRespBody(t *testing.T, peer net.Conn, h *ams.Header) {
+	t.Helper()
+	writeResponse(t, peer, respHeader(ads.CmdWrite, h.InvokeID, 0, 4), le32(uint32(ads.NoError)))
+}
+
+// TestWriteAnyStringEncodings verifies the official any-string write: the
+// value is truncated to length characters (the PLC character count), then
+// written with a NUL terminator — ANSI as a NUL byte, Unicode as UTF-16LE
+// plus a NUL code unit (the WSTRING(n) = 2n+2 wire convention).
+func TestWriteAnyStringEncodings(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		length   int
+		encoding StringEncoding
+		wantData []byte
+	}{
+		{
+			name:     "ANSI writes value plus NUL",
+			value:    "hello",
+			length:   16,
+			encoding: EncodingAnsi,
+			wantData: []byte("hello\x00"),
+		},
+		{
+			name:     "ANSI truncates to length",
+			value:    "hello world",
+			length:   3,
+			encoding: EncodingAnsi,
+			wantData: []byte("hel\x00"),
+		},
+		{
+			name:     "Unicode writes UTF-16LE plus NUL code unit",
+			value:    "héllo",
+			length:   16,
+			encoding: EncodingUnicode,
+			// "héllo" = h 68 00, é E9 00, l 6C 00, l 6C 00, o 6F 00,
+			// plus the terminator 00 00.
+			wantData: []byte{0x68, 0, 0xE9, 0, 0x6C, 0, 0x6C, 0, 0x6F, 0, 0, 0},
+		},
+		{
+			name:     "Unicode truncates at a code unit boundary",
+			value:    "héllo",
+			length:   3,
+			encoding: EncodingUnicode,
+			wantData: []byte{0x68, 0, 0xE9, 0, 0x6C, 0, 0, 0},
+		},
+		{
+			name:     "Unicode truncation never splits a surrogate pair",
+			value:    "\U0001F600x", // grinning face: one rune, two UTF-16 units
+			length:   1,
+			encoding: EncodingUnicode,
+			// One unit would be a lone high surrogate: dropped, leaving
+			// just the terminator.
+			wantData: []byte{0, 0},
+		},
+		{
+			name:     "empty value writes just the terminator",
+			value:    "",
+			length:   5,
+			encoding: EncodingAnsi,
+			wantData: []byte{0},
+		},
+		{
+			name:     "zero-length Unicode writes just the terminator",
+			value:    "x",
+			length:   0,
+			encoding: EncodingUnicode,
+			wantData: []byte{0, 0},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, peer := newPipeClient(t)
+			startReader(c)
+
+			errCh := make(chan error, 1)
+			go func() { errCh <- c.WriteAnyString(1000, 6, tt.value, tt.length, tt.encoding) }()
+
+			body := readRequestFrame(t, peer)
+			h, err := ams.Decode(body[:ams.HeaderSize])
+			if err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			if h.CommandID != ads.CmdWrite {
+				t.Errorf("CommandID = 0x%04X, want 0x%04X", h.CommandID, ads.CmdWrite)
+			}
+			req := body[ams.HeaderSize:]
+			if got := binary.LittleEndian.Uint32(req[0:4]); got != 1000 {
+				t.Errorf("index group = %d, want 1000", got)
+			}
+			if got := binary.LittleEndian.Uint32(req[4:8]); got != 6 {
+				t.Errorf("index offset = %d, want 6", got)
+			}
+			if got := binary.LittleEndian.Uint32(req[8:12]); got != uint32(len(tt.wantData)) {
+				t.Fatalf("declared data length = %d, want %d", got, len(tt.wantData))
+			}
+			if got := req[12:]; !bytes.Equal(got, tt.wantData) {
+				t.Errorf("data = % X, want % X", got, tt.wantData)
+			}
+
+			writeRespBody(t, peer, h)
+			if err := <-errCh; err != nil {
+				t.Fatalf("WriteAnyString: %v", err)
+			}
+		})
+	}
+
+	t.Run("NegativeLengthRejected", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+		defer peer.Close()
+
+		if err := c.WriteAnyString(1000, 6, "x", -1, EncodingAnsi); err == nil {
+			t.Fatal("negative length should fail")
+		}
+	})
+
+	t.Run("UnknownEncodingRejected", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+		defer peer.Close()
+
+		if err := c.WriteAnyString(1000, 6, "x", 8, StringEncoding(99)); err == nil {
+			t.Fatal("unknown encoding should fail")
+		}
+	})
+}
+
+// TestReadAnyStringUnicode verifies the WSTRING read side: UTF-16LE decoded
+// up to the first NUL code unit, while the ANSI mode keeps trimming trailing
+// NUL bytes.
+func TestReadAnyStringUnicode(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	var got string
+	go func() {
+		s, err := c.ReadAnyString(1000, 6, 16, EncodingUnicode)
+		got = s
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	h, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+
+	// "hi" in UTF-16LE followed by NUL padding up to 16 bytes.
+	respBody := le32(uint32(ads.NoError))
+	respBody = append(respBody, le32(16)...)
+	respBody = append(respBody, 0x68, 0, 0x69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	writeResponse(t, peer, respHeader(ads.CmdRead, h.InvokeID, 0, len(respBody)), respBody)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("ReadAnyString: %v", err)
+	}
+	if got != "hi" {
+		t.Errorf("string = %q, want %q", got, "hi")
+	}
+}

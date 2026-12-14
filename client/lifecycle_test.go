@@ -47,10 +47,10 @@ func TestWriteAnyHelpers(t *testing.T) {
 		}
 	}
 
-	if err := c.WriteAnyString(1000, 6, "hi"); err != nil {
+	if err := c.WriteAnyString(1000, 6, "hi", 8, client.EncodingAnsi); err != nil {
 		t.Fatalf("WriteAnyString: %v", err)
 	}
-	s, err := c.ReadAnyString(1000, 6, 16)
+	s, err := c.ReadAnyString(1000, 6, 16, client.EncodingAnsi)
 	if err != nil {
 		t.Fatalf("ReadAnyString: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestConcurrentRequests(t *testing.T) {
 				if i%2 == 1 {
 					// Writers hammer a symbol that does not affect the
 					// readers' symbol, so results stay deterministic.
-					if err := c.WriteAnyString(1000, 6, fmt.Sprintf("g%d", i)); err != nil {
+					if err := c.WriteAnyString(1000, 6, fmt.Sprintf("g%d", i), 16, client.EncodingAnsi); err != nil {
 						errCh <- err
 						return
 					}
