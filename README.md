@@ -78,6 +78,12 @@ Requires **Go 1.26 or newer** — the module's minimum supported version; CI
 tests against 1.26 and 1.27 (the two versions the Go project currently
 supports).
 
+**Platform**: pure Go, no platform-specific code paths beyond the router's
+Windows errno handling. CI runs the full test suite natively on Linux and on
+`windows-latest`; `docker build -f Dockerfile.windows-test .` adds a
+cross-compilation gate for `windows/amd64` and `windows/arm64` (build, vet,
+test-binary compilation) for environments without a Windows host.
+
 ## Known limitations
 
 * **No data-type upload or symbol download**: symbol-table upload

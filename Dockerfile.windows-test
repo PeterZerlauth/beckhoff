@@ -1,0 +1,40 @@
+# Windows compatibility gate.
+#
+# Cross-compiles the whole module for windows/amd64 and windows/arm64:
+# build, vet and test-binary compilation for both architectures. This is the
+# Linux-side gate that catches platform-specific code (wrong syscalls,
+# POSIX-only assumptions) without a Windows host; the runtime test suite
+# itself executes natively on windows-latest in .github/workflows/go.yml.
+#
+# Usage:
+#   docker build -f Dockerfile.windows-test -t beckhoff/windows-test .
+#
+# Built with the minimum supported Go version to keep the floor honest.
+FROM golang:1.26-alpine
+
+WORKDIR /src
+
+# Cache dependencies first (the module is dependency-free, so this is a
+# no-op — kept for symmetry with the demo Dockerfile and future deps).
+COPY go.mod ./
+RUN go mod download
+
+COPY . .
+
+# go vet and go test -c honour GOOS/GOARCH, so export them for the gate.
+# Test binaries are compiled but not executed — they cannot run on Linux.
+RUN set -eu; \
+    for arch in amd64 arm64; do \
+        export GOOS=windows GOARCH=$arch; \
+        echo "==> windows/$arch: build"; \
+        go build ./...; \
+        echo "==> windows/$arch: vet"; \
+        go vet ./...; \
+        echo "==> windows/$arch: test binaries"; \
+        for pkg in $(go list ./...); do \
+            name=$(echo "$pkg" | tr '/' '_'); \
+            go test -c -o /tmp/${name}.windows-${arch}.test "$pkg"; \
+        done; \
+    done; \
+    echo "==> windows test gate passed:"; \
+    ls -la /tmp/*.test

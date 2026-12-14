@@ -1,5 +1,5 @@
-# Build, vet, format-check and test the project.
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-go
+# Build, vet, format-check and test the project — natively on Linux and
+# Windows. For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-go
 
 name: Go
 
@@ -41,6 +41,26 @@ jobs:
           echo "$unformatted"
           exit 1
         fi
+
+    - name: Test
+      run: go test ./...
+
+  # Native runtime tests on real Windows: the library is pure Go and the
+  # tests are wire-protocol based (no POSIX-only constructs), so the suite
+  # runs unmodified. The windows/amd64+arm64 cross-compile gate lives in
+  # Dockerfile.windows-test.
+  windows-test:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.27'
+
+    - name: Build
+      run: go build ./...
 
     - name: Test
       run: go test ./...
