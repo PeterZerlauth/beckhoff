@@ -188,3 +188,7 @@ net.Pipe (client) and direct packet dispatch (server):
 | server `BenchmarkSymbolValueWrite` | ~26 | symbol value write path |
 | server `BenchmarkSymbolValueReadWrite` | ~27 | symbol read-write path |
 | server `BenchmarkNotifyPush` | ~1,290 | notification push to a subscriber |
+
+## License
+
+GPL-3.0 — see [LICENSE.md](LICENSE.md).
