@@ -79,8 +79,14 @@ func (c *Client) SymbolHandleByName(name string) (uint32, error) {
 	if err := statusFrom(op, resp); err != nil {
 		return 0, err
 	}
-	if _, err := dataFrom(op, resp, 4); err != nil {
+	// The handle is exactly 4 data bytes: a response whose length field
+	// lies (e.g. zero with no data) must not index past the body.
+	n, err := dataFrom(op, resp, 4)
+	if err != nil {
 		return 0, err
+	}
+	if n < 4 {
+		return 0, fmt.Errorf("ads %s: short response (%d bytes)", op, len(resp))
 	}
 	return binary.LittleEndian.Uint32(resp[8:12]), nil
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -726,4 +727,99 @@ func TestSymbolVersionWatch(t *testing.T) {
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
 		t.Errorf("write to version group = 0x%04X, want DeviceInvalidSize", uint32(code))
 	}
+}
+
+// TestNotificationReadErrorSkipsPush covers the read-error path of both push
+// modes: when the monitored data cannot be read (OnRead fails), the push is
+// skipped instead of sending garbage — and resumes once reads work again.
+func TestNotificationReadErrorSkipsPush(t *testing.T) {
+	// A server whose sample reads can be switched off while it runs; the
+	// flag is atomic because the cycle-push goroutine reads it concurrently.
+	var fail atomic.Bool
+	var mu sync.Mutex
+	var v uint16
+
+	fr := newFakeRouter(t)
+	logger.GetLogger(t.TempDir(), 7)
+	srv := server.NewServer(25000, "NotifTest")
+	srv.SetRouterAddress(fr.addr())
+	srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		if fail.Load() {
+			return ads.DeviceNotReady
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(buf) >= 2 {
+			binary.LittleEndian.PutUint16(buf, v)
+			return ads.NoError
+		}
+		return ads.DeviceInvalidSize
+	}
+	srv.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(data) >= 2 {
+			v = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		}
+		return ads.DeviceInvalidSize
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("server start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+
+	fail.Store(true)
+
+	t.Run("OnChaSkipsWhileReadsFail", func(t *testing.T) {
+		// The baseline snapshot fails, so no baseline is recorded.
+		_, body := handle(t, srv, notifReq(1, 7, 2, ads.AdsTransServerOnCha, 0, 0))
+		h := binary.LittleEndian.Uint32(body[4:8])
+		if h == 0 {
+			t.Fatal("notification handle = 0, want non-zero")
+		}
+
+		// The write succeeds, but the on-change push cannot read the new
+		// sample: nothing is pushed.
+		handle(t, srv, buildReq(ads.CmdWrite, 2, writePayload(1, 7, []byte{0x01, 0x00})))
+		fr.expectNoFrame(t, 200*time.Millisecond)
+
+		// Reads recover: the next change pushes the current value.
+		fail.Store(false)
+		handle(t, srv, buildReq(ads.CmdWrite, 3, writePayload(1, 7, []byte{0x02, 0x00})))
+		_, payload := parsePushedFrame(t, fr.nextFrame(t))
+		samples, err := ads.ParseNotificationStream(payload)
+		if err != nil {
+			t.Fatalf("push is not an official notification stream: %v", err)
+		}
+		if len(samples) != 1 || samples[0].Handle != h || !bytes.Equal(samples[0].Data, []byte{0x02, 0x00}) {
+			t.Errorf("sample = %+v, want handle %d with data 02 00", samples, h)
+		}
+	})
+
+	t.Run("CycleSkipsWhileReadsFail", func(t *testing.T) {
+		fail.Store(true)
+
+		// 100ms cycle: while reads fail, no sample may be pushed.
+		_, body := handle(t, srv, notifReq(1, 1, 2, ads.AdsTransServerCycle, 0, 100))
+		h := binary.LittleEndian.Uint32(body[4:8])
+		if h == 0 {
+			t.Fatal("notification handle = 0, want non-zero")
+		}
+		fr.expectNoFrame(t, 350*time.Millisecond) // more than three cycles
+
+		// Reads recover: the running cycle pushes again.
+		fail.Store(false)
+		hdr, payload := parsePushedFrame(t, fr.nextFrame(t))
+		if hdr.CommandID != ads.CmdNotification {
+			t.Errorf("CommandID = 0x%04X, want 0x%04X", hdr.CommandID, ads.CmdNotification)
+		}
+		samples, err := ads.ParseNotificationStream(payload)
+		if err != nil {
+			t.Fatalf("push is not an official notification stream: %v", err)
+		}
+		if len(samples) != 1 || samples[0].Handle != h {
+			t.Errorf("sample = %+v, want one sample for handle %d", samples, h)
+		}
+	})
 }

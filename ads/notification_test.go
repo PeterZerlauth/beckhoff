@@ -139,6 +139,16 @@ func TestParseNotificationStreamMalformed(t *testing.T) {
 		{"truncated sample data", func(buf []byte) []byte {
 			return valid[:len(valid)-1]
 		}},
+		{"implausible sample count in stamp", func(buf []byte) []byte {
+			b := append([]byte(nil), buf...)
+			binary.LittleEndian.PutUint32(b[16:20], 1<<20) // stamp's sample count
+			return b
+		}},
+		{"truncated sample header", func(buf []byte) []byte {
+			// Stream header (8) + stamp header (12) fits, but the sample
+			// header inside the stamp does not.
+			return valid[:20]
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -253,6 +253,107 @@ func TestSymbolicServerValueByHandleInvalid(t *testing.T) {
 	}
 }
 
+func TestSymbolicServerValueByHandleOversizedLength(t *testing.T) {
+	// Reads larger than a packet can never be answered: both the plain read
+	// and the read-write read side must reject the bogus length with
+	// DeviceInvalidSize instead of allocating an unbounded buffer.
+	ss := newTestSymbolicServer(t, "Test")
+	ss.OnRead = func(g, o uint32, buf []byte) ads.ErrorCode {
+		t.Error("OnRead must not be called for an oversized length")
+		return ads.NoError
+	}
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.value", IndexGroup: 1000, IndexOffset: 1,
+		Size: 2, DataType: ads.DtInt16, Type: "INT",
+	})
+
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.value"))))
+	h := binary.LittleEndian.Uint32(body[8:12])
+
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
+		rPayload(ads.IgrpSymValueByHandle, h, ams.MaxPacketSize+1)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("read result = 0x%04X, want DeviceInvalidSize", got)
+	}
+
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3,
+		rwPayload(ads.IgrpSymValueByHandle, h, ams.MaxPacketSize+1, []byte{1, 2})))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("read/write result = 0x%04X, want DeviceInvalidSize", got)
+	}
+}
+
+func TestSymbolicServerValueNoCallbacks(t *testing.T) {
+	// A symbol whose address has no data callbacks at all: reads, writes and
+	// read-write must answer DeviceInvalidOffset rather than panic or serve
+	// garbage.
+	ss := newTestSymbolicServer(t, "Test")
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.value", IndexGroup: 1000, IndexOffset: 1,
+		Size: 2, DataType: ads.DtInt16, Type: "INT",
+	})
+
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.value"))))
+	h := binary.LittleEndian.Uint32(body[8:12])
+
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
+		rPayload(ads.IgrpSymValueByHandle, h, 2)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("read result = 0x%04X, want DeviceInvalidOffset", got)
+	}
+
+	_, body = handleSym(t, ss, buildReq(ads.CmdWrite, 3,
+		wPayload(ads.IgrpSymValueByHandle, h, []byte{1, 2})))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("write result = 0x%04X, want DeviceInvalidOffset", got)
+	}
+
+	// Read-write with no callbacks at all: the write side of the fallback
+	// hits its own DeviceInvalidOffset.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 4,
+		rwPayload(ads.IgrpSymValueByHandle, h, 2, []byte{1, 2})))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("read/write result = 0x%04X, want DeviceInvalidOffset", got)
+	}
+
+	// With only a write callback the fallback write succeeds and the read
+	// side then hits its DeviceInvalidOffset.
+	ss.OnWrite = func(g, o uint32, data []byte) ads.ErrorCode { return ads.NoError }
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 5,
+		rwPayload(ads.IgrpSymValueByHandle, h, 2, []byte{1, 2})))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("read/write (write-only) result = 0x%04X, want DeviceInvalidOffset", got)
+	}
+}
+
+func TestSymbolicServerReleaseShortRequest(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+
+	// A release request whose handle field is shorter than 4 bytes is
+	// rejected.
+	_, body := handleSym(t, ss, buildReq(ads.CmdWrite, 1,
+		wPayload(ads.IgrpSymReleaseHandle, 0, []byte{1, 2})))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("release result = 0x%04X, want DeviceInvalidSize", got)
+	}
+}
+
+func TestSymbolicServerSymbolVersionBounds(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+
+	// Zero and oversized reads of ADSIGRP_SYM_VERSION are rejected; a
+	// plausible length returns the version byte zero-padded.
+	for _, length := range []uint32{0, ams.MaxPacketSize + 1} {
+		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
+			rPayload(ads.IgrpSymVersion, 0, length)))
+		if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+			t.Errorf("version read length %d result = 0x%04X, want DeviceInvalidSize", length, got)
+		}
+	}
+}
+
 func TestSymbolicServerOnReadSymbol(t *testing.T) {
 	ss := newTestSymbolicServer(t, "Test")
 

@@ -358,3 +358,87 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 		}
 	})
 }
+
+// TestStartWithRemoteConnections covers Start's remote-connection startup:
+// every RemoteConnections entry spawns a connectRemote goroutine. The
+// non-TCP_IP entry is ignored, and the TCP_IP entry dials — here pointed at a
+// closed port via the remoteRouterAddress seam, so the dial fails fast.
+func TestStartWithRemoteConnections(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	dir := t.TempDir()
+	content := fmt.Sprintf(
+		`{"AmsRouter": {"Name": "TestRouter", "NetId": "192.168.1.20.1.1", "TcpPort": %d, "RemoteConnections": [
+			{"Name": "ignored", "Address": "127.0.0.1", "NetId": "10.0.0.2.1.1", "Type": "UDP"},
+			{"Name": "dial-fail", "Address": "127.0.0.1", "NetId": "10.0.0.3.1.1", "Type": "TCP_IP"}
+		]}}`,
+		freePort(t))
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(content), 0o666); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
+	t.Chdir(dir)
+
+	orig := remoteRouterAddress
+	remoteRouterAddress = func(rc RemoteConnection) string { return "127.0.0.1:1" }
+	t.Cleanup(func() { remoteRouterAddress = orig })
+
+	r := NewRouter()
+	if err := r.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(r.Stop)
+
+	// Give the goroutines time to run and fail; nothing may be registered.
+	time.Sleep(200 * time.Millisecond)
+	r.mu.RLock()
+	n := len(r.remotes)
+	r.mu.RUnlock()
+	if n != 0 {
+		t.Errorf("remotes = %d, want 0 after the failed dial", n)
+	}
+}
+
+// TestRouteAMSForwardErrorLogs covers routeAMS's failure branch: a device
+// sends a frame addressed to a destination with no route, Forward fails, the
+// error is logged, and the connection stays usable.
+func TestRouteAMSForwardErrorLogs(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	dir := t.TempDir()
+	writeSettings(t, dir, "192.168.1.20.1.1", freePort(t))
+
+	r := NewRouter()
+	if err := r.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(r.Stop)
+
+	cfg, err := LoadConfig(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	conn, _ := dialAndRegister(t, cfg.AmsRouter.TcpPort)
+
+	// Addressed to a NetId+port that has no route and no remote.
+	amsHdr := &ams.Header{
+		TargetNetId: ams.NetId{10, 9, 8, 7, 1, 1}, TargetPort: 1234,
+		SourceNetId: ams.NetId{192, 168, 1, 20, 1, 1}, SourcePort: 3456,
+		CommandID: adsCmdRead, StateFlags: ams.AmsStateRequest, DataLength: 4,
+	}
+	body := append(amsHdr.Encode(), []byte("nope")...)
+	frame := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdPacket)
+	frame = binary.LittleEndian.AppendUint32(frame, uint32(len(body)))
+	frame = append(frame, body...)
+
+	if _, err := conn.Write(frame); err != nil {
+		t.Fatalf("write frame to unknown destination: %v", err)
+	}
+
+	// The forward error must not kill the connection: a second frame is
+	// still accepted.
+	time.Sleep(100 * time.Millisecond)
+	if _, err := conn.Write(frame); err != nil {
+		t.Errorf("connection died after a forward error: %v", err)
+	}
+}

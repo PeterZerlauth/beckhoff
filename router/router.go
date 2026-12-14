@@ -270,8 +270,9 @@ func (r *Router) Forward(dest ams.NetId, destPort uint16, data []byte) error {
 	return nil
 }
 
-// forwardTimeout bounds a single forwarding write to a destination.
-const forwardTimeout = 5 * time.Second
+// forwardTimeout bounds a single forwarding write to a destination. It is a
+// variable so tests can shorten it; production keeps the 5-second bound.
+var forwardTimeout = 5 * time.Second
 
 /* ===================== REMOTE CONNECTION ===================== */
 

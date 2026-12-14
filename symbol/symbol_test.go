@@ -279,6 +279,14 @@ func TestParseEntriesTruncated(t *testing.T) {
 	if _, err := ParseEntries(bad); err == nil {
 		t.Error("ParseEntries(tiny entry) err = nil, want error")
 	}
+
+	// Entry length intact but the entry content fails to parse: the name
+	// length inside the entry claims more than the entry holds.
+	bad = append([]byte(nil), blob...)
+	binary.LittleEndian.PutUint16(bad[24:26], 100)
+	if _, err := ParseEntries(bad); err == nil {
+		t.Error("ParseEntries(unparseable entry) err = nil, want error")
+	}
 }
 
 func TestHash(t *testing.T) {
@@ -293,5 +301,23 @@ func TestHash(t *testing.T) {
 	}
 	if Hash(blob) == Hash([]byte("hellp")) {
 		t.Error("Hash collides for different inputs")
+	}
+}
+
+func TestParseEntryTruncatedStrings(t *testing.T) {
+	// The name length is already covered by TestParseEntryTruncated; here
+	// the type and comment length fields claim more than the entry holds.
+	entry := BuildEntry(&Symbol{Name: "X", Type: "Y", Comment: "Z", DataType: ads.DtInt16})
+
+	bad := append([]byte(nil), entry...)
+	binary.LittleEndian.PutUint16(bad[26:28], 100) // typeLength beyond the entry
+	if _, err := ParseEntry(bad); err == nil {
+		t.Error("ParseEntry(truncated type) err = nil, want error")
+	}
+
+	bad = append([]byte(nil), entry...)
+	binary.LittleEndian.PutUint16(bad[28:30], 100) // commentLength beyond the entry
+	if _, err := ParseEntry(bad); err == nil {
+		t.Error("ParseEntry(truncated comment) err = nil, want error")
 	}
 }

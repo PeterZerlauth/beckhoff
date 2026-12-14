@@ -416,6 +416,26 @@ func TestHandlePacketRead(t *testing.T) {
 			t.Errorf("error = 0x%04X, want DeviceInvalidOffset", uint32(code))
 		}
 	})
+
+	t.Run("OversizedLength", func(t *testing.T) {
+		// A read larger than a packet can never be answered — the server
+		// must reject it with DeviceInvalidSize instead of allocating an
+		// unbounded buffer from the bogus length field.
+		srv := newTestServer(t, "Test")
+		srv.OnRead = func(group, offset uint32, buf []byte) ads.ErrorCode {
+			t.Error("OnRead must not be called for an oversized length")
+			return ads.NoError
+		}
+
+		req := le32(1000)
+		req = append(req, le32(200)...)
+		req = append(req, le32(ams.MaxPacketSize+1)...)
+
+		_, body := handle(t, srv, buildReq(ads.CmdRead, 4, req))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
+		}
+	})
 }
 
 func TestHandlePacketWrite(t *testing.T) {

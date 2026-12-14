@@ -597,3 +597,148 @@ func TestRegisterSkipsTakenPorts(t *testing.T) {
 		t.Errorf("assigned port = %d, want %d", port, want)
 	}
 }
+
+func TestForwardSendFailure(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+	r := NewRouter()
+	r.localNetId = ams.NetId{192, 168, 1, 20, 1, 1}
+
+	// registerConn returns a client registered under localNetId:40001 over
+	// the given connection.
+	registerConn := func(conn net.Conn) *Client {
+		c := NewClient(conn, r)
+		c.netId = r.localNetId
+		c.port = 40001
+		if _, err := r.Register(c.netId, c.port, c); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		return c
+	}
+	data := make([]byte, ams.TcpHeaderSize+ams.HeaderSize)
+
+	t.Run("deadline failure", func(t *testing.T) {
+		// A closed net.Pipe fails even SetWriteDeadline.
+		conn, peer := net.Pipe()
+		defer conn.Close()
+		peer.Close()
+		registerConn(conn)
+
+		if err := r.Forward(r.localNetId, 40001, data); err == nil {
+			t.Error("Forward err = nil, want deadline error on the dead connection")
+		}
+	})
+
+	t.Run("send failure", func(t *testing.T) {
+		// A TCP connection whose peer is gone: the deadline can still be
+		// set, but the write itself fails once the reset has landed. Warm
+		// the connection up with request writes until one fails, so the
+		// Forward write deterministically hits the send-error branch.
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		peerCh := make(chan net.Conn, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err == nil {
+				peerCh <- c
+			}
+		}()
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		peer := <-peerCh
+		defer ln.Close()
+		peer.Close() // the destination is gone; writes will be reset
+
+		for i := 0; i < 100; i++ {
+			if _, err := conn.Write([]byte("x")); err != nil {
+				break // reset landed: the connection is in the failed state
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		registerConn(conn)
+
+		if err := r.Forward(r.localNetId, 40001, data); err == nil {
+			t.Error("Forward err = nil, want send error on the dead connection")
+		}
+	})
+
+	t.Run("send timeout", func(t *testing.T) {
+		// A peer that never reads: the write blocks until the forward
+		// deadline expires.
+		conn, peer := net.Pipe()
+		defer conn.Close()
+		defer peer.Close()
+		registerConn(conn)
+
+		old := forwardTimeout
+		forwardTimeout = 50 * time.Millisecond
+		defer func() { forwardTimeout = old }()
+
+		err := r.Forward(r.localNetId, 40001, data)
+		if err == nil || !strings.Contains(err.Error(), "timeout") {
+			t.Errorf("Forward err = %v, want timeout error", err)
+		}
+	})
+}
+
+func TestRegisterReplacesExistingRoute(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+	r := NewRouter()
+	r.localNetId = ams.NetId{192, 168, 1, 20, 1, 1}
+
+	// A second client registering the same NetId+port replaces the first
+	// (with a warning) instead of failing or creating a duplicate route.
+	first := NewClient(nil, r)
+	second := NewClient(nil, r)
+	if _, err := r.Register(r.localNetId, 851, first); err != nil {
+		t.Fatalf("first register: %v", err)
+	}
+	port, err := r.Register(r.localNetId, 851, second)
+	if err != nil || port != 851 {
+		t.Fatalf("second register = (%d, %v), want (851, nil)", port, err)
+	}
+
+	r.mu.RLock()
+	got := r.routes[routeKey{netId: r.localNetId, port: 851}]
+	r.mu.RUnlock()
+	if got != second {
+		t.Error("route still points at the first client")
+	}
+}
+
+func TestRemoteRouterAddressDefault(t *testing.T) {
+	// The production default reaches remote routers on the standard AMS/TCP
+	// port, whatever address the route carries.
+	addr := remoteRouterAddress(RemoteConnection{Address: "192.168.1.21"})
+	if want := "192.168.1.21:48898"; addr != want {
+		t.Errorf("remoteRouterAddress = %q, want %q", addr, want)
+	}
+}
+
+func TestConnectRemoteDialFailure(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+	r := NewRouter()
+
+	// Point the dial at a closed port: the connection attempt fails and is
+	// logged, without registering a remote or panicking.
+	old := remoteRouterAddress
+	remoteRouterAddress = func(rc RemoteConnection) string { return "127.0.0.1:1" }
+	defer func() { remoteRouterAddress = old }()
+
+	r.connectRemote(RemoteConnection{
+		Name:    "remote",
+		Address: "127.0.0.1",
+		NetId:   "192.168.1.21.1.1",
+		Type:    "TCP_IP",
+	})
+
+	r.mu.RLock()
+	n := len(r.remotes)
+	r.mu.RUnlock()
+	if n != 0 {
+		t.Errorf("remotes = %d, want 0 after a failed dial", n)
+	}
+}

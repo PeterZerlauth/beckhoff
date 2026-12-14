@@ -46,19 +46,46 @@ func TestGetBufferClasses(t *testing.T) {
 	}
 }
 
+func TestGetBufferSmallRequests(t *testing.T) {
+	// Zero and negative requests clamp to a 1-byte buffer in the smallest
+	// class — never a panic, never an out-of-pool allocation.
+	for _, size := range []int{0, -5} {
+		buf := GetBuffer(size)
+		if len(buf) != 1 {
+			t.Fatalf("GetBuffer(%d) len = %d, want 1", size, len(buf))
+		}
+		if cap(buf) != 1<<minClassShift {
+			t.Errorf("GetBuffer(%d) cap = %d, want the 1 KiB class", size, cap(buf))
+		}
+		buf[0] = 7
+		PutBuffer(buf) // recycling itself is covered by TestPutBufferRecycles
+	}
+}
+
 func TestPutBufferRecycles(t *testing.T) {
 	buf := GetBuffer(100)
 	base := &buf[0]
 	PutBuffer(buf)
 
-	got := GetBuffer(50)
-	if len(got) != 50 {
-		t.Fatalf("len = %d, want 50", len(got))
+	// A single Put->Get round trip can miss even without a bug: the race
+	// detector deliberately drops a fraction of sync.Pool.Put calls to
+	// surface wrong recycling assumptions, and a GC may clear the pool at
+	// any time. Retry instead — each miss re-Puts the buffer just obtained,
+	// so with independent per-Put drops the miss probability decays
+	// geometrically (4^-attempts) and a GC clear is recovered from at once.
+	for attempt := 0; attempt < 50; attempt++ {
+		got := GetBuffer(50)
+		if len(got) != 50 {
+			t.Fatalf("len = %d, want 50", len(got))
+		}
+		recycled := &got[0] == base
+		PutBuffer(got) // hand it back for the next attempt
+		if recycled {
+			return // the pool served the buffer back
+		}
+		base = &got[0]
 	}
-	if &got[0] != base {
-		t.Error("GetBuffer did not recycle the pooled buffer")
-	}
-	PutBuffer(got)
+	t.Error("GetBuffer did not recycle the pooled buffer in 50 attempts")
 }
 
 func TestPutBufferDropsForeignCapacities(t *testing.T) {

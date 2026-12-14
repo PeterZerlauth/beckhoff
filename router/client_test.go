@@ -170,3 +170,28 @@ func TestRunRegisterFailure(t *testing.T) {
 		t.Fatal("Run did not return after failed registration")
 	}
 }
+
+func TestHandleRegisterWriteLocalIdFailure(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	r := NewRouter()
+	r.localNetId = ams.NetId{192, 168, 1, 20, 1, 1}
+	c := NewClient(conn, r)
+
+	// The peer asks for the router's NetId and then disappears, so answering
+	// the request fails and handleRegister surfaces the error.
+	go func() {
+		var hdr [ams.TcpHeaderSize]byte
+		binary.LittleEndian.PutUint16(hdr[0:2], ams.AmsTcpCmdGetLocalId)
+		binary.LittleEndian.PutUint32(hdr[2:6], 0)
+		peer.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_, _ = peer.Write(hdr[:])
+		peer.Close()
+	}()
+
+	if err := c.handleRegister(); err == nil {
+		t.Error("handleRegister err = nil, want write failure answering GetLocalId")
+	}
+}

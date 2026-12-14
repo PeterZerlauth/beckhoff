@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -1498,5 +1499,327 @@ func TestSymbolUploadInfoError(t *testing.T) {
 
 	if err := <-errCh; err == nil {
 		t.Fatal("UploadSymbols err = nil, want error")
+	}
+}
+
+// TestSymbolInfoByNameErrors covers the response-validation failures of the
+// metadata lookup: a short body, an entry-length field that does not fit the
+// body, and a dead transport.
+func TestSymbolInfoByNameErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		respond func(t *testing.T, c *Client, peer net.Conn)
+	}{
+		{
+			name: "short body",
+			respond: func(t *testing.T, c *Client, peer net.Conn) {
+				errCh := make(chan error, 1)
+				go func() { _, err := c.SymbolInfoByName("MAIN.x"); errCh <- err }()
+
+				body := readRequestFrame(t, peer)
+				hdr, _ := ams.Decode(body[:ams.HeaderSize])
+				writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 4),
+					writeBody(uint32(ads.NoError)))
+				if err := <-errCh; err == nil {
+					t.Error("err = nil, want short-response error")
+				}
+			},
+		},
+		{
+			name: "invalid entry length",
+			respond: func(t *testing.T, c *Client, peer net.Conn) {
+				errCh := make(chan error, 1)
+				go func() { _, err := c.SymbolInfoByName("MAIN.x"); errCh <- err }()
+
+				body := readRequestFrame(t, peer)
+				hdr, _ := ams.Decode(body[:ams.HeaderSize])
+				// err(4) + length(4) claiming 1000 bytes, but only 2 follow.
+				respBody := append(append(le32(uint32(ads.NoError)), le32(1000)...), 1, 2)
+				writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(respBody)), respBody)
+				if err := <-errCh; err == nil {
+					t.Error("err = nil, want invalid-entry-length error")
+				}
+			},
+		},
+		{
+			name: "closed peer",
+			respond: func(t *testing.T, c *Client, peer net.Conn) {
+				peer.Close()
+				if _, err := c.SymbolInfoByName("MAIN.x"); err == nil {
+					t.Error("err = nil, want transport error")
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, peer := newPipeClient(t)
+			startReader(c)
+			tt.respond(t, c, peer)
+		})
+	}
+}
+
+// TestReadWriteByNameHandleError verifies that ReadByName/WriteByName surface
+// a handle-acquisition failure instead of proceeding with handle zero.
+func TestReadWriteByNameHandleError(t *testing.T) {
+	calls := []struct {
+		name string
+		call func(c *Client) error
+	}{
+		{"ReadByName", func(c *Client) error { return c.ReadByName("MAIN.x", make([]byte, 2)) }},
+		{"WriteByName", func(c *Client) error { return c.WriteByName("MAIN.x", []byte{1, 2}) }},
+		{"ReadWriteByName", func(c *Client) error { return c.ReadWriteByName("MAIN.x", make([]byte, 2), []byte{1}) }},
+	}
+	for _, tt := range calls {
+		t.Run(tt.name, func(t *testing.T) {
+			c, peer := newPipeClient(t)
+			startReader(c)
+
+			errCh := make(chan error, 1)
+			go func() { errCh <- tt.call(c) }()
+
+			body := readRequestFrame(t, peer)
+			hdr, _ := ams.Decode(body[:ams.HeaderSize])
+			if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+				t.Errorf("group = 0x%04X, want HNDBYNAME", got)
+			}
+			writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 4),
+				writeBody(uint32(ads.DeviceSymbolNotFound)))
+
+			err := <-errCh
+			var se *StatusError
+			if !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+				t.Errorf("err = %v, want StatusError{DeviceSymbolNotFound}", err)
+			}
+		})
+	}
+}
+
+// TestWriteStringByNameInfoError verifies that the by-name string write
+// propagates a metadata-lookup failure.
+func TestWriteStringByNameInfoError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.WriteStringByName("MAIN.x", "hi") }()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 4),
+		writeBody(uint32(ads.DeviceSymbolNotFound)))
+
+	var se *StatusError
+	if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("err = %v, want StatusError{DeviceSymbolNotFound}", err)
+	}
+}
+
+// TestUploadSymbolsErrors covers the two failure points of the upload flow:
+// a read error while fetching a blob chunk, and a blob that does not parse.
+func TestUploadSymbolsErrors(t *testing.T) {
+	blob := symbol.BuildEntries([]symbol.Symbol{
+		{Name: "MAIN.a", IndexGroup: 1, IndexOffset: 0, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
+	})
+
+	// answerInfo responds to the UPLOADINFO read with the given blob size.
+	answerInfo := func(t *testing.T, peer net.Conn, size uint32) *ams.Header {
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		infoBody := make([]byte, 12)
+		binary.LittleEndian.PutUint32(infoBody[0:4], 1) // symbol count
+		binary.LittleEndian.PutUint32(infoBody[4:8], size)
+		binary.LittleEndian.PutUint32(infoBody[8:12], symbol.Hash(blob))
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+12), readBody(0, infoBody))
+		return hdr
+	}
+
+	t.Run("chunk read error", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() { _, err := c.UploadSymbols(); errCh <- err }()
+
+		answerInfo(t, peer, uint32(len(blob)))
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 4),
+			writeBody(uint32(ads.DeviceNotFound)))
+
+		var se *StatusError
+		if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.DeviceNotFound {
+			t.Errorf("err = %v, want StatusError{DeviceNotFound}", err)
+		}
+	})
+
+	t.Run("invalid blob", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() { _, err := c.UploadSymbols(); errCh <- err }()
+
+		answerInfo(t, peer, uint32(len(blob)))
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		// The entry length field is intact but the name length inside the
+		// entry claims far more than the entry holds.
+		bad := append([]byte(nil), blob...)
+		binary.LittleEndian.PutUint16(bad[24:26], 100)
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(bad)), readBody(0, bad))
+
+		err := <-errCh
+		if err == nil {
+			t.Fatal("err = nil, want parse error")
+		}
+		if !strings.Contains(err.Error(), "symbolupload") {
+			t.Errorf("err = %v, want it wrapped with the symbolupload op", err)
+		}
+	})
+}
+
+// TestSymbolWriteStringNonStringType verifies that writing a Go string to a
+// non-string symbol fails at encoding time instead of sending garbage.
+func TestSymbolWriteStringNonStringType(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	symCh := make(chan *Symbol, 1)
+	go func() {
+		sym, err := c.NewSymbol("MAIN.nCounter")
+		if err == nil {
+			symCh <- sym
+		}
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	entry := symbolEntry("MAIN.nCounter", "UDINT", "", 1, 2, 4, ads.DtUInt32, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+	sym := <-symCh
+
+	// EncodeString refuses non-string types — no write request may follow.
+	if err := sym.WriteString("42"); err == nil {
+		t.Error("WriteString on a UDINT symbol err = nil, want error")
+	}
+	peer.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	tcp := make([]byte, ams.TcpHeaderSize)
+	if _, err := io.ReadFull(peer, tcp); err == nil {
+		t.Error("unexpected request after the encoding error")
+	}
+}
+
+// TestSymbolValueBitSizeZero covers the bit-symbol convention: Size 0 means
+// one bit, and Value() reads a single byte for it.
+func TestSymbolValueBitSizeZero(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	symCh := make(chan *Symbol, 1)
+	go func() {
+		sym, err := c.NewSymbol("MAIN.bFlag")
+		if err == nil {
+			symCh <- sym
+		}
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	// A bit symbol: BOOL with Size 0.
+	entry := symbolEntry("MAIN.bFlag", "BOOL", "", 1, 3, 0, ads.DtBit, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+	sym := <-symCh
+
+	// Value: HNDBYNAME -> handle, then a one-byte read of the value.
+	valCh := make(chan any, 1)
+	go func() {
+		v, err := sym.Value()
+		if err != nil {
+			t.Errorf("Value: %v", err)
+		}
+		valCh <- v
+	}()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(6)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdRead {
+		t.Errorf("CommandID = 0x%04X, want Read", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 1 {
+		t.Errorf("read length = %d, want 1 (bit symbols read one byte)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+1), readBody(0, []byte{1}))
+
+	if v := <-valCh; v != true {
+		t.Errorf("Value() = %v (%T), want true", v, v)
+	}
+}
+
+// TestSymbolHandleByNameErrors covers the handle-resolution failures: a dead
+// transport and a response whose handle field does not fit the body.
+func TestSymbolHandleByNameErrors(t *testing.T) {
+	t.Run("closed peer", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+		peer.Close()
+
+		if _, err := c.SymbolHandleByName("MAIN.x"); err == nil {
+			t.Error("SymbolHandleByName err = nil, want transport error")
+		}
+	})
+
+	t.Run("short body", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() {
+			h, err := c.SymbolHandleByName("MAIN.x")
+			errCh <- err
+			_ = h
+		}()
+
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		// err(4) + length(4) + handle — but the body stops before the handle.
+		writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+			readBody(uint32(ads.NoError), nil))
+		if err := <-errCh; err == nil {
+			t.Error("SymbolHandleByName err = nil, want short-response error")
+		}
+	})
+}
+
+// TestSymbolHandleByNameShortData covers the data-length validation of the
+// handle resolution: a body too short even for the length field must fail
+// in dataFrom rather than index past the body.
+func TestSymbolHandleByNameShortData(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		h, err := c.SymbolHandleByName("MAIN.x")
+		errCh <- err
+		_ = h
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	// Only the error field: not even the response length field follows.
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 4),
+		le32(uint32(ads.NoError)))
+	if err := <-errCh; err == nil {
+		t.Error("SymbolHandleByName err = nil, want short-response error")
 	}
 }
