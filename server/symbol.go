@@ -77,6 +77,13 @@ type SymbolicServer struct {
 	symHandles       map[uint32]*Symbol
 	nextSymbolHandle uint32
 
+	// rpcHandlers maps an RPC-method symbol (registered by AddRpcMethod
+	// under its "instance#method" name) to its handler. Guarded by rpcMu,
+	// which is always a leaf lock: writers take it under symMu, dispatch
+	// looks it up before taking the server lock.
+	rpcMu       sync.Mutex
+	rpcHandlers map[*Symbol]RpcMethodHandler
+
 	// handleNotifs maps a symbol handle to the device-notification handles
 	// registered on it (AddDeviceNotification on ADSIGRP_SYM_VALBYHND — how
 	// the official client subscribes to a symbol path), guarded by symMu.
@@ -103,6 +110,7 @@ func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 		symbols:      make(map[string]*Symbol),
 		symHandles:   make(map[uint32]*Symbol),
 		handleNotifs: make(map[uint32][]uint32),
+		rpcHandlers:  make(map[*Symbol]RpcMethodHandler),
 	}
 
 	// Serve the synthetic symbol-version index group (ADSIGRP_SYM_VERSION)
@@ -355,9 +363,15 @@ func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, le
 	p := beginFrame(out, header, ads.CmdRead, 8+int(length))
 	data := p[8:]
 
+	// An RPC method read (no write data) is a call with empty in-parameters;
+	// the handler fills the response buffer with the out data.
+	rpc := ss.rpcHandlerFor(sym)
+
 	ss.mu.RLock()
 	var err ads.ErrorCode
 	switch {
+	case rpc != nil:
+		err = rpc(data, nil)
 	case ss.OnReadSymbol != nil:
 		err = ss.OnReadSymbol(*sym, data)
 	case ss.OnRead != nil:
@@ -379,9 +393,15 @@ func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle ui
 		return buildWriteResponse(header, ads.DeviceInvalidOffset)
 	}
 
+	// A plain write to an RPC method is a call with no out buffer to fill;
+	// the handler sees the write data and a nil response buffer.
+	rpc := ss.rpcHandlerFor(sym)
+
 	ss.mu.Lock()
 	var err ads.ErrorCode
 	switch {
+	case rpc != nil:
+		err = rpc(nil, data)
 	case ss.OnWriteSymbol != nil:
 		err = ss.OnWriteSymbol(*sym, data)
 	case ss.OnWrite != nil:
@@ -403,7 +423,9 @@ func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle ui
 // ADSIGRP_SYM_VALBYHND (indexOffset = handle): it writes writeData and reads
 // the result into readLen bytes. This is the wire command the C#
 // TcAdsClient.ReadWrite(variableHandle, ...) sends and that PLC method calls
-// (TcRpcEnable) use.
+// (TcRpcEnable) use — an RPC method registered via AddRpcMethod is served
+// here: writeData carries the marshalled in-parameters, readBuf is filled
+// with the marshalled out-parameters + return value.
 func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handle, readLen uint32, writeData []byte) []byte {
 	sym, ok := ss.lookupHandle(handle)
 	if !ok {
@@ -419,9 +441,14 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 	p := beginFrame(out, header, ads.CmdReadWrite, 8+int(readLen))
 	readBuf := p[8:]
 
+	// Per-symbol RPC handlers take precedence over the global hooks.
+	rpc := ss.rpcHandlerFor(sym)
+
 	ss.mu.Lock()
 	var err ads.ErrorCode
 	switch {
+	case rpc != nil:
+		err = rpc(readBuf, writeData)
 	case ss.OnReadWriteSymbol != nil:
 		err = ss.OnReadWriteSymbol(*sym, readBuf, writeData)
 	default:
@@ -597,6 +624,53 @@ func (ss *SymbolicServer) AddSymbol(sym Symbol) {
 	ss.bumpSymbolVersion()
 }
 
+// RpcMethodHandler serves an RPC (PLC method) call. The client addresses the
+// method by its access path ("instance#method"); the call arrives as a
+// Read/Write command on the method's value handle — exactly how the official
+// C# AdsClient.InvokeRpcMethod reaches a TcRpcEnable method. readBuf must be
+// filled with the response (the marshalled out-parameters + return value; it
+// is nil for a plain write), writeData carries the request (the marshalled
+// in-parameters; empty for a plain read). Return an ads.ErrorCode to fail
+// the call. This module has no type system, so the parameter layout is
+// application-defined on both ends.
+type RpcMethodHandler func(readBuf, writeData []byte) ads.ErrorCode
+
+// AddRpcMethod registers an RPC method (a PLC method marked TcRpcEnable on a
+// real controller) under the official access path "<instancePath>#<methodName>".
+// It is handled exactly like a symbol call: the name resolves through
+// ADSIGRP_SYM_HNDBYNAME like any other symbol, and the Read/Write command on
+// ADSIGRP_SYM_VALBYHND — what client.InvokeRpcMethod and the official
+// InvokeRpcMethod send — is served by handler. The method appears in symbol
+// uploads with DataType ADST_BIGTYPE and no raw address (IndexGroup/
+// IndexOffset 0): an RPC method is a call entry point, not a data location,
+// and device notifications on it are not supported.
+func (ss *SymbolicServer) AddRpcMethod(instancePath, methodName string, handler RpcMethodHandler) {
+	sym := Symbol{
+		Name:     instancePath + "#" + methodName,
+		DataType: ads.DtBigType,
+		Type:     "RPC",
+		Comment:  "RPC method " + methodName,
+	}
+
+	ss.symMu.Lock()
+	ss.symbols[sym.Name] = &sym
+	ss.rpcMu.Lock()
+	ss.rpcHandlers[&sym] = handler
+	ss.rpcMu.Unlock()
+	ss.symMu.Unlock()
+
+	ss.bumpSymbolVersion()
+}
+
+// rpcHandlerFor returns the RPC handler registered for a symbol, or nil.
+// rpcMu is a leaf lock: it is taken alone here and under symMu by the table
+// writers, so it cannot deadlock against the server lock.
+func (ss *SymbolicServer) rpcHandlerFor(sym *Symbol) RpcMethodHandler {
+	ss.rpcMu.Lock()
+	defer ss.rpcMu.Unlock()
+	return ss.rpcHandlers[sym]
+}
+
 // RemoveSymbol deletes the symbol with the given name and releases any
 // outstanding handles for it, tearing down the device notifications registered
 // on those handles. It bumps the symbol version (ADSIGRP_SYM_VERSION) when the
@@ -609,6 +683,9 @@ func (ss *SymbolicServer) RemoveSymbol(name string) bool {
 		return false
 	}
 	delete(ss.symbols, name)
+	ss.rpcMu.Lock()
+	delete(ss.rpcHandlers, sym)
+	ss.rpcMu.Unlock()
 	var freed []uint32
 	for h, s := range ss.symHandles {
 		if s == sym {
@@ -636,6 +713,9 @@ func (ss *SymbolicServer) ClearSymbols() {
 	}
 	ss.symbols = make(map[string]*Symbol)
 	ss.symHandles = make(map[uint32]*Symbol)
+	ss.rpcMu.Lock()
+	ss.rpcHandlers = make(map[*Symbol]RpcMethodHandler)
+	ss.rpcMu.Unlock()
 	ss.symMu.Unlock()
 
 	ss.bumpSymbolVersion()

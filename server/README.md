@@ -230,3 +230,35 @@ serve symbol commands; use `SymbolicServer` when you need name-based access.
 
 The client-side helpers for all of this (symbol discovery, read/write by name,
 typed value reads) are documented in the [client README](../client/README.md).
+
+## RPC methods
+
+`SymbolicServer` can serve PLC method calls (methods marked `TcRpcEnable` in
+TwinCAT): `AddRpcMethod` registers a method under the official access path
+`<instancePath>#<methodName>`. The method is a regular symbol as far as the
+wire is concerned — `ADSIGRP_SYM_HNDBYNAME` resolves the access path like any
+other name, and the `Read/Write` command on `ADSIGRP_SYM_VALBYHND` (the
+command the official `InvokeRpcMethod` sends) is served by the handler: the
+write data carries the marshalled in-parameters, the response buffer is
+filled with the marshalled out-parameters + return value.
+
+```go
+srv.AddRpcMethod("MAIN", "M_Add", func(readBuf, writeData []byte) ads.ErrorCode {
+    if len(writeData) < 8 || len(readBuf) < 4 {
+        return ads.DeviceInvalidSize
+    }
+    a := binary.LittleEndian.Uint32(writeData[0:4])
+    b := binary.LittleEndian.Uint32(writeData[4:8])
+    binary.LittleEndian.PutUint32(readBuf, a+b)
+    return ads.NoError
+})
+```
+
+This module has no type system, so the parameter layout is
+application-defined on both ends: size the buffers for the method's
+signature and marshal the bytes yourself (the same bytes a client passes to
+`InvokeRpcMethod`). A plain read or write on the method's handle dispatches
+to the handler as well (empty in-parameters / nil response buffer). The
+method appears in symbol uploads as an opaque `ADST_BIGTYPE` entry named
+`MAIN#M_Add` with no raw address; device notifications on RPC methods are
+not supported.

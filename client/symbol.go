@@ -235,6 +235,30 @@ func (c *Client) ReadWriteByName(name string, readBuf, writeData []byte) error {
 	return c.byName(name, func(h uint32) error { return c.ReadWriteByHandle(h, readBuf, writeData) })
 }
 
+// InvokeRpcMethod invokes an RPC method (a PLC method call, the Go
+// counterpart of the C# AdsClient.InvokeRpcMethod). The method is addressed
+// by the official RPC access path "<symbolPath>#<methodName>" — the name a
+// TcRpcEnable method carries in the symbol table. The path is resolved to a
+// variable handle through the cached-handle flow of ReadByName/WriteByName,
+// and the call itself is a Read/Write command on ADSIGRP_SYM_VALBYHND — the
+// same wire command the official client sends.
+//
+// writeData carries the marshalled in-parameters; readBuf is filled with the
+// marshalled out-parameters + return value. This module has no type system,
+// so the parameter layout is application-defined on both ends: size readBuf
+// for the method's signature, and marshal/unmarshal the bytes accordingly.
+// On the server side, server.SymbolicServer.AddRpcMethod registers the
+// matching "instance#method" entry.
+func (c *Client) InvokeRpcMethod(symbolPath, methodName string, readBuf, writeData []byte) error {
+	if symbolPath == "" {
+		return errors.New("ads client: InvokeRpcMethod: empty symbol path")
+	}
+	if methodName == "" {
+		return errors.New("ads client: InvokeRpcMethod: empty method name")
+	}
+	return c.ReadWriteByName(symbolPath+"#"+methodName, readBuf, writeData)
+}
+
 // ReadByNameAny reads a symbol's value by name into a new buffer of the given
 // size.
 func (c *Client) ReadByNameAny(name string, size int) ([]byte, error) {

@@ -240,3 +240,29 @@ marshalling in both directions (`DecodeValue` / `EncodeString`,
 between client and server.
 
 Symbol names are matched exactly (case-sensitive).
+
+## RPC method invocation
+
+`InvokeRpcMethod` invokes a PLC method (the Go counterpart of the C#
+`AdsClient.InvokeRpcMethod`). The method is addressed by the official RPC
+access path `<symbolPath>#<methodName>` — the name a `TcRpcEnable` method
+carries in the symbol table. The path resolves to a variable handle through
+the cached-handle flow, and the call is a `Read/Write` command on
+`ADSIGRP_SYM_VALBYHND` — the same wire commands the official client sends:
+
+```go
+// M_Add(a, b int32) int32 — layout application-defined (no type system).
+in := make([]byte, 8)
+binary.LittleEndian.PutUint32(in[0:4], 20)
+binary.LittleEndian.PutUint32(in[4:8], 22)
+out := make([]byte, 4)
+if err := c.InvokeRpcMethod("MAIN", "M_Add", out, in); err != nil {
+    return err
+}
+sum := binary.LittleEndian.Uint32(out) // 42
+```
+
+`writeData` carries the marshalled in-parameters; `readBuf` must be sized
+for the method's signature and is filled with the marshalled out-parameters +
+return value. The server side registers matching methods with
+`SymbolicServer.AddRpcMethod` (see the [server README](../server/README.md)).

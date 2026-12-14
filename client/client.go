@@ -26,8 +26,10 @@
 //     server pushes samples (command 0x0008) on value change or on a cycle,
 //     and the handler runs on the client's reader goroutine.
 //
-// Not implemented: InvokeRpcMethod (the C# PLC method-call API;
-// ReadWriteByName sends the same wire command).
+// InvokeRpcMethod implements the C# PLC method-call API: the method is
+// addressed by the official access path "symbolPath#methodName" and called
+// with a Read/Write command on ADSIGRP_SYM_VALBYHND (see the method for the
+// marshalling contract).
 package client
 
 import (

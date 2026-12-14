@@ -1526,3 +1526,75 @@ func TestStructSymbolEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+// TestRpcMethodRoundTrip exercises the RPC method flow end to end through
+// the router: the official access path "MAIN#M_Add" resolves like any symbol
+// name, the call itself is a Read/Write command on the method's value handle,
+// and the handler's response comes back as the call result.
+func TestRpcMethodRoundTrip(t *testing.T) {
+	startRouter(t)
+	ss := startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	// M_Add: two int32 in-parameters, their sum as the return value.
+	ss.AddRpcMethod("MAIN", "M_Add", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(writeData) < 8 {
+			return ads.DeviceInvalidSize
+		}
+		if len(readBuf) < 4 {
+			return ads.DeviceInvalidSize
+		}
+		sum := binary.LittleEndian.Uint32(writeData[0:4]) + binary.LittleEndian.Uint32(writeData[4:8])
+		binary.LittleEndian.PutUint32(readBuf, sum)
+		return ads.NoError
+	})
+
+	c := connectClient(t, serverPort1)
+
+	t.Run("Invoke", func(t *testing.T) {
+		in := make([]byte, 8)
+		binary.LittleEndian.PutUint32(in[0:4], 20)
+		binary.LittleEndian.PutUint32(in[4:8], 22)
+		out := make([]byte, 4)
+		if err := c.InvokeRpcMethod("MAIN", "M_Add", out, in); err != nil {
+			t.Fatalf("InvokeRpcMethod: %v", err)
+		}
+		if got := binary.LittleEndian.Uint32(out); got != 42 {
+			t.Errorf("M_Add(20, 22) = %d, want 42", got)
+		}
+	})
+
+	// The second call serves from the cached handle — same result.
+	t.Run("InvokeCachedHandle", func(t *testing.T) {
+		in := make([]byte, 8)
+		binary.LittleEndian.PutUint32(in[0:4], 100)
+		binary.LittleEndian.PutUint32(in[4:8], 200)
+		out := make([]byte, 4)
+		if err := c.InvokeRpcMethod("MAIN", "M_Add", out, in); err != nil {
+			t.Fatalf("InvokeRpcMethod (cached): %v", err)
+		}
+		if got := binary.LittleEndian.Uint32(out); got != 300 {
+			t.Errorf("M_Add(100, 200) = %d, want 300", got)
+		}
+	})
+
+	t.Run("UnknownMethod", func(t *testing.T) {
+		err := c.InvokeRpcMethod("MAIN", "Nope", make([]byte, 4), nil)
+		var se *client.StatusError
+		if !errors.As(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+			t.Errorf("err = %v, want StatusError DeviceSymbolNotFound", err)
+		}
+	})
+
+	t.Run("MethodInSymbolTable", func(t *testing.T) {
+		info, err := c.SymbolInfoByName("MAIN#M_Add")
+		if err != nil {
+			t.Fatalf("SymbolInfoByName: %v", err)
+		}
+		if info.Name != "MAIN#M_Add" {
+			t.Errorf("Name = %q, want MAIN#M_Add", info.Name)
+		}
+		if info.DataType != ads.DtBigType || info.Type != "RPC" {
+			t.Errorf("symbol = %+v, want an opaque RPC entry", info)
+		}
+	})
+}

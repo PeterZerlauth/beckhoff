@@ -2204,3 +2204,120 @@ func TestSymbolHandleByNameShortData(t *testing.T) {
 		t.Error("SymbolHandleByName err = nil, want short-response error")
 	}
 }
+
+/* ===================== RPC METHOD INVOCATION ===================== */
+
+// TestInvokeRpcMethodRequest drives the official RPC wire flow: the access
+// path "MAIN#M_Add" is resolved via ADSIGRP_SYM_HNDBYNAME, then the call
+// itself is a Read/Write command on ADSIGRP_SYM_VALBYHND — the same two
+// commands the official C# InvokeRpcMethod sends. The second call must reuse
+// the cached handle (no second HNDBYNAME).
+func TestInvokeRpcMethodRequest(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	readBuf := make([]byte, 4)
+	writeData := make([]byte, 8)
+	binary.LittleEndian.PutUint32(writeData[0:4], 3)
+	binary.LittleEndian.PutUint32(writeData[4:8], 4)
+
+	type result struct{ err error }
+	resCh := make(chan result, 1)
+	go func() {
+		resCh <- result{c.InvokeRpcMethod("MAIN", "M_Add", readBuf, writeData)}
+	}()
+
+	// First request: HNDBYNAME on the access path "MAIN#M_Add".
+	body := readRequestFrame(t, peer)
+	hdr, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if hdr.CommandID != ads.CmdReadWrite {
+		t.Fatalf("CommandID = 0x%04X, want CmdReadWrite", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_HNDBYNAME", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4 {
+		t.Errorf("read length = %d, want 4 (handle size)", got)
+	}
+	if got := symbol.NameFromRequest(req[16:]); got != "MAIN#M_Add" {
+		t.Errorf("access path = %q, want MAIN#M_Add", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(42)))
+
+	// Second request: Read/Write on VALBYHND with the returned handle.
+	body = readRequestFrame(t, peer)
+	hdr, err = ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 42 {
+		t.Errorf("index offset = %d, want the resolved handle 42", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4 {
+		t.Errorf("read length = %d, want 4", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != 8 {
+		t.Errorf("write length = %d, want 8", got)
+	}
+	if binary.LittleEndian.Uint32(req[16:20]) != 3 || binary.LittleEndian.Uint32(req[20:24]) != 4 {
+		t.Error("write data does not carry the in-parameters")
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("InvokeRpcMethod: %v", res.err)
+	}
+	if got := binary.LittleEndian.Uint32(readBuf); got != 7 {
+		t.Errorf("readBuf = %d, want the return value 7", got)
+	}
+
+	// Second call: the cached handle skips HNDBYNAME — a single
+	// Read/Write command on VALBYHND.
+	resCh = make(chan result, 1)
+	go func() {
+		resCh <- result{c.InvokeRpcMethod("MAIN", "M_Add", readBuf, writeData)}
+	}()
+	body = readRequestFrame(t, peer)
+	hdr, err = ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("cached call index group = 0x%04X, want ADSIGRP_SYM_VALBYHND (no HNDBYNAME)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+	if res := <-resCh; res.err != nil {
+		t.Fatalf("cached InvokeRpcMethod: %v", res.err)
+	}
+}
+
+// TestInvokeRpcMethodValidation checks the argument validation: empty symbol
+// path or method name are rejected without sending anything.
+func TestInvokeRpcMethodValidation(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	if err := c.InvokeRpcMethod("", "M_Add", nil, nil); err == nil {
+		t.Error("empty symbol path: err = nil, want an error")
+	}
+	if err := c.InvokeRpcMethod("MAIN", "", nil, nil); err == nil {
+		t.Error("empty method name: err = nil, want an error")
+	}
+
+	// Nothing must have reached the wire.
+	_ = peer.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	var tcp [ams.TcpHeaderSize]byte
+	if _, err := io.ReadFull(peer, tcp[:]); err == nil {
+		t.Error("validation error still sent a request")
+	}
+}

@@ -28,6 +28,9 @@ reach the Go server.
   * Named symbol access via `SymbolicServer` (handle-by-name,
     value-by-handle, symbol-table upload, symbol-version watch, symbol-path
     device notifications — served by the symbol callbacks when set)
+  * RPC method calls (`AddRpcMethod`): PLC methods (`TcRpcEnable`) addressed
+    by the official `instance#method` access path, served through the
+    symbol machinery
   * Structured logging — quiet by default (WARN+ to stderr, nothing on disk);
     set `BECKHOFF_ADS_LOG_DIR` / `BECKHOFF_ADS_LOG_LEVEL` to enable file
     logging and change the level
@@ -37,6 +40,9 @@ reach the Go server.
   * Device notifications with typed delivery
   * Symbol discovery, read/write by name, typed value reads, symbol-version
     watch
+  * RPC method invocation (`InvokeRpcMethod`): the official
+    `AdsClient.InvokeRpcMethod` flow — `instance#method` access path,
+    Read/Write command on the method's value handle
 * Router ([details](router/README.md)):
   * Configuration via the official `appsettings.json` schema — the same file
     works with the official Beckhoff router and this one
@@ -94,9 +100,11 @@ test-binary compilation) for environments without a Windows host.
 * **No ADS type system**: symbols are flat name → address records. Structs,
   arrays and enums are not described to clients (their values come back as
   opaque raw bytes), and nested instance paths (`MAIN.myStruct.name`,
-  `MAIN.myArray[0]`) cannot be addressed.
-* **No RPC method invocation** (`InvokeRpcMethod`); PLC method calls can only
-  be emulated with Read/Write on `ADSIGRP_SYM_VALBYHND`.
+  `MAIN.myArray[0]`) cannot be addressed. RPC method calls
+  (`InvokeRpcMethod` / `AddRpcMethod`) work at the raw-byte level — the
+  official access path (`instance#method`) and wire command are implemented,
+  but the parameter layout is application-defined until the type system
+  lands.
 * **ADS router for standalone operation on linux** is experimental.
 * **Notification delivery jitter (client)**: under cyclic push load the Go
   client shows ~0.4 ms inter-arrival jitter at 100 Hz (~0.13 ms at 1 kHz),
@@ -115,7 +123,9 @@ Contributions are welcome and appreciated — especially since this is an experi
 
 - Improve protocol compatibility with TwinCAT ADS: the ADS type system
   (data-type upload, struct/array/enum description, nested instance paths)
-  and RPC method invocation are the biggest open gaps — see Known limitations
+  is the biggest open gap — RPC method invocation works at the raw-byte
+  level and would benefit from typed marshalling once the type system
+  lands — see Known limitations
 - Harden the experimental Linux/standalone AMS router toward production use
 - Implement the remaining symbol features: symbol download (client → server)
   and SUMUP reads

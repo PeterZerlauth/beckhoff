@@ -906,3 +906,187 @@ func TestSymbolicServerSymbolUploadEmpty(t *testing.T) {
 		t.Errorf("ParseEntries(empty) = %v, %v, want nil, nil", syms, err)
 	}
 }
+
+/* ===================== RPC METHOD INVOCATION ===================== */
+
+// TestSymbolicServerRpcMethod exercises the full RPC flow the official
+// client uses: HNDBYNAME on the "instance#method" access path, then a
+// Read/Write command on the method's value handle. The handler receives the
+// write data (in-parameters) and fills the response buffer (out-parameters +
+// return value); plain reads and writes dispatch to it as well.
+func TestSymbolicServerRpcMethod(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+
+	// The global hooks must not run for an RPC symbol: the per-method
+	// handler takes precedence.
+	ss.OnReadSymbol = func(sym server.Symbol, buf []byte) ads.ErrorCode {
+		t.Errorf("OnReadSymbol should not be called for RPC symbol %q", sym.Name)
+		return ads.NoError
+	}
+	ss.OnWriteSymbol = func(sym server.Symbol, data []byte) ads.ErrorCode {
+		t.Errorf("OnWriteSymbol should not be called for RPC symbol %q", sym.Name)
+		return ads.NoError
+	}
+	ss.OnReadWriteSymbol = func(sym server.Symbol, readBuf, writeData []byte) ads.ErrorCode {
+		t.Errorf("OnReadWriteSymbol should not be called for RPC symbol %q", sym.Name)
+		return ads.NoError
+	}
+
+	// M_Add: two int32 in, their sum out.
+	var lastIn []byte
+	var readCalls, writeCalls int
+	ss.AddRpcMethod("MAIN", "M_Add", func(readBuf, writeData []byte) ads.ErrorCode {
+		lastIn = append([]byte(nil), writeData...)
+		if len(writeData) < 8 {
+			return ads.DeviceInvalidSize
+		}
+		a := binary.LittleEndian.Uint32(writeData[0:4])
+		b := binary.LittleEndian.Uint32(writeData[4:8])
+		binary.LittleEndian.PutUint32(readBuf, a+b)
+		return ads.NoError
+	})
+	ss.AddRpcMethod("MAIN", "M_Status", func(readBuf, writeData []byte) ads.ErrorCode {
+		readCalls++
+		if writeData != nil && len(writeData) > 0 {
+			t.Errorf("plain read should deliver empty write data, got % X", writeData)
+		}
+		readBuf[0] = 42
+		return ads.NoError
+	})
+	ss.AddRpcMethod("MAIN", "M_Reset", func(readBuf, writeData []byte) ads.ErrorCode {
+		writeCalls++
+		if readBuf != nil {
+			t.Error("plain write should deliver a nil read buffer")
+		}
+		return ads.NoError
+	})
+	ss.AddRpcMethod("MAIN", "M_Fail", func(readBuf, writeData []byte) ads.ErrorCode {
+		return ads.DeviceInvalidAccess
+	})
+
+	// Resolve the access path like any symbol name.
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN#M_Add"))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("HNDBYNAME result = 0x%04X, want NoError", got)
+	}
+	h := binary.LittleEndian.Uint32(body[8:12])
+	if h == 0 {
+		t.Fatal("handle = 0, want a non-zero handle")
+	}
+
+	// Read/Write on the method handle: 3 + 4 = 7.
+	in := make([]byte, 8)
+	binary.LittleEndian.PutUint32(in[0:4], 3)
+	binary.LittleEndian.PutUint32(in[4:8], 4)
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
+		rwPayload(ads.IgrpSymValueByHandle, h, 4, in)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("RPC result = 0x%04X, want NoError", got)
+	}
+	if got := binary.LittleEndian.Uint32(body[8:12]); got != 7 {
+		t.Errorf("RPC return value = %d, want 7", got)
+	}
+	if len(lastIn) != 8 || binary.LittleEndian.Uint32(lastIn) != 3 {
+		t.Errorf("handler writeData = % X, want 03 00 00 00 04 00 00 00", lastIn)
+	}
+
+	// A handler error propagates as the response code.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3,
+		rwPayload(ads.IgrpSymValueByHandle, h, 4, in)))
+	_ = body // covered by M_Fail below with a dedicated handle
+
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 4,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN#M_Fail"))))
+	hFail := binary.LittleEndian.Uint32(body[8:12])
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 5,
+		rwPayload(ads.IgrpSymValueByHandle, hFail, 4, in)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidAccess) {
+		t.Errorf("failing handler result = 0x%04X, want DeviceInvalidAccess", got)
+	}
+
+	// Plain read: the handler is called with empty write data.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 6,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN#M_Status"))))
+	hStatus := binary.LittleEndian.Uint32(body[8:12])
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 7,
+		rPayload(ads.IgrpSymValueByHandle, hStatus, 1)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("plain read result = 0x%04X, want NoError", got)
+	}
+	if body[8] != 42 {
+		t.Errorf("plain read data = %d, want 42", body[8])
+	}
+	if readCalls != 1 {
+		t.Errorf("M_Status handler calls = %d, want 1", readCalls)
+	}
+
+	// Plain write: the handler is called with a nil read buffer.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 8,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN#M_Reset"))))
+	hReset := binary.LittleEndian.Uint32(body[8:12])
+	_, body = handleSym(t, ss, buildReq(ads.CmdWrite, 9,
+		wPayload(ads.IgrpSymValueByHandle, hReset, []byte{0x01})))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Errorf("plain write result = 0x%04X, want NoError", got)
+	}
+	if writeCalls != 1 {
+		t.Errorf("M_Reset handler calls = %d, want 1", writeCalls)
+	}
+
+	// Unknown method: DeviceSymbolNotFound, like any unknown name.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 10,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN#Nope"))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceSymbolNotFound) {
+		t.Errorf("unknown method result = 0x%04X, want DeviceSymbolNotFound", got)
+	}
+
+	// The method appears in the symbol table as an opaque RPC entry.
+	found := false
+	for _, sym := range ss.Symbols() {
+		if sym.Name == "MAIN#M_Add" {
+			found = true
+			if sym.DataType != ads.DtBigType || sym.Type != "RPC" {
+				t.Errorf("RPC symbol = %+v, want DataType DtBigType, Type RPC", sym)
+			}
+			if sym.IndexGroup != 0 || sym.IndexOffset != 0 {
+				t.Errorf("RPC symbol address = (%d,%d), want the (0,0) sentinel", sym.IndexGroup, sym.IndexOffset)
+			}
+		}
+	}
+	if !found {
+		t.Error("MAIN#M_Add missing from the symbol table")
+	}
+}
+
+// TestSymbolicServerRemoveRpcMethod checks that removing (or clearing) the
+// symbol table also drops the RPC handler: the access path no longer
+// resolves afterwards.
+func TestSymbolicServerRemoveRpcMethod(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+	ss.AddRpcMethod("MAIN", "M_Add", func(readBuf, writeData []byte) ads.ErrorCode {
+		t.Error("handler must not run after the method was removed")
+		return ads.NoError
+	})
+
+	if !ss.RemoveSymbol("MAIN#M_Add") {
+		t.Fatal("RemoveSymbol(MAIN#M_Add) = false, want true")
+	}
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN#M_Add"))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceSymbolNotFound) {
+		t.Errorf("removed method result = 0x%04X, want DeviceSymbolNotFound", got)
+	}
+
+	// ClearSymbols drops the remaining handlers too.
+	ss.AddRpcMethod("MAIN", "M_Other", func(readBuf, writeData []byte) ads.ErrorCode {
+		t.Error("handler must not run after ClearSymbols")
+		return ads.NoError
+	})
+	ss.ClearSymbols()
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN#M_Other"))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceSymbolNotFound) {
+		t.Errorf("cleared method result = 0x%04X, want DeviceSymbolNotFound", got)
+	}
+}
