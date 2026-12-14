@@ -1275,6 +1275,59 @@ func TestSymbolUploadEndToEnd(t *testing.T) {
 	}
 }
 
+// TestSubscribeAllEndToEnd covers the bulk subscription helper over the
+// full stack: SubscribeAll registers an on-change notification for every
+// symbol of the table, a write to one symbol pushes exactly that symbol's
+// sample, and UnsubscribeAll tears the whole set down.
+func TestSubscribeAllEndToEnd(t *testing.T) {
+	startRouter(t)
+	startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	notes := make(chan client.DeviceNotification, 16)
+	handles, err := c.SubscribeAll(ads.AdsTransServerOnCha, 0, 0,
+		func(n client.DeviceNotification) { notes <- n })
+	if err != nil {
+		t.Fatalf("SubscribeAll: %v", err)
+	}
+	// The fixture table has four symbols, none of them RPC entries.
+	if len(handles) != 4 {
+		t.Fatalf("registered %d notifications, want 4", len(handles))
+	}
+
+	// Handle order follows the upload order (sorted by name):
+	// MAIN.nCounter, MAIN.nTrigger, MAIN.nValue, MAIN.sGreeting — so the
+	// notification for MAIN.nTrigger is handles[1].
+	if err := c.WriteByName("MAIN.nTrigger", []byte{0x2A, 0x00}); err != nil {
+		t.Fatalf("WriteByName(MAIN.nTrigger): %v", err)
+	}
+	select {
+	case n := <-notes:
+		if n.Handle != handles[1] {
+			t.Errorf("pushed handle = %d, want %d (MAIN.nTrigger's)", n.Handle, handles[1])
+		}
+		if len(n.Data) < 2 || binary.LittleEndian.Uint16(n.Data) != 0x2A {
+			t.Errorf("sample = % X, want 2A 00", n.Data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after write")
+	}
+
+	// UnsubscribeAll stops the whole set: a further write pushes nothing.
+	if err := c.UnsubscribeAll(handles); err != nil {
+		t.Fatalf("UnsubscribeAll: %v", err)
+	}
+	if err := c.WriteByName("MAIN.nTrigger", []byte{0x2B, 0x00}); err != nil {
+		t.Fatalf("WriteByName after unsubscribe: %v", err)
+	}
+	select {
+	case n := <-notes:
+		t.Fatalf("notification after UnsubscribeAll: handle %d", n.Handle)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
 // TestSymbolDownloadEndToEnd covers the symbol-table migration story: a
 // table uploaded from one server is downloaded into another (the Go-stack
 // ADSIGRP_SYM_DOWNLOAD counterpart of UploadSymbols). The downloaded records

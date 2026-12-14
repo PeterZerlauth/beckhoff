@@ -131,6 +131,14 @@ Notes:
   change detection (measured: 4 pushes for 3 writes), and a push can arrive
   before the triggering write's response returns. The Go server pushes
   exactly once per change.
+* **Bulk subscriptions**: `SubscribeAll(mode, maxDelay, cycleTime, handler)`
+  enumerates the server's symbol table and registers one notification per
+  symbol (raw address, one round trip each), skipping RPC method entries;
+  `UnsubscribeAll(handles)` tears the set down. A registration failure
+  midway rolls the whole set back. Raw-address registration targets Go
+  servers — official servers reject notifications on a symbol's raw data
+  area, so subscribe per symbol with `AddDeviceNotificationByName` against
+  those.
 * **Delivery jitter**: under cyclic push load the Go client shows ~0.4 ms
   inter-arrival jitter at 100 Hz (~0.13 ms at 1 kHz), while the official C#
   client measures ~0.5 µs against the same server. This is the Go runtime's

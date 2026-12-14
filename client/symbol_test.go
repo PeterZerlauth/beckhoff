@@ -2479,3 +2479,189 @@ func TestSymbolDownloadServerError(t *testing.T) {
 		t.Errorf("err = %v, want StatusError DeviceInvalidData", err)
 	}
 }
+
+// TestSubscribeAllRequest covers the bulk subscription helper: the table is
+// enumerated with the upload flow, then one AddDeviceNotification is
+// registered per symbol (raw address, size from the record), skipping the
+// RPC method entries.
+func TestSubscribeAllRequest(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	blob := symbol.BuildEntries([]symbol.Symbol{
+		{Name: "MAIN.a", IndexGroup: 1, IndexOffset: 0, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
+		{Name: "FB#M_Add", DataType: ads.DtBigType, Type: "RPC"}, // RPC entry: (0,0)
+		{Name: "MAIN.flag", IndexGroup: 1, IndexOffset: 8, Size: 0, DataType: ads.DtBit, Type: "BOOL"},
+	})
+
+	type result struct {
+		handles []uint32
+		err     error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		handles, err := c.SubscribeAll(ads.AdsTransServerOnCha, 50*time.Millisecond, 0,
+			func(DeviceNotification) {})
+		resCh <- result{handles, err}
+	}()
+
+	// Step 1: UPLOADINFO.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize:][:4]); got != ads.IgrpSymUploadInfo {
+		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO", got)
+	}
+	infoBody := make([]byte, 8)
+	binary.LittleEndian.PutUint32(infoBody[0:4], 3)
+	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 16), readBody(0, infoBody))
+
+	// Step 2: UPLOAD.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(blob)), readBody(0, blob))
+
+	// Step 3: MAIN.a — raw address (1,0), length 4, ONCHA, 50 ms max delay.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdAddNotification {
+		t.Fatalf("step 3 command = 0x%04X, want AddNotification", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if g := binary.LittleEndian.Uint32(req[0:4]); g != 1 {
+		t.Errorf("step 3 group = %d, want 1", g)
+	}
+	if g := binary.LittleEndian.Uint32(req[4:8]); g != 0 {
+		t.Errorf("step 3 offset = %d, want 0", g)
+	}
+	if g := binary.LittleEndian.Uint32(req[8:12]); g != 4 {
+		t.Errorf("step 3 length = %d, want 4", g)
+	}
+	if m := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16])); m != ads.AdsTransServerOnCha {
+		t.Errorf("step 3 mode = %d, want ONCHA", m)
+	}
+	if g := binary.LittleEndian.Uint32(req[16:20]); g != 500000 {
+		t.Errorf("step 3 max delay = %d ticks, want 500000 (50 ms)", g)
+	}
+	respBody := append(le32(uint32(ads.NoError)), le32(42)...)
+	writeResponse(t, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, len(respBody)), respBody)
+
+	// Step 4: MAIN.flag — the RPC entry in between is skipped; the bit
+	// symbol registers with length 1 (the smallest meaningful sample).
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdAddNotification {
+		t.Fatalf("step 4 command = 0x%04X, want AddNotification", hdr.CommandID)
+	}
+	req = body[ams.HeaderSize:]
+	if g := binary.LittleEndian.Uint32(req[0:4]); g != 1 {
+		t.Errorf("step 4 group = %d, want 1", g)
+	}
+	if g := binary.LittleEndian.Uint32(req[4:8]); g != 8 {
+		t.Errorf("step 4 offset = %d, want 8", g)
+	}
+	if g := binary.LittleEndian.Uint32(req[8:12]); g != 1 {
+		t.Errorf("step 4 length = %d, want 1 (bit symbol)", g)
+	}
+	respBody = append(le32(uint32(ads.NoError)), le32(43)...)
+	writeResponse(t, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, len(respBody)), respBody)
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("SubscribeAll: %v", res.err)
+	}
+	if len(res.handles) != 2 || res.handles[0] != 42 || res.handles[1] != 43 {
+		t.Errorf("handles = %v, want [42 43] (RPC entry skipped)", res.handles)
+	}
+}
+
+// TestSubscribeAllRollback checks the failure path: when a registration
+// fails midway, everything registered so far is deleted again and the error
+// surfaces.
+func TestSubscribeAllRollback(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	blob := symbol.BuildEntries([]symbol.Symbol{
+		{Name: "MAIN.a", IndexGroup: 1, IndexOffset: 0, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
+		{Name: "MAIN.bad", IndexGroup: 1, IndexOffset: 20, Size: 1 << 20, DataType: ads.DtUInt32, Type: "UDINT"},
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.SubscribeAll(ads.AdsTransServerOnCha, 0, 0, func(DeviceNotification) {})
+		errCh <- err
+	}()
+
+	// Upload flow.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	infoBody := make([]byte, 8)
+	binary.LittleEndian.PutUint32(infoBody[0:4], 2)
+	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 16), readBody(0, infoBody))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(blob)), readBody(0, blob))
+
+	// First registration succeeds (handle 7).
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	respBody := append(le32(uint32(ads.NoError)), le32(7)...)
+	writeResponse(t, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, len(respBody)), respBody)
+
+	// Second registration is rejected (oversized notification).
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, 4),
+		writeBody(uint32(ads.DeviceInvalidWatchsize)))
+
+	// Rollback: handle 7 is deleted again.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdDeleteNotification {
+		t.Fatalf("rollback command = 0x%04X, want DeleteNotification", hdr.CommandID)
+	}
+	req := body[ams.HeaderSize:]
+	if g := binary.LittleEndian.Uint32(req[0:4]); g != 7 {
+		t.Errorf("rollback handle = %d, want 7", g)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdDeleteNotification, hdr.InvokeID, 0, 4), writeBody(0))
+
+	err := <-errCh
+	if err == nil {
+		t.Fatal("SubscribeAll err = nil, want the server error")
+	}
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != ads.DeviceInvalidWatchsize {
+		t.Errorf("err = %v, want StatusError DeviceInvalidWatchsize", err)
+	}
+}
+
+// TestUnsubscribeAllRequest covers UnsubscribeAll: one delete per handle,
+// attempted in order; the first error surfaces after all were tried.
+func TestUnsubscribeAllRequest(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.UnsubscribeAll([]uint32{11, 12}) }()
+
+	for _, want := range []uint32{11, 12} {
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		if hdr.CommandID != ads.CmdDeleteNotification {
+			t.Fatalf("command = 0x%04X, want DeleteNotification", hdr.CommandID)
+		}
+		req := body[ams.HeaderSize:]
+		if g := binary.LittleEndian.Uint32(req[0:4]); g != want {
+			t.Errorf("deleted handle = %d, want %d", g, want)
+		}
+		writeResponse(t, peer, respHeader(ads.CmdDeleteNotification, hdr.InvokeID, 0, 4), writeBody(0))
+	}
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("UnsubscribeAll: %v", err)
+	}
+}

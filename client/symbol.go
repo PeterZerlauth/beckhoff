@@ -679,3 +679,65 @@ func (c *Client) RegisterSymbolVersionChanged(handler NotificationHandler) (uint
 	return c.AddDeviceNotification(ads.IgrpSymVersion, 0, 1,
 		ads.AdsTransServerOnCha, 0, 0, handler)
 }
+
+// SubscribeAll registers a device notification for every symbol of the
+// server's table — the "subscribe to everything" bulk helper: it enumerates
+// the table with UploadSymbols and registers one on-change (or cyclic)
+// notification per symbol, all dispatching to the same handler. It returns
+// the notification handles; pass them to UnsubscribeAll to tear the whole
+// set down.
+//
+// The registrations use the symbols' raw addresses from the upload (one round
+// trip each), which the Go server serves through its read callbacks —
+// official servers reject device notifications on a symbol's raw data area,
+// so against those subscribe per symbol with AddDeviceNotificationByName
+// (the handle-based flow). RPC method entries (the (0,0)-addressed
+// ADST_BIGTYPE call entries) are skipped: notifications on them are
+// unsupported. Bit symbols (size 0) register with length 1, the smallest
+// meaningful sample. If any registration fails, everything registered so far
+// is rolled back and the error is returned.
+func (c *Client) SubscribeAll(mode ads.AdsTransMode, maxDelay, cycleTime time.Duration, handler NotificationHandler) ([]uint32, error) {
+	syms, err := c.UploadSymbols()
+	if err != nil {
+		return nil, err
+	}
+
+	handles := make([]uint32, 0, len(syms))
+	for _, sym := range syms {
+		// RPC method entries: call entry points, not data locations —
+		// the server does not support notifications on them.
+		if sym.DataType == ads.DtBigType && sym.IndexGroup == 0 && sym.IndexOffset == 0 {
+			continue
+		}
+
+		size := sym.Size
+		if size == 0 {
+			size = 1 // bit symbols: one byte is the smallest meaningful sample
+		}
+		h, err := c.AddDeviceNotification(sym.IndexGroup, sym.IndexOffset, size,
+			mode, maxDelay, cycleTime, handler)
+		if err != nil {
+			// Roll back: a partial subscription set is more confusing
+			// than none.
+			for _, old := range handles {
+				_ = c.DeleteDeviceNotification(old)
+			}
+			return nil, err
+		}
+		handles = append(handles, h)
+	}
+	return handles, nil
+}
+
+// UnsubscribeAll removes the notifications registered by SubscribeAll (or
+// any other set of AddDeviceNotification handles). It deletes every handle
+// and returns the first error encountered, having attempted all of them.
+func (c *Client) UnsubscribeAll(handles []uint32) error {
+	var firstErr error
+	for _, h := range handles {
+		if err := c.DeleteDeviceNotification(h); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
