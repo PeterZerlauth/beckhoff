@@ -131,6 +131,12 @@ Notes:
   change detection (measured: 4 pushes for 3 writes), and a push can arrive
   before the triggering write's response returns. The Go server pushes
   exactly once per change.
+* **Delivery jitter**: under cyclic push load the Go client shows ~0.4 ms
+  inter-arrival jitter at 100 Hz (~0.13 ms at 1 kHz), while the official C#
+  client measures ~0.5 µs against the same server. This is the Go runtime's
+  wake-from-idle latency for the reader goroutine — inherent to goroutine-based
+  I/O and not reducible by delivery or allocation tuning. See the root README's
+  [Known limitations](../README.md#known-limitations).
 
 The server side of notifications (on-change detection, `NotifyChange`, cyclic
 push) is documented in the [server README](../server/README.md).

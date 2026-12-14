@@ -95,6 +95,14 @@ supports).
   served from the symbol's raw address through `OnRead`/`OnWrite`; a server
   that only provides `OnReadSymbol`/`OnWriteSymbol` callbacks is not covered.
 * **ADS router for standalone operation on linux** is experimental.
+* **Notification delivery jitter (client)**: under cyclic push load the Go
+  client shows ~0.4 ms inter-arrival jitter at 100 Hz (~0.13 ms at 1 kHz),
+  while the official C# client measures ~0.5 µs against the same server. The
+  jitter is the Go runtime's wake-from-idle latency for the reader goroutine
+  (netpoll → scheduler); it scales with the push interval and was confirmed
+  empirically *not* reducible by decoupling notification delivery, pooled read
+  buffers, GC tuning, or thread pinning. Control-loop consumers should budget
+  sub-millisecond delivery variance.
 
 ## Contributing
 
