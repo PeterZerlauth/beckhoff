@@ -110,6 +110,18 @@ func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 	// interception cannot reach.
 	inner.symRead = ss.handleSymbolVersionRead
 
+	// Serve symbol-handle notification samples (AddDeviceNotification on
+	// ADSIGRP_SYM_VALBYHND) through OnReadSymbol: a server that only
+	// provides symbol callbacks still pushes. When OnReadSymbol is unset
+	// the hook declines and the raw OnRead at the symbol's address serves
+	// the sample instead (see Server.readSample).
+	inner.symNotifRead = func(sym Symbol, buf []byte) (ads.ErrorCode, bool) {
+		if ss.OnReadSymbol != nil {
+			return ss.OnReadSymbol(sym, buf), true
+		}
+		return ads.DeviceInvalidOffset, false
+	}
+
 	// Re-point the AMS connection's handler at the SymbolicServer so symbol
 	// commands are intercepted before reaching the plain server. The
 	// connection NewServer created is inert (never started) and is dropped.
@@ -462,25 +474,26 @@ func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, r
 		return buildAddNotificationResponse(header, ads.DeviceSymbolNotFound, 0)
 	}
 
-	// Same request, but addressed to the symbol's raw data.
-	raw := ams.GetBuffer(len(req))
-	copy(raw, req)
-	binary.LittleEndian.PutUint32(raw[0:4], sym.IndexGroup)
-	binary.LittleEndian.PutUint32(raw[4:8], sym.IndexOffset)
-	resp := ss.Server.handleAddDeviceNotification(header, raw)
-	ams.PutBuffer(raw)
+	// Register on the symbol's raw address with the symbol attached: sample
+	// reads go through OnReadSymbol when it is set, falling back to the raw
+	// OnRead — so a server that only provides symbol callbacks still
+	// pushes. The wire fields carry the same values the raw path would see.
+	length := binary.LittleEndian.Uint32(req[8:12])
+	transMode := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16]))
+	cycleMS := binary.LittleEndian.Uint32(req[20:24]) / 10000
 
-	// The response is a full AMS/TCP frame: [6-byte TCP header][32-byte AMS
-	// header][result][notification handle]. Remember the mapping so that
-	// releasing the handle tears the notification down.
-	if n := ams.TcpHeaderSize + ams.HeaderSize; len(resp) >= n+8 &&
-		ads.ErrorCode(binary.LittleEndian.Uint32(resp[n:n+4])) == ads.NoError {
-		notifHandle := binary.LittleEndian.Uint32(resp[n+4 : n+8])
-		ss.symMu.Lock()
-		ss.handleNotifs[symHandle] = append(ss.handleNotifs[symHandle], notifHandle)
-		ss.symMu.Unlock()
+	n, code := ss.registerNotification(header, sym, sym.IndexGroup, sym.IndexOffset, length, transMode, cycleMS)
+	if code != ads.NoError {
+		return buildAddNotificationResponse(header, code, 0)
 	}
-	return resp
+
+	// Remember the mapping so that releasing the symbol handle tears the
+	// notification down (deleteHandleNotifications).
+	ss.symMu.Lock()
+	ss.handleNotifs[symHandle] = append(ss.handleNotifs[symHandle], n.handle)
+	ss.symMu.Unlock()
+
+	return buildAddNotificationResponse(header, ads.NoError, n.handle)
 }
 
 // deleteHandleNotifications removes the device notifications registered on a

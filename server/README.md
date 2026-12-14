@@ -181,7 +181,12 @@ srv.Start()
 By default a symbol's data is served by the wrapped server's `OnRead`/`OnWrite`
 at the symbol's address. If you would rather handle symbol access explicitly —
 for example to serve symbols that have no index group/offset — set the symbol
-callbacks; when they are `nil` the server falls back to `OnRead`/`OnWrite`:
+callbacks; when they are `nil` the server falls back to `OnRead`/`OnWrite`.
+The same selection serves device notifications registered on a symbol handle
+(`AddDeviceNotification` on `ADSIGRP_SYM_VALBYHND` — the subscription official
+clients register for symbol paths): their samples are read through
+`OnReadSymbol` when it is set, otherwise through `OnRead` at the symbol's
+address, so a server that only provides symbol callbacks still pushes:
 
 ```go
 srv.OnReadSymbol = func(sym server.Symbol, buf []byte) ads.ErrorCode {

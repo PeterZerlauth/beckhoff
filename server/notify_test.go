@@ -625,6 +625,202 @@ func TestNotificationBySymbolHandleRemovedSymbol(t *testing.T) {
 	}
 }
 
+// symNotifCallbacks bundles the data callbacks for the symbol-notification
+// callback-selection tests; nil fields are left unset on the server. The
+// callbacks close over the test's backing variable, which writes drive.
+type symNotifCallbacks struct {
+	onReadSymbol  func(sym server.Symbol, buf []byte) ads.ErrorCode
+	onWriteSymbol func(sym server.Symbol, data []byte) ads.ErrorCode
+	onRead        func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode
+	onWrite       func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode
+}
+
+// startSymbolNotifServerWith starts a SymbolicServer against the fake router
+// exposing MAIN.nValue at (1,7), wiring the given callbacks as-is (nil
+// fields stay unset).
+func startSymbolNotifServerWith(t *testing.T, fr *fakeRouter, cb symNotifCallbacks) *server.SymbolicServer {
+	t.Helper()
+	logger.GetLogger(t.TempDir(), 7)
+
+	ss := server.NewSymbolicServer(25000, "NotifSymTest")
+	ss.SetRouterAddress(fr.addr())
+	ss.OnReadSymbol = cb.onReadSymbol
+	ss.OnWriteSymbol = cb.onWriteSymbol
+	ss.OnRead = cb.onRead
+	ss.OnWrite = cb.onWrite
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nValue", IndexGroup: 1, IndexOffset: 7,
+		Size: 2, DataType: ads.DtInt16, Type: "INT",
+	})
+
+	if err := ss.Start(); err != nil {
+		t.Fatalf("server start: %v", err)
+	}
+	t.Cleanup(ss.Stop)
+	return ss
+}
+
+// TestNotificationBySymbolHandleSymbolCallbacksOnly covers the symbol
+// callbacks only configuration: a server that provides OnReadSymbol /
+// OnWriteSymbol but no raw OnRead / OnWrite still pushes samples for
+// notifications registered on a symbol handle — the flow official clients
+// use to subscribe by symbol path. It also proves the registration baseline
+// is read through the symbol callback: writing the baseline value back does
+// not push (a failed baseline would push on the first write instead).
+func TestNotificationBySymbolHandleSymbolCallbacksOnly(t *testing.T) {
+	fr := newFakeRouter(t)
+
+	var v uint16 // only touched from callbacks, which the server serialises
+	ss := startSymbolNotifServerWith(t, fr, symNotifCallbacks{
+		onReadSymbol: func(sym server.Symbol, buf []byte) ads.ErrorCode {
+			if sym.IndexGroup == 1 && sym.IndexOffset == 7 && len(buf) >= 2 {
+				binary.LittleEndian.PutUint16(buf, v)
+				return ads.NoError
+			}
+			return ads.DeviceSymbolNotFound
+		},
+		onWriteSymbol: func(sym server.Symbol, data []byte) ads.ErrorCode {
+			if sym.IndexGroup == 1 && sym.IndexOffset == 7 && len(data) >= 2 {
+				v = binary.LittleEndian.Uint16(data)
+				return ads.NoError
+			}
+			return ads.DeviceSymbolNotFound
+		},
+		// No raw OnRead/OnWrite: the symbol callbacks are all there is.
+	})
+
+	symHandle := symbolHandle(t, ss, "MAIN.nValue")
+	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+		ads.AdsTransServerOnCha, 0, 0))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("notification result = 0x%04X, want NoError", uint32(code))
+	}
+	notifHandle := binary.LittleEndian.Uint32(body[4:8])
+	if notifHandle == 0 {
+		t.Fatal("notification handle = 0")
+	}
+
+	// Registering snapshots the baseline (0, read through OnReadSymbol);
+	// nothing is pushed yet.
+	fr.expectNoFrame(t, 100*time.Millisecond)
+
+	// Writing the baseline value back must not push: this only holds if
+	// the baseline was read through the symbol callback (a failed baseline
+	// would push on this first write instead).
+	handleSym(t, ss, buildReq(ads.CmdWrite, 2,
+		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x00, 0x00})))
+	fr.expectNoFrame(t, 200*time.Millisecond)
+
+	// A changed value pushes, read back through OnReadSymbol.
+	handleSym(t, ss, buildReq(ads.CmdWrite, 3,
+		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x42, 0x00})))
+	_, payload := parsePushedFrame(t, fr.nextFrame(t))
+	samples, err := ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v", err)
+	}
+	if len(samples) != 1 || samples[0].Handle != notifHandle {
+		t.Fatalf("stream = %+v, want one sample for handle %d", samples, notifHandle)
+	}
+	if !bytes.Equal(samples[0].Data, []byte{0x42, 0x00}) {
+		t.Errorf("sample = % X, want 42 00", samples[0].Data)
+	}
+
+	// On-change semantics hold for the symbol-callback path too.
+	handleSym(t, ss, buildReq(ads.CmdWrite, 4,
+		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x42, 0x00})))
+	fr.expectNoFrame(t, 200*time.Millisecond)
+}
+
+// TestNotificationBySymbolHandleCallbackPreference verifies the selection
+// between symbol and raw callbacks when both are set: a notification
+// registered on a symbol handle reads through OnReadSymbol, a raw
+// registration reads through OnRead — each at its own address, so the two
+// pushes are told apart by notification handle and value.
+func TestNotificationBySymbolHandleCallbackPreference(t *testing.T) {
+	fr := newFakeRouter(t)
+
+	var v uint16 // only touched from callbacks, which the server serialises
+	readSym := func(sym server.Symbol, buf []byte) ads.ErrorCode {
+		if sym.IndexGroup == 1 && sym.IndexOffset == 7 && len(buf) >= 2 {
+			// A value distinct from the raw read, so the source is
+			// unambiguous: v + 1000.
+			binary.LittleEndian.PutUint16(buf, v+1000)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	writeSym := func(sym server.Symbol, data []byte) ads.ErrorCode {
+		if sym.IndexGroup == 1 && sym.IndexOffset == 7 && len(data) >= 2 {
+			v = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	readRaw := func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		if indexGroup == 1 && (indexOffset == 5 || indexOffset == 7) && len(buf) >= 2 {
+			binary.LittleEndian.PutUint16(buf, v)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	writeRaw := func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		if indexGroup == 1 && (indexOffset == 5 || indexOffset == 7) && len(data) >= 2 {
+			v = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	ss := startSymbolNotifServerWith(t, fr, symNotifCallbacks{
+		onReadSymbol: readSym, onWriteSymbol: writeSym,
+		onRead: readRaw, onWrite: writeRaw,
+	})
+
+	// Symbol-handle registration on MAIN.nValue at (1,7).
+	symHandle := symbolHandle(t, ss, "MAIN.nValue")
+	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+		ads.AdsTransServerOnCha, 0, 0))
+	symNotifHandle := binary.LittleEndian.Uint32(body[4:8])
+
+	// Raw registration on a different address, (1,5).
+	_, body = handle(t, ss.Server, notifReq(1, 5, 2, ads.AdsTransServerOnCha, 0, 0))
+	rawNotifHandle := binary.LittleEndian.Uint32(body[4:8])
+	if symNotifHandle == 0 || rawNotifHandle == 0 {
+		t.Fatalf("notification handles = %d/%d, want both non-zero", symNotifHandle, rawNotifHandle)
+	}
+
+	// A write through the symbol handle pushes the symbol-callback value
+	// (v+1000), not the raw one.
+	handleSym(t, ss, buildReq(ads.CmdWrite, 2,
+		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x05, 0x00})))
+	_, payload := parsePushedFrame(t, fr.nextFrame(t))
+	samples, err := ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v", err)
+	}
+	if len(samples) != 1 || samples[0].Handle != symNotifHandle {
+		t.Fatalf("stream = %+v, want one sample for handle %d", samples, symNotifHandle)
+	}
+	want := binary.LittleEndian.AppendUint16(nil, 1005) // v=5 via OnReadSymbol
+	if !bytes.Equal(samples[0].Data, want) {
+		t.Errorf("sample = % X, want % X (OnReadSymbol value)", samples[0].Data, want)
+	}
+
+	// A raw write to the other address pushes the raw-callback value.
+	handle(t, ss.Server, buildReq(ads.CmdWrite, 3, writePayload(1, 5, []byte{0x06, 0x00})))
+	_, payload = parsePushedFrame(t, fr.nextFrame(t))
+	samples, err = ads.ParseNotificationStream(payload)
+	if err != nil {
+		t.Fatalf("push is not an official notification stream: %v", err)
+	}
+	if len(samples) != 1 || samples[0].Handle != rawNotifHandle {
+		t.Fatalf("stream = %+v, want one sample for handle %d", samples, rawNotifHandle)
+	}
+	if !bytes.Equal(samples[0].Data, []byte{0x06, 0x00}) {
+		t.Errorf("sample = % X, want 06 00 (OnRead value)", samples[0].Data)
+	}
+}
+
 // TestSymbolVersionWatch verifies the ADSIGRP_SYM_VERSION (0xF008) watch:
 // official clients register an on-change notification on the group at connect
 // (length 1 — the C# RegisterSymbolVersionChanged counterpart) and expect a

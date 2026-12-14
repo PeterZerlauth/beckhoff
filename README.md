@@ -26,7 +26,8 @@ reach the Go server.
   * ADS device notifications (on-change and cyclic), pushed in the official
     TwinCAT 3 notification-stamp format
   * Named symbol access via `SymbolicServer` (handle-by-name,
-    value-by-handle, symbol-table upload, symbol-version watch)
+    value-by-handle, symbol-table upload, symbol-version watch, symbol-path
+    device notifications — served by the symbol callbacks when set)
   * Structured logging — quiet by default (WARN+ to stderr, nothing on disk);
     set `BECKHOFF_ADS_LOG_DIR` / `BECKHOFF_ADS_LOG_LEVEL` to enable file
     logging and change the level
@@ -90,10 +91,6 @@ supports).
   `MAIN.myArray[0]`) cannot be addressed.
 * **No RPC method invocation** (`InvokeRpcMethod`); PLC method calls can only
   be emulated with Read/Write on `ADSIGRP_SYM_VALBYHND`.
-* **Symbol-handle notifications** (AddDeviceNotification on
-  `ADSIGRP_SYM_VALBYHND`, the flow official clients use for symbol paths) are
-  served from the symbol's raw address through `OnRead`/`OnWrite`; a server
-  that only provides `OnReadSymbol`/`OnWriteSymbol` callbacks is not covered.
 * **ADS router for standalone operation on linux** is experimental.
 * **Notification delivery jitter (client)**: under cyclic push load the Go
   client shows ~0.4 ms inter-arrival jitter at 100 Hz (~0.13 ms at 1 kHz),

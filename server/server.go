@@ -36,6 +36,14 @@ type Server struct {
 	// read. It runs under s.mu, like OnRead.
 	symRead func(indexGroup, indexOffset uint32, buf []byte) (ads.ErrorCode, bool)
 
+	// symNotifRead, when set, serves the sample reads of symbol-handle
+	// device notifications (registrations with a symbol attached): it
+	// receives the symbol recorded at registration and the buffer to fill,
+	// and reports whether it handled the read. SymbolicServer wires it to
+	// OnReadSymbol; when the hook declines, the raw OnRead serves the
+	// sample. It runs under s.mu, like OnRead.
+	symNotifRead func(sym Symbol, buf []byte) (ads.ErrorCode, bool)
+
 	// Device notifications registered by connected clients, guarded by
 	// notifMu. notifCount mirrors len(notifs) atomically so the write hot
 	// path can skip the notification lock entirely while no notification
@@ -59,6 +67,15 @@ type deviceNotification struct {
 
 	targetNetId ams.NetId
 	targetPort  uint16
+
+	// sym, when non-nil, marks this notification as registered on a symbol
+	// handle (ADSIGRP_SYM_VALBYHND): sample reads go through the symbol
+	// read callback (symNotifRead) with a fallback to the raw OnRead (see
+	// readSample), so a server that only provides symbol callbacks still
+	// pushes. It records the symbol's address and metadata at registration
+	// time; releasing the symbol handle or removing the symbol tears the
+	// notification down through the registering SymbolicServer.
+	sym *Symbol
 
 	// baseline is the last sample sent, used for change detection in
 	// SERVERONCHA mode.
@@ -410,26 +427,43 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 	// settings as value * 10000 — so convert to milliseconds here.
 	cycleMS := binary.LittleEndian.Uint32(req[20:24]) / 10000
 
+	n, code := s.registerNotification(header, nil, group, offset, length, transMode, cycleMS)
+	if code != ads.NoError {
+		return buildAddNotificationResponse(header, code, 0)
+	}
+	return buildAddNotificationResponse(header, ads.NoError, n.handle)
+}
+
+// registerNotification validates and registers a device notification on the
+// raw address (group, offset) for the requester described by header, then
+// establishes the on-change baseline (or starts the cycle push) and logs the
+// registration. sym, when non-nil, attaches the symbol of a symbol-handle
+// registration (ADSIGRP_SYM_VALBYHND) so sample reads go through the symbol
+// callbacks with a fallback to the raw OnRead. It returns the registered
+// notification and the result code the AddDeviceNotification response
+// carries; the caller builds the response frame from it.
+func (s *Server) registerNotification(header *ams.Header, sym *Symbol, group, offset, length uint32, transMode ads.AdsTransMode, cycleMS uint32) (*deviceNotification, ads.ErrorCode) {
 	if length == 0 {
-		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
+		return nil, ads.DeviceInvalidSize
 	}
 	if length > ams.MaxPacketSize {
 		// Official code for an oversized notification: "notification size
 		// too large" (ADSERR_DEVICE_INVALIDWATCHSIZE).
-		return buildAddNotificationResponse(header, ads.DeviceInvalidWatchsize, 0)
+		return nil, ads.DeviceInvalidWatchsize
 	}
 
 	switch transMode {
 	case ads.AdsTransNoTrans, ads.AdsTransServerCycle, ads.AdsTransServerOnCha:
 	default:
 		// Client-driven modes are not supported by this server.
-		return buildAddNotificationResponse(header, ads.DeviceTransModeNotSupported, 0)
+		return nil, ads.DeviceTransModeNotSupported
 	}
 	if transMode == ads.AdsTransServerCycle && cycleMS == 0 {
-		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
+		return nil, ads.DeviceInvalidSize
 	}
 
 	n := &deviceNotification{
+		sym:         sym,
 		group:       group,
 		offset:      offset,
 		length:      length,
@@ -448,6 +482,8 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 
 	// On-change mode: snapshot the current value as the baseline without
 	// sending anything, so the first push happens on the first real change.
+	// For symbol registrations this reads through the symbol callback (if
+	// set), so the baseline reflects what the pushes will carry.
 	if transMode == ads.AdsTransServerOnCha {
 		if buf, code := s.readSample(n); code == ads.NoError {
 			s.notifMu.Lock()
@@ -470,7 +506,7 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 		"mode", uint32(transMode),
 	)
 
-	return buildAddNotificationResponse(header, ads.NoError, n.handle)
+	return n, ads.NoError
 }
 
 // handleDeleteDeviceNotification implements the server side of ADS Delete
@@ -603,11 +639,12 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 	}()
 }
 
-// readSample reads n.length bytes of the monitored data through OnRead.
-// OnRead runs under s.mu.RLock, like the regular read path, so it is
-// serialized against concurrent OnWrite callbacks. The symRead hook (if
-// set) is consulted first, for synthetic index groups no data callback
-// backs.
+// readSample reads n.length bytes of the monitored data. OnRead runs under
+// s.mu.RLock, like the regular read path, so it is serialized against
+// concurrent OnWrite callbacks. The symRead hook (if set) is consulted
+// first, for synthetic index groups no data callback backs; symbol-handle
+// registrations (n.sym set) then go through the symNotifRead hook (the
+// symbol callback), falling back to OnRead at the symbol's address.
 //
 // The sample comes from the ams buffer pool; on success the caller owns the
 // returned buffer and must either retain it (as the notification baseline)
@@ -621,6 +658,14 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 	handled := false
 	if s.symRead != nil {
 		if code, ok := s.symRead(n.group, n.offset, buf); ok {
+			err, handled = code, true
+		}
+	}
+	// Symbol-handle registrations read through the symbol callback when it
+	// is set; a declining hook (or a raw registration) falls through to
+	// OnRead at the symbol's address.
+	if !handled && n.sym != nil && s.symNotifRead != nil {
+		if code, ok := s.symNotifRead(*n.sym, buf); ok {
 			err, handled = code, true
 		}
 	}
