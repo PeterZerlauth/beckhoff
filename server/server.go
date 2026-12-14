@@ -231,7 +231,7 @@ func (s *Server) HandlePacket(amsPackage []byte) ([]byte, error) {
 
 func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
 	if len(req) < 12 {
-		return buildReadResponse(header, ads.InvalidParameter, nil)
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
 	}
 
 	indexGroup := binary.LittleEndian.Uint32(req[0:4])
@@ -245,7 +245,7 @@ func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
 	if s.OnRead != nil {
 		err = s.OnRead(indexGroup, indexOffset, data)
 	} else {
-		err = ads.InvalidIndexOffset
+		err = ads.DeviceInvalidOffset
 		s.log.Error("OnRead not implemented")
 	}
 	s.mu.RUnlock()
@@ -255,7 +255,7 @@ func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
 
 func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
 	if len(req) < 12 {
-		return buildWriteResponse(header, ads.InvalidParameter)
+		return buildWriteResponse(header, ads.DeviceInvalidSize)
 	}
 
 	indexGroup := binary.LittleEndian.Uint32(req[0:4])
@@ -263,7 +263,7 @@ func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
 	length := binary.LittleEndian.Uint32(req[8:12])
 
 	if uint64(length) > uint64(len(req)-12) {
-		return buildWriteResponse(header, ads.InvalidParameter)
+		return buildWriteResponse(header, ads.DeviceInvalidSize)
 	}
 
 	data := req[12 : 12+length]
@@ -273,7 +273,7 @@ func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
 	if s.OnWrite != nil {
 		err = s.OnWrite(indexGroup, indexOffset, data)
 	} else {
-		err = ads.InvalidIndexOffset
+		err = ads.DeviceInvalidOffset
 		s.log.Error("OnWrite not implemented")
 	}
 	s.mu.Unlock()
@@ -288,7 +288,7 @@ func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
 
 func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
 	if len(req) < 16 {
-		return buildReadWriteResponse(header, ads.InvalidParameter, nil)
+		return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil)
 	}
 
 	indexGroup := binary.LittleEndian.Uint32(req[0:4])
@@ -298,7 +298,7 @@ func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
 
 	// readLen bounds the response allocation, writeLen the request slice.
 	if readLen > ams.MaxPacketSize || uint64(writeLen) > uint64(len(req)-16) {
-		return buildReadWriteResponse(header, ads.InvalidParameter, nil)
+		return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil)
 	}
 
 	writeData := req[16 : 16+writeLen]
@@ -309,7 +309,7 @@ func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
 	if s.OnReadWrite != nil {
 		err = s.OnReadWrite(indexGroup, indexOffset, readData, writeData)
 	} else {
-		err = ads.InvalidIndexOffset
+		err = ads.DeviceInvalidOffset
 		s.log.Error("OnReadWrite not implemented")
 	}
 	s.mu.Unlock()
@@ -324,7 +324,7 @@ func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
 
 func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 	if len(req) < 2 {
-		return buildWriteControlResponse(header, ads.InvalidParameter)
+		return buildWriteControlResponse(header, ads.DeviceInvalidSize)
 	}
 
 	state := ads.ADSState(binary.LittleEndian.Uint16(req[0:2]))
@@ -335,7 +335,7 @@ func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 		s.state = state
 		err = ads.NoError
 	} else {
-		err = ads.InvalidParameter
+		err = ads.DeviceInvalidSize
 	}
 	s.mu.Unlock()
 
@@ -363,7 +363,7 @@ func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 // after every successful write to it); SERVERCYCLE fires every cycle time.
 func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []byte {
 	if len(req) < 24 {
-		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
 	}
 
 	group := binary.LittleEndian.Uint32(req[0:4])
@@ -376,17 +376,17 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 	cycleMS := binary.LittleEndian.Uint32(req[20:24]) / 10000
 
 	if length == 0 || length > ams.MaxPacketSize {
-		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
 	}
 
 	switch transMode {
 	case ads.AdsTransNoTrans, ads.AdsTransServerCycle, ads.AdsTransServerOnCha:
 	default:
 		// Client-driven modes are not supported by this server.
-		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
 	}
 	if transMode == ads.AdsTransServerCycle && cycleMS == 0 {
-		return buildAddNotificationResponse(header, ads.InvalidParameter, 0)
+		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
 	}
 
 	n := &deviceNotification{
@@ -437,12 +437,12 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 // handle, the response only a result code.
 func (s *Server) handleDeleteDeviceNotification(header *ams.Header, req []byte) []byte {
 	if len(req) < 4 {
-		return buildDeleteNotificationResponse(header, ads.InvalidParameter)
+		return buildDeleteNotificationResponse(header, ads.DeviceInvalidSize)
 	}
 	handle := binary.LittleEndian.Uint32(req[0:4])
 
 	if !s.deleteNotification(handle) {
-		return buildDeleteNotificationResponse(header, ads.InvalidParameter)
+		return buildDeleteNotificationResponse(header, ads.DeviceInvalidSize)
 	}
 
 	s.log.Info("Device notification deleted", "handle", handle)
@@ -551,7 +551,7 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 		if onRead := s.OnRead; onRead != nil {
 			err = onRead(n.group, n.offset, buf)
 		} else {
-			err = ads.InvalidIndexOffset
+			err = ads.DeviceInvalidOffset
 		}
 	}
 	s.mu.RUnlock()

@@ -80,7 +80,7 @@ func startRouter(t *testing.T) {
 //	(1,6) string  → last written string (16-byte buffer, NUL padded)
 //	(1,7) uint16  → last written value (writable symbol for notifications)
 //
-// Everything else returns SymbolNotFound.
+// Everything else returns DeviceSymbolNotFound.
 func installTestData(srv *server.Server, value uint16) {
 	var written uint32      // only touched from callbacks, which the server serialises
 	var writable uint16     // "
@@ -101,7 +101,7 @@ func installTestData(srv *server.Server, value uint16) {
 			binary.LittleEndian.PutUint16(buf, writable)
 			return ads.NoError
 		default:
-			return ads.SymbolNotFound
+			return ads.DeviceSymbolNotFound
 		}
 	}
 	srv.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
@@ -116,7 +116,7 @@ func installTestData(srv *server.Server, value uint16) {
 			writable = binary.LittleEndian.Uint16(data)
 			return ads.NoError
 		default:
-			return ads.SymbolNotFound
+			return ads.DeviceSymbolNotFound
 		}
 	}
 	srv.OnReadWrite = func(indexGroup, indexOffset uint32, readData, writeData []byte) ads.ErrorCode {
@@ -124,7 +124,7 @@ func installTestData(srv *server.Server, value uint16) {
 			binary.LittleEndian.PutUint16(readData, binary.LittleEndian.Uint16(writeData)*2)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 }
 
@@ -287,8 +287,8 @@ func TestRouterServerClient(t *testing.T) {
 		if !errors.As(err, &se) {
 			t.Fatalf("err = %v, want *client.StatusError", err)
 		}
-		if se.Code != ads.SymbolNotFound {
-			t.Errorf("Code = 0x%04X, want SymbolNotFound (0x%04X)", uint32(se.Code), uint32(ads.SymbolNotFound))
+		if se.Code != ads.DeviceSymbolNotFound {
+			t.Errorf("Code = 0x%04X, want DeviceSymbolNotFound (0x%04X)", uint32(se.Code), uint32(ads.DeviceSymbolNotFound))
 		}
 	})
 
@@ -578,8 +578,8 @@ func TestDeviceNotifications(t *testing.T) {
 	// Deleting an unknown handle must surface the server's error code.
 	err = c.DeleteDeviceNotification(9999)
 	var se *client.StatusError
-	if !errors.As(err, &se) || se.Code != ads.InvalidParameter {
-		t.Errorf("delete unknown handle: err = %v, want InvalidParameter", err)
+	if !errors.As(err, &se) || se.Code != ads.DeviceInvalidSize {
+		t.Errorf("delete unknown handle: err = %v, want DeviceInvalidSize", err)
 	}
 }
 
@@ -788,8 +788,8 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 	t.Run("ReadByNameUnknownSymbol", func(t *testing.T) {
 		_, err := c.ReadByNameAny("MAIN.missing", 2)
 		var se *client.StatusError
-		if !errors.As(err, &se) || se.Code != ads.SymbolNotFound {
-			t.Errorf("err = %v, want StatusError SymbolNotFound", err)
+		if !errors.As(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+			t.Errorf("err = %v, want StatusError DeviceSymbolNotFound", err)
 		}
 	})
 
@@ -946,7 +946,7 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 			t.Error("ReadValueByNameAs[int64] on a UDINT symbol: err = nil, want error")
 		}
 
-		// An unknown symbol must fail with SymbolNotFound.
+		// An unknown symbol must fail with DeviceSymbolNotFound.
 		if _, err := c.ReadValue(&client.SymbolInfo{Name: "MAIN.missing", Size: 2}); err == nil {
 			t.Error("ReadValue(unknown) err = nil, want error")
 		}
@@ -1196,7 +1196,7 @@ func TestStructSymbolEndToEnd(t *testing.T) {
 			copy(buf, point[:])
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 	ss.AddSymbol(server.Symbol{
 		Name: "MAIN.stPoint", IndexGroup: 1, IndexOffset: 8,

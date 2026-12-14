@@ -277,11 +277,11 @@ func TestStatusFrom(t *testing.T) {
 		t.Errorf("NoError: err = %v, want nil", err)
 	}
 
-	body := le32(uint32(ads.SymbolNotFound))
+	body := le32(uint32(ads.DeviceSymbolNotFound))
 	err := statusFrom("read", body)
 	var se *StatusError
-	if !errors.As(err, &se) || se.Code != ads.SymbolNotFound || se.Op != "read" {
-		t.Errorf("err = %v, want StatusError{read, SymbolNotFound}", err)
+	if !errors.As(err, &se) || se.Code != ads.DeviceSymbolNotFound || se.Op != "read" {
+		t.Errorf("err = %v, want StatusError{read, DeviceSymbolNotFound}", err)
 	}
 }
 
@@ -319,7 +319,7 @@ func TestDataFrom(t *testing.T) {
 }
 
 func TestStatusErrorMessage(t *testing.T) {
-	se := &StatusError{Op: "read", Code: ads.SymbolNotFound}
+	se := &StatusError{Op: "read", Code: ads.DeviceSymbolNotFound}
 	s := se.Error()
 	if !strings.Contains(s, "read") || !strings.Contains(s, "0x0710") {
 		t.Errorf("Error() = %q, want containing read and 0x0710", s)
@@ -626,12 +626,12 @@ func TestAddDeviceNotificationServerError(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	h, _ := ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdAddNotification, h.InvokeID, 0, 4),
-		le32(uint32(ads.InvalidParameter)))
+		le32(uint32(ads.DeviceInvalidSize)))
 
 	err := <-errCh
 	var se *StatusError
-	if !errors.As(err, &se) || se.Code != ads.InvalidParameter {
-		t.Errorf("err = %v, want StatusError{InvalidParameter}", err)
+	if !errors.As(err, &se) || se.Code != ads.DeviceInvalidSize {
+		t.Errorf("err = %v, want StatusError{DeviceInvalidSize}", err)
 	}
 
 	// A failed registration must not leave a handler behind.

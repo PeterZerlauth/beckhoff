@@ -164,8 +164,8 @@ func TestHandlePacketAddDeviceNotification(t *testing.T) {
 			if h.CommandID != ads.CmdAddNotification {
 				t.Errorf("%s: CommandID = 0x%04X, want 0x%04X", name, h.CommandID, ads.CmdAddNotification)
 			}
-			if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidParameter) {
-				t.Errorf("%s: result = 0x%04X, want InvalidParameter", name, got)
+			if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+				t.Errorf("%s: result = 0x%04X, want DeviceInvalidSize", name, got)
 			}
 			if got := binary.LittleEndian.Uint32(body[4:8]); got != 0 {
 				t.Errorf("%s: handle = %d, want 0", name, got)
@@ -194,8 +194,8 @@ func TestHandlePacketDeleteDeviceNotification(t *testing.T) {
 		t.Fatalf("second delete: %v", err)
 	}
 	_, delBody2 := parseResp(t, resp)
-	if got := binary.LittleEndian.Uint32(delBody2[0:4]); got != uint32(ads.InvalidParameter) {
-		t.Errorf("second delete result = 0x%04X, want InvalidParameter", got)
+	if got := binary.LittleEndian.Uint32(delBody2[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("second delete result = 0x%04X, want DeviceInvalidSize", got)
 	}
 
 	// Unknown handle and too-short request are rejected the same way.
@@ -208,8 +208,8 @@ func TestHandlePacketDeleteDeviceNotification(t *testing.T) {
 			t.Fatalf("%s: HandlePacket: %v", name, err)
 		}
 		_, body := parseResp(t, resp)
-		if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidParameter) {
-			t.Errorf("%s: result = 0x%04X, want InvalidParameter", name, got)
+		if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+			t.Errorf("%s: result = 0x%04X, want DeviceInvalidSize", name, got)
 		}
 	}
 }
@@ -334,8 +334,8 @@ func TestHandlePacketWriteControl(t *testing.T) {
 		if h.CommandID != ads.CmdWriteControl {
 			t.Errorf("CommandID = 0x%04X, want 0x%04X", h.CommandID, ads.CmdWriteControl)
 		}
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 
 		// The previous state must be unchanged.
@@ -347,8 +347,8 @@ func TestHandlePacketWriteControl(t *testing.T) {
 
 	t.Run("TooShort", func(t *testing.T) {
 		_, body := handle(t, srv, buildReq(ads.CmdWriteControl, 6, []byte{byte(ads.STATE_RUN)}))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 	})
 }
@@ -358,7 +358,7 @@ func TestHandlePacketRead(t *testing.T) {
 		srv := newTestServer(t, "Test")
 		srv.OnRead = func(group, offset uint32, buf []byte) ads.ErrorCode {
 			if group != 1000 || offset != 200 || len(buf) != 4 {
-				return ads.InvalidParameter
+				return ads.DeviceInvalidSize
 			}
 			copy(buf, []byte{0xDE, 0xAD, 0xBE, 0xEF})
 			return ads.NoError
@@ -389,8 +389,8 @@ func TestHandlePacketRead(t *testing.T) {
 		srv.OnRead = func(group, offset uint32, buf []byte) ads.ErrorCode { return ads.NoError }
 
 		_, body := handle(t, srv, buildReq(ads.CmdRead, 2, make([]byte, 8)))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 	})
 
@@ -402,8 +402,8 @@ func TestHandlePacketRead(t *testing.T) {
 		req = append(req, le32(4)...)
 
 		_, body := handle(t, srv, buildReq(ads.CmdRead, 3, req))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidIndexOffset {
-			t.Errorf("error = 0x%04X, want InvalidIndexOffset", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidOffset {
+			t.Errorf("error = 0x%04X, want DeviceInvalidOffset", uint32(code))
 		}
 	})
 }
@@ -442,8 +442,8 @@ func TestHandlePacketWrite(t *testing.T) {
 		srv.OnWrite = func(group, offset uint32, data []byte) ads.ErrorCode { return ads.NoError }
 
 		_, body := handle(t, srv, buildReq(ads.CmdWrite, 2, make([]byte, 8)))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 	})
 
@@ -458,8 +458,8 @@ func TestHandlePacketWrite(t *testing.T) {
 		req = append(req, 1, 2, 3)
 
 		_, body := handle(t, srv, buildReq(ads.CmdWrite, 3, req))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 	})
 
@@ -467,8 +467,8 @@ func TestHandlePacketWrite(t *testing.T) {
 		srv := newTestServer(t, "Test")
 
 		_, body := handle(t, srv, buildReq(ads.CmdWrite, 4, writeReq(1000, 200, []byte{1})))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidIndexOffset {
-			t.Errorf("error = 0x%04X, want InvalidIndexOffset", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidOffset {
+			t.Errorf("error = 0x%04X, want DeviceInvalidOffset", uint32(code))
 		}
 	})
 }
@@ -516,8 +516,8 @@ func TestHandlePacketReadWrite(t *testing.T) {
 		}
 
 		_, body := handle(t, srv, buildReq(ads.CmdReadWrite, 2, make([]byte, 12)))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 	})
 
@@ -529,8 +529,8 @@ func TestHandlePacketReadWrite(t *testing.T) {
 
 		// Claims 50 write bytes but carries only 2.
 		_, body := handle(t, srv, buildReq(ads.CmdReadWrite, 3, rwReq(1000, 200, 2, 50, []byte{1, 2})))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 	})
 
@@ -541,8 +541,8 @@ func TestHandlePacketReadWrite(t *testing.T) {
 		}
 
 		_, body := handle(t, srv, buildReq(ads.CmdReadWrite, 4, rwReq(1000, 200, ams.MaxPacketSize+1, 0, nil)))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-			t.Errorf("error = 0x%04X, want InvalidParameter", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("error = 0x%04X, want DeviceInvalidSize", uint32(code))
 		}
 	})
 
@@ -550,8 +550,8 @@ func TestHandlePacketReadWrite(t *testing.T) {
 		srv := newTestServer(t, "Test")
 
 		_, body := handle(t, srv, buildReq(ads.CmdReadWrite, 5, rwReq(1000, 200, 2, 0, nil)))
-		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidIndexOffset {
-			t.Errorf("error = 0x%04X, want InvalidIndexOffset", uint32(code))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidOffset {
+			t.Errorf("error = 0x%04X, want DeviceInvalidOffset", uint32(code))
 		}
 	})
 }

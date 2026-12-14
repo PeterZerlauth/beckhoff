@@ -97,11 +97,11 @@ func TestSymbolicServerHandleByName(t *testing.T) {
 		t.Error("handle = 0, want a non-zero handle")
 	}
 
-	// Unknown name returns SymbolNotFound.
+	// Unknown name returns DeviceSymbolNotFound.
 	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
 		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.missing"))))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.SymbolNotFound) {
-		t.Errorf("unknown name result = 0x%04X, want SymbolNotFound", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceSymbolNotFound) {
+		t.Errorf("unknown name result = 0x%04X, want DeviceSymbolNotFound", got)
 	}
 }
 
@@ -173,8 +173,8 @@ func TestSymbolicServerInfoByNameExNotFound(t *testing.T) {
 
 	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
 		rwPayload(ads.IgrpSymInfoByNameEx, 0, 0, symReq("MAIN.missing"))))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.SymbolNotFound) {
-		t.Errorf("result = 0x%04X, want SymbolNotFound", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceSymbolNotFound) {
+		t.Errorf("result = 0x%04X, want DeviceSymbolNotFound", got)
 	}
 }
 
@@ -188,7 +188,7 @@ func TestSymbolicServerValueByHandle(t *testing.T) {
 			binary.LittleEndian.PutUint16(buf, 42)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 	ss.OnWrite = func(g, o uint32, data []byte) ads.ErrorCode {
 		if g == 1000 && o == 1 {
@@ -196,7 +196,7 @@ func TestSymbolicServerValueByHandle(t *testing.T) {
 			wroteGroup, wroteOffset = g, o
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 	ss.AddSymbol(server.Symbol{
 		Name: "MAIN.value", IndexGroup: 1000, IndexOffset: 1,
@@ -238,18 +238,18 @@ func TestSymbolicServerValueByHandleInvalid(t *testing.T) {
 	ss.OnRead = func(g, o uint32, buf []byte) ads.ErrorCode { return ads.NoError }
 	ss.OnWrite = func(g, o uint32, data []byte) ads.ErrorCode { return ads.NoError }
 
-	// Reading an unknown handle returns InvalidIndexOffset.
+	// Reading an unknown handle returns DeviceInvalidOffset.
 	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
 		rPayload(ads.IgrpSymValueByHandle, 999999, 2)))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidIndexOffset) {
-		t.Errorf("read invalid handle result = 0x%04X, want InvalidIndexOffset", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("read invalid handle result = 0x%04X, want DeviceInvalidOffset", got)
 	}
 
-	// Writing an unknown handle returns InvalidIndexOffset.
+	// Writing an unknown handle returns DeviceInvalidOffset.
 	_, body = handleSym(t, ss, buildReq(ads.CmdWrite, 2,
 		wPayload(ads.IgrpSymValueByHandle, 999999, []byte{1, 2})))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidIndexOffset) {
-		t.Errorf("write invalid handle result = 0x%04X, want InvalidIndexOffset", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("write invalid handle result = 0x%04X, want DeviceInvalidOffset", got)
 	}
 }
 
@@ -379,11 +379,11 @@ func TestSymbolicServerOnReadWriteSymbol(t *testing.T) {
 		t.Errorf("OnReadWriteSymbol writeData = % X, want 03 00 00 00", gotWrite)
 	}
 
-	// Unknown handle returns InvalidIndexOffset.
+	// Unknown handle returns DeviceInvalidOffset.
 	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3,
 		rwPayload(ads.IgrpSymValueByHandle, 9999, 4, []byte{0x01})))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidIndexOffset) {
-		t.Errorf("unknown handle result = 0x%04X, want InvalidIndexOffset", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("unknown handle result = 0x%04X, want DeviceInvalidOffset", got)
 	}
 }
 
@@ -395,7 +395,7 @@ func TestSymbolicServerValueByReadWriteFallback(t *testing.T) {
 	var stored uint32
 	ss.OnWriteSymbol = func(sym server.Symbol, data []byte) ads.ErrorCode {
 		if len(data) < 4 {
-			return ads.InvalidParameter
+			return ads.DeviceInvalidSize
 		}
 		stored = binary.LittleEndian.Uint32(data)
 		return ads.NoError
@@ -458,8 +458,8 @@ func TestSymbolicServerReleaseHandle(t *testing.T) {
 	// The released handle is no longer usable.
 	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 3,
 		rPayload(ads.IgrpSymValueByHandle, h, 2)))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidIndexOffset) {
-		t.Errorf("read after release result = 0x%04X, want InvalidIndexOffset", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("read after release result = 0x%04X, want DeviceInvalidOffset", got)
 	}
 
 	// Releasing again is a no-op (idempotent), not an error.
@@ -489,8 +489,8 @@ func TestSymbolicServerRemoveSymbolReleasesHandles(t *testing.T) {
 	// The handle obtained before removal is now invalid.
 	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
 		rPayload(ads.IgrpSymValueByHandle, h, 2)))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidIndexOffset) {
-		t.Errorf("read after RemoveSymbol result = 0x%04X, want InvalidIndexOffset", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("read after RemoveSymbol result = 0x%04X, want DeviceInvalidOffset", got)
 	}
 
 	// Removing a missing symbol reports false.
@@ -516,15 +516,15 @@ func TestSymbolicServerClearSymbols(t *testing.T) {
 	// The symbol name no longer resolves.
 	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
 		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.value"))))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.SymbolNotFound) {
-		t.Errorf("handle-by-name after ClearSymbols = 0x%04X, want SymbolNotFound", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceSymbolNotFound) {
+		t.Errorf("handle-by-name after ClearSymbols = 0x%04X, want DeviceSymbolNotFound", got)
 	}
 
 	// A handle obtained before clearing is released too.
 	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 3,
 		rPayload(ads.IgrpSymValueByHandle, h, 2)))
-	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.InvalidIndexOffset) {
-		t.Errorf("read by old handle after ClearSymbols = 0x%04X, want InvalidIndexOffset", got)
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
+		t.Errorf("read by old handle after ClearSymbols = 0x%04X, want DeviceInvalidOffset", got)
 	}
 }
 
@@ -592,7 +592,7 @@ func TestSymbolicServerDelegatesNonSymbol(t *testing.T) {
 			binary.LittleEndian.PutUint16(buf, 7)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 
 	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1, rPayload(1000, 1, 2)))
@@ -759,15 +759,15 @@ func TestSymbolicServerSymbolUpload(t *testing.T) {
 	// A read past the end of the blob is rejected.
 	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 5,
 		rPayload(ads.IgrpSymUpload, size+1, 4)))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidIndexOffset {
-		t.Errorf("past-end result = 0x%04X, want InvalidIndexOffset", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidOffset {
+		t.Errorf("past-end result = 0x%04X, want DeviceInvalidOffset", uint32(code))
 	}
 
 	// An oversized read length is rejected.
 	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 6,
 		rPayload(ads.IgrpSymUpload, 0, ams.MaxPacketSize+1)))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-		t.Errorf("oversized result = 0x%04X, want InvalidParameter", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+		t.Errorf("oversized result = 0x%04X, want DeviceInvalidSize", uint32(code))
 	}
 }
 

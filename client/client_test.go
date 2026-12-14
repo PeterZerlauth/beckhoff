@@ -53,7 +53,7 @@ func setup(t *testing.T) *client.Client {
 			copy(buf, writtenStr[:])
 			return ads.NoError
 		default:
-			return ads.SymbolNotFound
+			return ads.DeviceSymbolNotFound
 		}
 	}
 	srv.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
@@ -65,7 +65,7 @@ func setup(t *testing.T) *client.Client {
 			copy(writtenStr[:], data)
 			return ads.NoError
 		default:
-			return ads.SymbolNotFound
+			return ads.DeviceSymbolNotFound
 		}
 	}
 	srv.OnReadWrite = func(indexGroup, indexOffset uint32, readData, writeData []byte) ads.ErrorCode {
@@ -73,7 +73,7 @@ func setup(t *testing.T) *client.Client {
 			binary.LittleEndian.PutUint16(readData, binary.LittleEndian.Uint16(writeData)*2)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 
 	if err := srv.Start(); err != nil {
@@ -193,8 +193,8 @@ func TestClient(t *testing.T) {
 		if !errors.As(err, &se) {
 			t.Fatalf("err = %v, want *client.StatusError", err)
 		}
-		if se.Code != ads.SymbolNotFound {
-			t.Errorf("Code = 0x%04X, want SymbolNotFound (0x%04X)", uint32(se.Code), uint32(ads.SymbolNotFound))
+		if se.Code != ads.DeviceSymbolNotFound {
+			t.Errorf("Code = 0x%04X, want DeviceSymbolNotFound (0x%04X)", uint32(se.Code), uint32(ads.DeviceSymbolNotFound))
 		}
 	})
 
@@ -241,7 +241,7 @@ func TestMultipleServers(t *testing.T) {
 				binary.LittleEndian.PutUint16(buf, value)
 				return ads.NoError
 			}
-			return ads.SymbolNotFound
+			return ads.DeviceSymbolNotFound
 		}
 		if err := srv.Start(); err != nil {
 			t.Fatalf("start server %s: %v", name, err)

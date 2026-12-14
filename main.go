@@ -65,7 +65,7 @@ func main() {
 
 	srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
 		if indexGroup != demoGroup || uint64(indexOffset)+uint64(len(buf)) > uint64(len(data)) {
-			return ads.SymbolNotFound
+			return ads.DeviceSymbolNotFound
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -75,7 +75,7 @@ func main() {
 
 	srv.OnWrite = func(indexGroup, indexOffset uint32, writeData []byte) ads.ErrorCode {
 		if indexGroup != demoGroup || uint64(indexOffset)+uint64(len(writeData)) > uint64(len(data)) {
-			return ads.SymbolNotFound
+			return ads.DeviceSymbolNotFound
 		}
 		mu.Lock()
 		defer mu.Unlock()

@@ -384,7 +384,7 @@ srv.OnReadSymbol = func(sym server.Symbol, buf []byte) ads.ErrorCode {
     case "MAIN.nCounter":
         binary.LittleEndian.PutUint32(buf, counter)
     default:
-        return ads.SymbolNotFound
+        return ads.DeviceSymbolNotFound
     }
     return ads.NoError
 }

@@ -104,15 +104,15 @@ func TestSymbolHandleByNameServerError(t *testing.T) {
 
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8), readBody(uint32(ads.SymbolNotFound), nil))
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8), readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	err := <-errCh
 	var se *StatusError
 	if !asStatusError(err, &se) {
 		t.Fatalf("err = %v, want *StatusError", err)
 	}
-	if se.Code != ads.SymbolNotFound {
-		t.Errorf("code = 0x%04X, want SymbolNotFound", se.Code)
+	if se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("code = 0x%04X, want DeviceSymbolNotFound", se.Code)
 	}
 }
 
@@ -725,12 +725,12 @@ func TestReadValueByNameNotFound(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
-		readBody(uint32(ads.SymbolNotFound), nil))
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	err := <-errCh
 	var se *StatusError
-	if !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
-		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	if !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("err = %v, want StatusError{DeviceSymbolNotFound}", err)
 	}
 }
 
@@ -799,11 +799,11 @@ func TestReadValueByNameAsFlow(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
-		readBody(uint32(ads.SymbolNotFound), nil))
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	var se *StatusError
-	if err := <-nfCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
-		t.Errorf("not-found err = %v, want StatusError{SymbolNotFound}", err)
+	if err := <-nfCh; !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("not-found err = %v, want StatusError{DeviceSymbolNotFound}", err)
 	}
 }
 
@@ -863,11 +863,11 @@ func TestReadValueAs(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
-		readBody(uint32(ads.SymbolNotFound), nil))
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	var se *StatusError
-	if err := <-failCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
-		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	if err := <-failCh; !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("err = %v, want StatusError{DeviceSymbolNotFound}", err)
 	}
 }
 
@@ -879,7 +879,7 @@ func TestReadValueNilSymbol(t *testing.T) {
 }
 
 func TestReadValueServerError(t *testing.T) {
-	// A SymbolNotFound from the handle resolution must propagate.
+	// A DeviceSymbolNotFound from the handle resolution must propagate.
 	c, peer := newPipeClient(t)
 	startReader(c)
 
@@ -893,12 +893,12 @@ func TestReadValueServerError(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12),
-		readBody(uint32(ads.SymbolNotFound), nil))
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	err := <-errCh
 	var se *StatusError
-	if !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
-		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	if !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("err = %v, want StatusError{DeviceSymbolNotFound}", err)
 	}
 }
 
@@ -1129,11 +1129,11 @@ func TestSymbolNewSymbolError(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
-		readBody(uint32(ads.SymbolNotFound), nil))
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	var se *StatusError
-	if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
-		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("err = %v, want StatusError{DeviceSymbolNotFound}", err)
 	}
 }
 
@@ -1181,11 +1181,11 @@ func TestSymbolOperationErrors(t *testing.T) {
 			t.Errorf("%s: group = 0x%04X, want HNDBYNAME", op.name, got)
 		}
 		writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
-			readBody(uint32(ads.SymbolNotFound), nil))
+			readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 		var se *StatusError
-		if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
-			t.Errorf("%s: err = %v, want StatusError{SymbolNotFound}", op.name, err)
+		if err := <-errCh; !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+			t.Errorf("%s: err = %v, want StatusError{DeviceSymbolNotFound}", op.name, err)
 		}
 	}
 }
@@ -1302,12 +1302,12 @@ func TestAddDeviceNotificationByNameInfoError(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
-		readBody(uint32(ads.SymbolNotFound), nil))
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	err := <-errCh
 	var se *StatusError
-	if !asStatusError(err, &se) || se.Code != ads.SymbolNotFound {
-		t.Errorf("err = %v, want StatusError{SymbolNotFound}", err)
+	if !asStatusError(err, &se) || se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("err = %v, want StatusError{DeviceSymbolNotFound}", err)
 	}
 
 	// A failed resolution must not register a handler.
@@ -1494,7 +1494,7 @@ func TestSymbolUploadInfoError(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
-		readBody(uint32(ads.SymbolNotFound), nil))
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
 
 	if err := <-errCh; err == nil {
 		t.Fatal("UploadSymbols err = nil, want error")

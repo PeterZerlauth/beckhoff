@@ -31,26 +31,27 @@ const (
 	AdsTransServerOnCha AdsTransMode = 4 // server sends a sample on value change
 )
 
+// ErrorCode holds the official ADS error codes, named exactly like the
+// Beckhoff.TwinCAT.Ads AdsErrorCode enum so errors line up with TwinCAT
+// tooling. Beware the naming surprises: 0x0705 is DeviceInvalidSize (not
+// "invalid parameter"), 0x070C is DeviceNotFound, and the official
+// AccessDenied (30) is a global error, not 0x0706.
 type ErrorCode uint32
 
 const (
 	NoError ErrorCode = 0x0000
 
-	// General access / parameter errors
-	AccessDenied     ErrorCode = 0x0706
-	InvalidParameter ErrorCode = 0x0705
-	InvalidParamSize ErrorCode = 0x070C
+	// Device errors — the 0x0700 (1792, DeviceError) block.
+	DeviceInvalidGroup  ErrorCode = 0x0702
+	DeviceInvalidOffset ErrorCode = 0x0703
+	DeviceInvalidSize   ErrorCode = 0x0705
+	DeviceInvalidData   ErrorCode = 0x0706
+	DeviceNotReady      ErrorCode = 0x0707
+	DeviceBusy          ErrorCode = 0x0708
+	DeviceNotFound      ErrorCode = 0x070C
 
-	// Index / addressing errors
-	InvalidIndexGroup  ErrorCode = 0x0702
-	InvalidIndexOffset ErrorCode = 0x0703
-
-	// Symbol errors
-	SymbolNotFound ErrorCode = 0x0710
-
-	// Optional useful ones
-	DeviceNotReady ErrorCode = 0x0707
-	DeviceBusy     ErrorCode = 0x0708
+	// Symbol errors.
+	DeviceSymbolNotFound ErrorCode = 0x0710
 )
 
 type ADSState uint16

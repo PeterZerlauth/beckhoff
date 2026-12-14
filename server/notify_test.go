@@ -209,14 +209,14 @@ func startNotifServer(t *testing.T, fr *fakeRouter) *server.Server {
 			binary.LittleEndian.PutUint16(buf, v)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 	srv.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
 		if indexGroup == 1 && (indexOffset == 1 || indexOffset == 5 || indexOffset == 7) && len(data) >= 2 {
 			v = binary.LittleEndian.Uint16(data)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 
 	if err := srv.Start(); err != nil {
@@ -348,12 +348,12 @@ func TestNotificationPushFailureDeletesNotification(t *testing.T) {
 	// notification so it cannot leak.
 	handle(t, srv, buildReq(ads.CmdWrite, 2, writePayload(1, 7, []byte{1, 0})))
 
-	// The handle is gone: deleting it reports InvalidParameter.
+	// The handle is gone: deleting it reports DeviceInvalidSize.
 	var del [4]byte
 	binary.LittleEndian.PutUint32(del[:], h)
 	_, delBody := handle(t, srv, buildReq(ads.CmdDeleteNotification, 3, del[:]))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.InvalidParameter {
-		t.Errorf("delete result = 0x%04X, want InvalidParameter", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceInvalidSize {
+		t.Errorf("delete result = 0x%04X, want DeviceInvalidSize", uint32(code))
 	}
 }
 
@@ -407,7 +407,7 @@ func startInternalChangeServer(t *testing.T, fr *fakeRouter) (*server.Server, fu
 			mu.Unlock()
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 
 	if err := srv.Start(); err != nil {
@@ -490,14 +490,14 @@ func startNotifSymbolicServer(t *testing.T, fr *fakeRouter) *server.SymbolicServ
 			binary.LittleEndian.PutUint16(buf, v)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 	ss.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
 		if indexGroup == 1 && indexOffset == 7 && len(data) >= 2 {
 			v = binary.LittleEndian.Uint16(data)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 	ss.AddSymbol(server.Symbol{
 		Name: "MAIN.nValue", IndexGroup: 1, IndexOffset: 7,
@@ -580,15 +580,15 @@ func TestNotificationBySymbolHandle(t *testing.T) {
 	handleSym(t, ss, buildReq(ads.CmdWrite, 4,
 		wPayload(ads.IgrpSymReleaseHandle, 0, le32(symHandle))))
 	_, delBody := handle(t, ss.Server, buildReq(ads.CmdDeleteNotification, 5, le32(notifHandle)))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.InvalidParameter {
-		t.Errorf("delete after release = 0x%04X, want InvalidParameter", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceInvalidSize {
+		t.Errorf("delete after release = 0x%04X, want DeviceInvalidSize", uint32(code))
 	}
 	handle(t, ss.Server, buildReq(ads.CmdWrite, 6, writePayload(1, 7, []byte{0x3A, 0x00})))
 	fr.expectNoFrame(t, 200*time.Millisecond)
 }
 
 // TestNotificationBySymbolHandleUnknownHandle verifies that subscribing on an
-// unknown symbol handle is rejected with SymbolNotFound — the official client
+// unknown symbol handle is rejected with DeviceSymbolNotFound — the official client
 // recovers by re-resolving the symbol.
 func TestNotificationBySymbolHandleUnknownHandle(t *testing.T) {
 	fr := newFakeRouter(t)
@@ -596,8 +596,8 @@ func TestNotificationBySymbolHandleUnknownHandle(t *testing.T) {
 
 	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, 999999, 2,
 		ads.AdsTransServerOnCha, 0, 0))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.SymbolNotFound {
-		t.Errorf("result = 0x%04X, want SymbolNotFound", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceSymbolNotFound {
+		t.Errorf("result = 0x%04X, want DeviceSymbolNotFound", uint32(code))
 	}
 }
 
@@ -618,8 +618,8 @@ func TestNotificationBySymbolHandleRemovedSymbol(t *testing.T) {
 	}
 
 	_, delBody := handle(t, ss.Server, buildReq(ads.CmdDeleteNotification, 3, le32(notifHandle)))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.InvalidParameter {
-		t.Errorf("delete after remove = 0x%04X, want InvalidParameter", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceInvalidSize {
+		t.Errorf("delete after remove = 0x%04X, want DeviceInvalidSize", uint32(code))
 	}
 }
 
@@ -722,7 +722,7 @@ func TestSymbolVersionWatch(t *testing.T) {
 	}
 	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 4,
 		rwPayload(ads.IgrpSymVersion, 0, 1, []byte{0xFF})))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
-		t.Errorf("write to version group = 0x%04X, want InvalidParameter", uint32(code))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+		t.Errorf("write to version group = 0x%04X, want DeviceInvalidSize", uint32(code))
 	}
 }

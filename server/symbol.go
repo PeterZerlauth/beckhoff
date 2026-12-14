@@ -220,7 +220,7 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 					// byte; the group is read-only, so any write data is
 					// rejected.
 					if writeLen > 0 {
-						return buildReadWriteResponse(header, ads.InvalidParameter, nil), true
+						return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil), true
 					}
 					return ss.handleSymbolVersion(header,
 						binary.LittleEndian.Uint32(req[8:12])), true
@@ -249,7 +249,7 @@ func (ss *SymbolicServer) handleSymbolHandleByName(header *ams.Header, writeData
 	handle, ok := ss.acquireHandle(name)
 	if !ok {
 		ss.log.Warn("symbol not found", "name", name)
-		return buildReadWriteResponse(header, ads.SymbolNotFound, nil)
+		return buildReadWriteResponse(header, ads.DeviceSymbolNotFound, nil)
 	}
 
 	var data [4]byte
@@ -266,7 +266,7 @@ func (ss *SymbolicServer) handleSymbolInfoByNameEx(header *ams.Header, writeData
 
 	if !ok {
 		ss.log.Warn("symbol not found", "name", name)
-		return buildReadWriteResponse(header, ads.SymbolNotFound, nil)
+		return buildReadWriteResponse(header, ads.DeviceSymbolNotFound, nil)
 	}
 
 	return buildReadWriteResponse(header, ads.NoError, symbol.BuildEntry(sym))
@@ -295,12 +295,12 @@ func (ss *SymbolicServer) handleSymbolUploadInfo(header *ams.Header) []byte {
 // the blob returns the remaining bytes (a short read).
 func (ss *SymbolicServer) handleSymbolUpload(header *ams.Header, offset, length uint32) []byte {
 	if length > ams.MaxPacketSize {
-		return buildReadResponse(header, ads.InvalidParameter, nil)
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
 	}
 
 	blob := symbol.BuildEntries(ss.Symbols())
 	if uint64(offset) > uint64(len(blob)) {
-		return buildReadResponse(header, ads.InvalidIndexOffset, nil)
+		return buildReadResponse(header, ads.DeviceInvalidOffset, nil)
 	}
 
 	end := uint64(offset) + uint64(length)
@@ -313,7 +313,7 @@ func (ss *SymbolicServer) handleSymbolUpload(header *ams.Header, offset, length 
 func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, length uint32) []byte {
 	sym, ok := ss.lookupHandle(handle)
 	if !ok {
-		return buildReadResponse(header, ads.InvalidIndexOffset, nil)
+		return buildReadResponse(header, ads.DeviceInvalidOffset, nil)
 	}
 
 	data := make([]byte, length)
@@ -325,7 +325,7 @@ func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, le
 	case ss.OnRead != nil:
 		err = ss.OnRead(sym.IndexGroup, sym.IndexOffset, data)
 	default:
-		err = ads.InvalidIndexOffset
+		err = ads.DeviceInvalidOffset
 	}
 	ss.mu.RUnlock()
 
@@ -335,7 +335,7 @@ func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, le
 func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle uint32, data []byte) []byte {
 	sym, ok := ss.lookupHandle(handle)
 	if !ok {
-		return buildWriteResponse(header, ads.InvalidIndexOffset)
+		return buildWriteResponse(header, ads.DeviceInvalidOffset)
 	}
 
 	ss.mu.Lock()
@@ -346,7 +346,7 @@ func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle ui
 	case ss.OnWrite != nil:
 		err = ss.OnWrite(sym.IndexGroup, sym.IndexOffset, data)
 	default:
-		err = ads.InvalidIndexOffset
+		err = ads.DeviceInvalidOffset
 	}
 	ss.mu.Unlock()
 
@@ -366,7 +366,7 @@ func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle ui
 func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handle, readLen uint32, writeData []byte) []byte {
 	sym, ok := ss.lookupHandle(handle)
 	if !ok {
-		return buildReadWriteResponse(header, ads.InvalidIndexOffset, nil)
+		return buildReadWriteResponse(header, ads.DeviceInvalidOffset, nil)
 	}
 
 	readBuf := make([]byte, readLen)
@@ -384,7 +384,7 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 			case ss.OnWrite != nil:
 				err = ss.OnWrite(sym.IndexGroup, sym.IndexOffset, writeData)
 			default:
-				err = ads.InvalidIndexOffset
+				err = ads.DeviceInvalidOffset
 			}
 		}
 		if err == ads.NoError {
@@ -394,7 +394,7 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 			case ss.OnRead != nil:
 				err = ss.OnRead(sym.IndexGroup, sym.IndexOffset, readBuf)
 			default:
-				err = ads.InvalidIndexOffset
+				err = ads.DeviceInvalidOffset
 			}
 		}
 	}
@@ -410,7 +410,7 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 
 func (ss *SymbolicServer) handleSymbolRelease(header *ams.Header, data []byte) []byte {
 	if len(data) < 4 {
-		return buildWriteResponse(header, ads.InvalidParameter)
+		return buildWriteResponse(header, ads.DeviceInvalidSize)
 	}
 	symHandle := binary.LittleEndian.Uint32(data[0:4])
 	ss.releaseHandle(symHandle)
@@ -434,7 +434,7 @@ func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, r
 	sym, ok := ss.lookupHandle(symHandle)
 	if !ok {
 		ss.log.Warn("device notification on unknown symbol handle", "handle", symHandle)
-		return buildAddNotificationResponse(header, ads.SymbolNotFound, 0)
+		return buildAddNotificationResponse(header, ads.DeviceSymbolNotFound, 0)
 	}
 
 	// Same request, but addressed to the symbol's raw data.
@@ -494,7 +494,7 @@ func (ss *SymbolicServer) handleSymbolVersionRead(group, offset uint32, buf []by
 // change (AddSymbol, RemoveSymbol, ClearSymbols).
 func (ss *SymbolicServer) handleSymbolVersion(header *ams.Header, length uint32) []byte {
 	if length == 0 || length > ams.MaxPacketSize {
-		return buildReadResponse(header, ads.InvalidParameter, nil)
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
 	}
 	buf := make([]byte, length)
 	buf[0] = byte(ss.symVersion.Load())

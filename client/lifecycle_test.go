@@ -214,7 +214,7 @@ func TestCustomRouterPort(t *testing.T) {
 			binary.LittleEndian.PutUint16(buf, 77)
 			return ads.NoError
 		}
-		return ads.SymbolNotFound
+		return ads.DeviceSymbolNotFound
 	}
 	srv.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
 	if err := srv.Start(); err != nil {

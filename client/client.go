@@ -77,7 +77,7 @@ type DeviceInfo struct {
 // code. Use errors.As to retrieve the code:
 //
 //	var se *client.StatusError
-//	if errors.As(err, &se) && se.Code == ads.SymbolNotFound { ... }
+//	if errors.As(err, &se) && se.Code == ads.DeviceSymbolNotFound { ... }
 type StatusError struct {
 	Op   string
 	Code ads.ErrorCode
