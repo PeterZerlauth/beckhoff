@@ -1023,6 +1023,167 @@ func TestSymbolicServerEndToEnd(t *testing.T) {
 	})
 }
 
+// TestConcurrentByNameMultipleClients verifies by-name access from two
+// clients to one SymbolicServer. Both clients keep their own handle cache
+// (the server assigns a fresh handle per resolution, so the caches never
+// interact): phase 1 hammers a shared symbol from both clients at once —
+// ReadWriteByName is atomic per command under the server lock, so each
+// client must read back exactly what it wrote — and phase 2 replaces a
+// symbol server-side, which invalidates both clients' cached handles; the
+// by-name operations must transparently re-resolve and keep working.
+func TestConcurrentByNameMultipleClients(t *testing.T) {
+	startRouter(t)
+	ss := startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	c1 := connectClient(t, serverPort1)
+	c2 := connectClient(t, serverPort1)
+
+	// Phase 1: concurrent by-name access on the shared counter.
+	const rounds = 30
+	var wg sync.WaitGroup
+	errCh := make(chan error, 4*rounds)
+	worker := func(c *client.Client, base uint32) {
+		defer wg.Done()
+		for j := 0; j < rounds; j++ {
+			val := base + uint32(j)
+			var wb [4]byte
+			binary.LittleEndian.PutUint32(wb[:], val)
+
+			readBuf := make([]byte, 4)
+			if err := c.ReadWriteByName("MAIN.nCounter", readBuf, wb[:]); err != nil {
+				errCh <- fmt.Errorf("readwrite %d: %w", val, err)
+				return
+			}
+			if got := binary.LittleEndian.Uint32(readBuf); got != val {
+				errCh <- fmt.Errorf("readback = %d, want own write %d", got, val)
+				return
+			}
+			// The stable value symbol: plain cached-handle reads.
+			vbuf, err := c.ReadByNameAny("MAIN.nValue", 2)
+			if err != nil {
+				errCh <- fmt.Errorf("read nValue: %w", err)
+				return
+			}
+			if got := binary.LittleEndian.Uint16(vbuf); got != 42 {
+				errCh <- fmt.Errorf("nValue = %d, want 42", got)
+				return
+			}
+		}
+	}
+	wg.Add(2)
+	go worker(c1, 0)
+	go worker(c2, 1000)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+
+	// Phase 2: replace MAIN.nCounter server-side. An explicitly acquired
+	// handle dies with the removal, and both clients' cached handles go
+	// stale — the next by-name operations must recover automatically.
+	oldHandle, err := c1.SymbolHandleByName("MAIN.nCounter")
+	if err != nil {
+		t.Fatalf("SymbolHandleByName: %v", err)
+	}
+	if !ss.RemoveSymbol("MAIN.nCounter") {
+		t.Fatal("RemoveSymbol(MAIN.nCounter) = false, want true")
+	}
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5,
+		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+	})
+
+	// The removed handle is dead on the server.
+	if err := c1.ReadByHandle(oldHandle, make([]byte, 4)); err == nil {
+		t.Error("read via removed handle = nil, want error")
+	}
+
+	// By-name access recovers from the stale caches on both clients.
+	for i, c := range []*client.Client{c1, c2} {
+		val := uint32(0x11111111 + i)
+		var wb [4]byte
+		binary.LittleEndian.PutUint32(wb[:], val)
+		if err := c.WriteByName("MAIN.nCounter", wb[:]); err != nil {
+			t.Fatalf("client %d WriteByName after table change: %v", i, err)
+		}
+		buf, err := c.ReadByNameAny("MAIN.nCounter", 4)
+		if err != nil {
+			t.Fatalf("client %d ReadByName after table change: %v", i, err)
+		}
+		if got := binary.LittleEndian.Uint32(buf); got != val {
+			t.Errorf("client %d value = 0x%08X, want 0x%08X", i, got, val)
+		}
+	}
+	// The untouched symbol's cache entry is still valid (no spurious
+	// re-resolution): a plain read returns the stable value.
+	if buf, err := c1.ReadByNameAny("MAIN.nValue", 2); err != nil ||
+		binary.LittleEndian.Uint16(buf) != 42 {
+		t.Errorf("nValue after table change = %v, %v; want 42", buf, err)
+	}
+}
+
+// TestDualNotificationSubscribers verifies that two clients can subscribe to
+// the same symbol by name at once: each AddDeviceNotificationByName holds its
+// own symbol handle, and every write must reach both subscribers.
+func TestDualNotificationSubscribers(t *testing.T) {
+	startRouter(t)
+	startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	c1 := connectClient(t, serverPort1)
+	c2 := connectClient(t, serverPort1)
+	cw := connectClient(t, serverPort1) // the writer
+
+	notes1 := make(chan client.DeviceNotification, 8)
+	notes2 := make(chan client.DeviceNotification, 8)
+	h1, err := c1.AddDeviceNotificationByName("MAIN.nTrigger",
+		ads.AdsTransServerOnCha, 0, 0,
+		func(n client.DeviceNotification) { notes1 <- n })
+	if err != nil {
+		t.Fatalf("c1 AddDeviceNotificationByName: %v", err)
+	}
+	defer func() { _ = c1.DeleteDeviceNotification(h1) }()
+	h2, err := c2.AddDeviceNotificationByName("MAIN.nTrigger",
+		ads.AdsTransServerOnCha, 0, 0,
+		func(n client.DeviceNotification) { notes2 <- n })
+	if err != nil {
+		t.Fatalf("c2 AddDeviceNotificationByName: %v", err)
+	}
+	defer func() { _ = c2.DeleteDeviceNotification(h2) }()
+
+	// Distinct non-zero values: nTrigger starts at 0, so every write is a
+	// change and fires on-change for both subscribers.
+	const writes = 5
+	for j := 1; j <= writes; j++ {
+		var wb [2]byte
+		binary.LittleEndian.PutUint16(wb[:], uint16(j))
+		if err := cw.WriteByName("MAIN.nTrigger", wb[:]); err != nil {
+			t.Fatalf("write %d: %v", j, err)
+		}
+	}
+
+	for idx, notes := range []chan client.DeviceNotification{notes1, notes2} {
+		seen := make(map[uint16]int, writes)
+		for i := 0; i < writes; i++ {
+			select {
+			case n := <-notes:
+				if len(n.Data) < 2 {
+					t.Errorf("client %d sample %d: short data % X", idx, i, n.Data)
+					continue
+				}
+				seen[binary.LittleEndian.Uint16(n.Data)]++
+			case <-time.After(3 * time.Second):
+				t.Fatalf("client %d: only %d/%d notifications arrived", idx, i, writes)
+			}
+		}
+		for j := 1; j <= writes; j++ {
+			if seen[uint16(j)] == 0 {
+				t.Errorf("client %d missing notification for value %d", idx, j)
+			}
+		}
+	}
+}
+
 // TestStructSymbolEndToEnd reads a structured symbol — a fixed-layout struct
 // served as an opaque ADST_BIGTYPE blob — end to end: the server hands out the
 // struct's raw bytes at its address (via the OnRead fallback, no
