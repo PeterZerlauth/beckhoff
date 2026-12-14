@@ -117,15 +117,34 @@ func (c *Client) routeAMS(header, body []byte) {
 // and are told apart by their AMS port. A requested port of 0 (UNFIXEDPORT)
 // asks the router to assign a free dynamic port, as official TwinCAT clients
 // do.
+//
+// Official clients may query the router with GetLocalId (AMS/TCP 0x1002)
+// before registering — the request is answered and the handshake continues on
+// the same connection.
 func (c *Client) handleRegister() error {
-	command, _, body, err := c.readPacket()
-	if err != nil {
-		return err
-	}
+	for {
+		command, _, body, err := c.readPacket()
+		if err != nil {
+			return err
+		}
 
-	if command != ams.AmsTcpCmdPortConnect {
-		return fmt.Errorf("expected PortConnect (0x1000), got 0x%04X", command)
+		switch command {
+		case ams.AmsTcpCmdGetLocalId:
+			if err := c.writeLocalId(); err != nil {
+				return err
+			}
+
+		case ams.AmsTcpCmdPortConnect:
+			return c.handlePortConnect(body)
+
+		default:
+			return fmt.Errorf("expected PortConnect (0x1000) or GetLocalId (0x1002), got 0x%04X", command)
+		}
 	}
+}
+
+// handlePortConnect completes the PortConnect half of handleRegister.
+func (c *Client) handlePortConnect(body []byte) error {
 	if len(body) < 2 {
 		return fmt.Errorf("PortConnect request too short: %d bytes", len(body))
 	}
@@ -155,6 +174,22 @@ func (c *Client) handleRegister() error {
 	log.Printf("Registered client: %v port=%d (requested %d)\n", c.netId, c.port, requested)
 
 	return nil
+}
+
+// writeLocalId answers the router-level GetLocalId request (AMS/TCP 0x1002)
+// with the router's local AMS NetId: [cmd=0x1002][len=6][netid (6)]. The
+// official client uses the request to discover the router's NetId and accepts
+// the reply only when the declared length is 6, so the layout is exact.
+func (c *Client) writeLocalId() error {
+	var res [12]byte
+	binary.LittleEndian.PutUint16(res[0:2], ams.AmsTcpCmdGetLocalId)
+	binary.LittleEndian.PutUint32(res[2:6], 6) // netid (6 bytes)
+	copy(res[6:12], c.router.localNetId[:])
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.conn.Write(res[:])
+	return err
 }
 
 func (c *Client) Send(data []byte) error {

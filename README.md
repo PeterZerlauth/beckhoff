@@ -46,8 +46,6 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
   `ADSIGRP_SYM_VALBYHND`, the flow official clients use for symbol paths) are
   served from the symbol's raw address through `OnRead`/`OnWrite`; a server
   that only provides `OnReadSymbol`/`OnWriteSymbol` callbacks is not covered.
-* The AMS router does not answer the `GetLocalId` (AMS/TCP 0x1002) request;
-  official clients recover from the missing reply, so it is left unimplemented.
 * **ADS router for standalone operation on linux** is experimental.
 
 ## Demo
@@ -207,7 +205,9 @@ data-access commands (read, write, read/write, state, device info, write
 control) plus raw and string "any" helpers.
 
 The client and router speak the official Beckhoff AMS/TCP wire protocol: the
-`PortConnect`/`PortClose` router handshake, the 6-byte AMS/TCP + 32-byte AMS
+`PortConnect`/`PortClose` router handshake — including the `GetLocalId`
+(AMS/TCP 0x1002) request official clients send to discover the router's NetId,
+answered with `[0x1002][len=6][netid]` — the 6-byte AMS/TCP + 32-byte AMS
 header framing, the standard ADS command IDs and payloads, and the AMS state
 flags. As a result the client registers with — and can talk to — a standard
 TwinCAT AMS router, and the router accepts official ADS clients and servers.
