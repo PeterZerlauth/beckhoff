@@ -74,13 +74,15 @@ func (w *fileWriter) close() {
 	}
 }
 
-// Logger writes to a daily log file and to stdout. It rotates at midnight and
-// keeps the newest keep log files.
+// Logger writes log records to its sink: either a daily log file plus
+// stdout (rotating at midnight, keeping the newest keep files) or — for the
+// quiet default created by GetLogger("") — stderr only, with nothing on
+// disk and no rotation.
 type Logger struct {
 	dir  string
 	keep int
 
-	w    *fileWriter
+	w    *fileWriter // nil for the quiet default logger
 	log  *slog.Logger
 	stop chan struct{}
 
@@ -92,17 +94,75 @@ var (
 	once     sync.Once
 )
 
+const (
+	// envLogDir and envLogLevel configure the default logger created by
+	// GetLogger(""): a directory restores daily file logging, the level
+	// selects the minimum severity for any sink.
+	envLogDir   = "BECKHOFF_ADS_LOG_DIR"
+	envLogLevel = "BECKHOFF_ADS_LOG_LEVEL"
+)
+
+// defaultSink is where the quiet default logger writes; tests replace it.
+var defaultSink io.Writer = os.Stderr
+
 // GetLogger returns the singleton instance. path is the directory in which
-// log files are created ("" means the current directory). keep is the number
-// of rotated log files to retain.
+// log files are created; keep is the number of rotated log files to retain.
+//
+// A non-empty path selects explicit file logging: daily files in path plus
+// stdout, every level from DEBUG up, rotated and cleaned up as before.
+//
+// The empty path selects the default logger, which is quiet by design:
+// WARN and above go to stderr and nothing is written to disk, so library
+// users that never configured logging get no CWD log files and no
+// per-operation log overhead on the hot path. Two environment variables
+// configure it: BECKHOFF_ADS_LOG_DIR restores daily file logging (INFO and
+// above by default), and BECKHOFF_ADS_LOG_LEVEL (debug, info, warn, error)
+// overrides the level in both modes.
 func GetLogger(path string, keep int) *Logger {
 	once.Do(func() {
+		if path == "" {
+			instance = defaultLogger(keep)
+			return
+		}
 		instance = newLogger(path, keep)
 	})
 	return instance
 }
 
+// defaultLogger builds the logger for GetLogger(""): the quiet stderr
+// default unless BECKHOFF_ADS_LOG_DIR restores file logging.
+func defaultLogger(keep int) *Logger {
+	dir := strings.TrimSpace(os.Getenv(envLogDir))
+	levelName := strings.ToLower(strings.TrimSpace(os.Getenv(envLogLevel)))
+
+	if dir != "" {
+		return newLoggerAtLevel(dir, keep, parseLevel(levelName, slog.LevelInfo))
+	}
+	return newQuietLogger(parseLevel(levelName, slog.LevelWarn), keep)
+}
+
+// parseLevel maps a level name to a slog level; unrecognized values fall
+// back to the given default.
+func parseLevel(name string, fallback slog.Level) slog.Level {
+	switch name {
+	case "debug":
+		return slog.LevelDebug
+	case "info":
+		return slog.LevelInfo
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return fallback
+	}
+}
+
 func newLogger(dir string, keep int) *Logger {
+	return newLoggerAtLevel(dir, keep, slog.LevelDebug)
+}
+
+func newLoggerAtLevel(dir string, keep int, level slog.Level) *Logger {
 	today := time.Now().Format(dateLayout)
 
 	w := &fileWriter{}
@@ -112,7 +172,7 @@ func newLogger(dir string, keep int) *Logger {
 
 	multi := io.MultiWriter(os.Stdout, w)
 	handler := slog.NewTextHandler(multi, &slog.HandlerOptions{
-		Level: slog.LevelDebug,
+		Level: level,
 	})
 
 	l := &Logger{
@@ -126,6 +186,20 @@ func newLogger(dir string, keep int) *Logger {
 	l.startRotation()
 
 	return l
+}
+
+// newQuietLogger builds the diskless default logger: the given level on
+// defaultSink (stderr by default), no file, no rotation.
+func newQuietLogger(level slog.Level, keep int) *Logger {
+	handler := slog.NewTextHandler(defaultSink, &slog.HandlerOptions{
+		Level: level,
+	})
+
+	return &Logger{
+		keep: keep,
+		log:  slog.New(handler),
+		stop: make(chan struct{}),
+	}
 }
 
 func (l *Logger) startRotation() {
@@ -190,7 +264,9 @@ func (l *Logger) cleanupOldLogs() {
 func (l *Logger) Close() {
 	l.closeOnce.Do(func() {
 		close(l.stop)
-		l.w.close()
+		if l.w != nil {
+			l.w.close()
+		}
 	})
 }
 

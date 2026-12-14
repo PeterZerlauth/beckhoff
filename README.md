@@ -27,7 +27,9 @@ reach the Go server.
     TwinCAT 3 notification-stamp format
   * Named symbol access via `SymbolicServer` (handle-by-name,
     value-by-handle, symbol-table upload, symbol-version watch)
-  * Structured logging to terminal and file
+  * Structured logging — quiet by default (WARN+ to stderr, nothing on disk);
+    set `BECKHOFF_ADS_LOG_DIR` / `BECKHOFF_ADS_LOG_LEVEL` to enable file
+    logging and change the level
 * Client-side ([details](client/README.md)):
   * `TcAdsClient`-style API: read, write, read/write, state, device info,
     write control, plus raw and string "any" helpers

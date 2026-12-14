@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -178,5 +179,157 @@ func TestLogWritesToFile(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "ping-test") {
 		t.Errorf("log file = %q, want containing %q", data, "ping-test")
+	}
+}
+
+/* ===================== DEFAULT (QUIET) LOGGER ===================== */
+
+// TestDefaultLoggerQuiet verifies the GetLogger("") default with no
+// environment configuration: no log file is created anywhere, WARN and
+// above go to the default sink, INFO is suppressed.
+func TestDefaultLoggerQuiet(t *testing.T) {
+	t.Setenv(envLogDir, "")
+	t.Setenv(envLogLevel, "")
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	var buf bytes.Buffer
+	restoreSink := defaultSink
+	defaultSink = &buf
+	t.Cleanup(func() { defaultSink = restoreSink })
+
+	l := defaultLogger(7)
+	t.Cleanup(l.Close)
+
+	l.Log().Info("quiet-info", "k", "v")
+	l.Log().Warn("quiet-warn", "k", "v")
+
+	out := buf.String()
+	if strings.Contains(out, "quiet-info") {
+		t.Errorf("INFO must be suppressed by default, got %q", out)
+	}
+	if !strings.Contains(out, "quiet-warn") {
+		t.Errorf("WARN must pass by default, got %q", out)
+	}
+
+	// No log file may appear in the working directory.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".log") {
+			t.Errorf("unexpected log file created: %s", e.Name())
+		}
+	}
+}
+
+// TestDefaultLoggerEnvLevel verifies BECKHOFF_ADS_LOG_LEVEL: an explicit
+// level applies to the quiet (stderr) sink.
+func TestDefaultLoggerEnvLevel(t *testing.T) {
+	t.Setenv(envLogDir, "")
+	t.Setenv(envLogLevel, "info")
+
+	var buf bytes.Buffer
+	restoreSink := defaultSink
+	defaultSink = &buf
+	t.Cleanup(func() { defaultSink = restoreSink })
+
+	l := defaultLogger(7)
+	t.Cleanup(l.Close)
+
+	l.Log().Info("env-level-info")
+	l.Log().Debug("env-level-debug")
+
+	out := buf.String()
+	if !strings.Contains(out, "env-level-info") {
+		t.Errorf("INFO with level=info must pass, got %q", out)
+	}
+	if strings.Contains(out, "env-level-debug") {
+		t.Errorf("DEBUG with level=info must be suppressed, got %q", out)
+	}
+}
+
+// TestDefaultLoggerEnvDir verifies BECKHOFF_ADS_LOG_DIR: daily file logging
+// is restored (INFO and above by default) and nothing lands in the CWD.
+func TestDefaultLoggerEnvDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(envLogDir, dir)
+	t.Setenv(envLogLevel, "")
+
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	l := defaultLogger(7)
+	t.Cleanup(l.Close)
+
+	l.Log().Info("env-dir-info")
+	l.Log().Debug("env-dir-debug")
+
+	data, err := os.ReadFile(filepath.Join(dir, time.Now().Format(dateLayout)+".log"))
+	if err != nil {
+		t.Fatalf("read env-dir log file: %v", err)
+	}
+	if !strings.Contains(string(data), "env-dir-info") {
+		t.Errorf("log file = %q, want containing %q", data, "env-dir-info")
+	}
+	if strings.Contains(string(data), "env-dir-debug") {
+		t.Errorf("log file = %q, want DEBUG suppressed at the default INFO level", data)
+	}
+
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatalf("read cwd: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("unexpected files in CWD: %v", entries)
+	}
+}
+
+// TestDefaultLoggerEnvBadLevel verifies that an unrecognized level falls
+// back to the mode default: WARN and above for the quiet sink.
+func TestDefaultLoggerEnvBadLevel(t *testing.T) {
+	t.Setenv(envLogDir, "")
+	t.Setenv(envLogLevel, "verbose")
+
+	var buf bytes.Buffer
+	restoreSink := defaultSink
+	defaultSink = &buf
+	t.Cleanup(func() { defaultSink = restoreSink })
+
+	l := defaultLogger(7)
+	t.Cleanup(l.Close)
+
+	l.Log().Info("bad-level-info")
+	l.Log().Warn("bad-level-warn")
+
+	out := buf.String()
+	if strings.Contains(out, "bad-level-info") {
+		t.Errorf("invalid level should fall back to WARN: got %q", out)
+	}
+	if !strings.Contains(out, "bad-level-warn") {
+		t.Errorf("WARN must pass with the fallback level, got %q", out)
+	}
+}
+
+// TestQuietLoggerCloseIsSafe verifies Close on the diskless quiet logger
+// (no file writer) does not panic and is idempotent.
+func TestQuietLoggerCloseIsSafe(t *testing.T) {
+	t.Setenv(envLogDir, "")
+	t.Setenv(envLogLevel, "")
+
+	restoreSink := defaultSink
+	defaultSink = io.Discard
+	t.Cleanup(func() { defaultSink = restoreSink })
+
+	l := defaultLogger(7)
+	l.Close()
+	l.Close() // must not panic (closeOnce, nil writer)
+
+	select {
+	case <-l.stop:
+	default:
+		t.Error("stop channel not closed")
 	}
 }
