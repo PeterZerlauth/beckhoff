@@ -107,10 +107,84 @@ Contributions are welcome and appreciated — especially since this is an experi
 
 ### Ways to contribute
 
-- Improve protocol compatibility with TwinCAT ADS
-- Add Linux/standalone AMS router
-- Implement missing ADS features (symbol file upload/download, SUMUP reads)
+- Improve protocol compatibility with TwinCAT ADS: the ADS type system
+  (data-type upload, struct/array/enum description, nested instance paths)
+  and RPC method invocation are the biggest open gaps — see Known limitations
+- Harden the experimental Linux/standalone AMS router toward production use
+- Implement the remaining symbol features: symbol download (client → server)
+  and SUMUP reads
 - Extend client-side tooling for testing
+- Validate interop against TwinCAT XAE and the official C# stack, and add
+  wire-level tests for anything new the validation uncovers
 - Fix edge cases in packet parsing or error handling
 - Improve logging, debugging, and tracing
 - Add unit and integration tests
+
+## Benchmarks
+
+Cross-stack numbers measured on an AMD Ryzen 9 9950X (Linux, Go 1.27.5,
+.NET 8), all traffic through the Go AMS router on 127.0.0.1: the Go demo
+server and the official C# `AdsSymbolicServer` (Beckhoff.TwinCAT.Ads 7.0.453)
+register side by side, so client and server stacks compare independently.
+Each mode runs 10,000 operations after 100 warmup; latency is per operation,
+lower is better.
+
+### Cross-stack latency
+
+| Operation | Go → Go | Go → C# | C# → Go | C# → C# |
+|---|---|---|---|---|
+| Raw read (address) | **17.0 µs** | 31.6 µs | 26.7 µs | 40.6 µs |
+| Raw write | **17.5 µs** | 24.9 µs | 26.7 µs | 42.1 µs |
+| Read + write (one command) | **17.9 µs** | 26.7 µs | 27.8 µs | 36.6 µs |
+| Symbol read (held handle) | **16.2 µs** | 23.3 µs | 27.5 µs | 37.7 µs |
+| Symbol write (held handle) | **16.7 µs** | 23.6 µs | 26.2 µs | 38.6 µs |
+| Symbol read by name (cached handle) | **16.4 µs** | 24.1 µs | — | — |
+| Symbol read by name (handle per op)¹ | 47.6 µs | 69.7 µs | 83.0 µs | 117.7 µs |
+| On-change notification (write + push) | **15.5 µs** | — ³ | 26.8 µs | — ³ |
+
+¹ The official client's by-name convenience flow creates and releases a
+symbol handle per operation (`CreateVariableHandle` → read →
+`DeleteVariableHandle`). This library's by-name operations cache the
+name → handle resolution, so a repeated `ReadByName` costs the same single
+round trip as a held-handle read (16.4 µs vs 16.2 µs) instead of paying
+three per call — see "Name-handle cache" in [client/README.md](client/README.md).
+
+³ Not measured: the write + push-wait flow hangs against the official C#
+server from both clients (killed after minutes without completing the 10,000
+ops; the one run that finished recorded corrupted negative latencies). The
+same mode completes in seconds against the Go server.
+
+### Cyclic notifications (100 Hz, 5 s window)
+
+| Mode | Go → Go | Go → C# | C# → Go | C# → C# |
+|---|---|---|---|---|
+| Raw index group | 499 pushes, jitter 409 µs | rejected ² | 500 pushes, jitter 0.5 µs | rejected ² |
+| Symbol path | 499 pushes, jitter 394 µs | 387 pushes @ 77.4 Hz, jitter 4.4 ms ² | 500 pushes, jitter 0.5 µs | 415 pushes @ 83.0 Hz, jitter 3.9 ms ² |
+
+² Interop findings against the official C# server: raw index-group cyclic
+notification registration is rejected with `DeviceServiceNotSupported`
+(0x0701) — reproduced from both the Go and the official C# client — while
+symbol-path cyclic notifications are accepted but merge or skip a fifth to a
+quarter of the requested cycles (77–83 Hz of 100 Hz). The Go client's ~0.4 ms
+cyclic jitter is the Go runtime's wake-from-idle latency for the reader
+goroutine, not protocol overhead — the official C# client measures 0.5 µs
+against the same Go server (see Known limitations).
+
+### In-process microbenchmarks
+
+`go test -bench . -benchtime=50000x ./client/ ./server/` — no sockets,
+net.Pipe (client) and direct packet dispatch (server):
+
+| Benchmark | ns/op | Measures |
+|---|---|---|
+| client `BenchmarkClientRead` | ~2,950 | single-round-trip read floor |
+| client `BenchmarkClientReadByName` | ~2,980 | by-name read with cached handle |
+| client `BenchmarkClientReadValueByName` | ~5,940 | type-info + value read by name |
+| client `BenchmarkSymbolRead` | ~2,820 | cached `Symbol` handle read |
+| client `BenchmarkClientReadValueByInfo` | ~2,880 | direct-address value read |
+| server `BenchmarkHandlePacketRead` | ~25 | packet dispatch + OnRead + framing |
+| server `BenchmarkHandlePacketConcurrent` | ~84 | same, concurrent load |
+| server `BenchmarkSymbolValueRead` | ~26 | symbol value read path |
+| server `BenchmarkSymbolValueWrite` | ~26 | symbol value write path |
+| server `BenchmarkSymbolValueReadWrite` | ~27 | symbol read-write path |
+| server `BenchmarkNotifyPush` | ~1,290 | notification push to a subscriber |
