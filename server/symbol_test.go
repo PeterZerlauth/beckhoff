@@ -1090,3 +1090,99 @@ func TestSymbolicServerRemoveRpcMethod(t *testing.T) {
 		t.Errorf("cleared method result = 0x%04X, want DeviceSymbolNotFound", got)
 	}
 }
+
+// TestSymbolicServerRpcProperty covers the official RpcInvokeParser
+// convention: a "__get"/"__set" prefixed accessor addresses the property
+// symbol "instance#Name" — the prefix is stripped, so the Go server exposes
+// the same names a real PLC does. Because both accessors share that one
+// path, a property is ONE handler that tells get from set by the write data:
+// empty is a get, non-empty a set.
+func TestSymbolicServerRpcProperty(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+
+	// A read/write property "Setpoint" registered under its plain name.
+	var setpoint uint32 = 10
+	ss.AddRpcMethod("fb", "Setpoint", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(readBuf) < 4 {
+			return ads.DeviceInvalidSize
+		}
+		if len(writeData) == 0 {
+			// Get: return the current value.
+			binary.LittleEndian.PutUint32(readBuf, setpoint)
+			return ads.NoError
+		}
+		// Set: consume the value, read the new value back.
+		if len(writeData) < 4 {
+			return ads.DeviceInvalidSize
+		}
+		setpoint = binary.LittleEndian.Uint32(writeData)
+		binary.LittleEndian.PutUint32(readBuf, setpoint)
+		return ads.NoError
+	})
+
+	// A read-only property registered under the accessor name: the prefix
+	// is stripped into the symbol table.
+	var mode uint32 = 7
+	ss.AddRpcMethod("fb", "__getMode", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(writeData) > 0 {
+			return ads.DeviceInvalidAccess // read-only: a set is rejected
+		}
+		binary.LittleEndian.PutUint32(readBuf, mode)
+		return ads.NoError
+	})
+
+	// The stripped names are what lands in the symbol table.
+	names := map[string]bool{}
+	for _, sym := range ss.Symbols() {
+		names[sym.Name] = true
+	}
+	if !names["fb#Setpoint"] || !names["fb#Mode"] {
+		t.Errorf("symbol table = %v, want fb#Setpoint and fb#Mode", names)
+	}
+	if names["fb#__getMode"] {
+		t.Error("unstripped accessor name leaked into the symbol table")
+	}
+
+	// Get via the stripped path: Read/Write with empty write data -> 10.
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("fb#Setpoint"))))
+	h := binary.LittleEndian.Uint32(body[8:12])
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
+		rwPayload(ads.IgrpSymValueByHandle, h, 4, nil)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("get result = 0x%04X, want NoError", got)
+	}
+	if got := binary.LittleEndian.Uint32(body[8:12]); got != 10 {
+		t.Errorf("get value = %d, want 10", got)
+	}
+
+	// Set via the same path: write data 99 -> reads back 99.
+	in := make([]byte, 4)
+	binary.LittleEndian.PutUint32(in, 99)
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3,
+		rwPayload(ads.IgrpSymValueByHandle, h, 4, in)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("set result = 0x%04X, want NoError", got)
+	}
+	if got := binary.LittleEndian.Uint32(body[8:12]); got != 99 {
+		t.Errorf("set read-back = %d, want 99", got)
+	}
+
+	// A read-only property: get works, a set is rejected by the handler.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 4,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("fb#Mode"))))
+	hMode := binary.LittleEndian.Uint32(body[8:12])
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 5,
+		rwPayload(ads.IgrpSymValueByHandle, hMode, 4, nil)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("read-only get result = 0x%04X, want NoError", got)
+	}
+	if got := binary.LittleEndian.Uint32(body[8:12]); got != 7 {
+		t.Errorf("read-only get value = %d, want 7", got)
+	}
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 6,
+		rwPayload(ads.IgrpSymValueByHandle, hMode, 4, in)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidAccess) {
+		t.Errorf("read-only set result = 0x%04X, want DeviceInvalidAccess", got)
+	}
+}

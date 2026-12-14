@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -1595,6 +1596,77 @@ func TestRpcMethodRoundTrip(t *testing.T) {
 		}
 		if info.DataType != ads.DtBigType || info.Type != "RPC" {
 			t.Errorf("symbol = %+v, want an opaque RPC entry", info)
+		}
+	})
+}
+
+// TestRpcFbMathScenario models a TcRpcEnable function block (an FB_Math
+// shape): a method with a struct input parameter — two LREAL fields A and B,
+// marshalled as 16 bytes — returning an LREAL, plus a read-only property
+// (the instance's LastResult) accessed through the official __get convention.
+func TestRpcFbMathScenario(t *testing.T) {
+	startRouter(t)
+	ss := startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	var lastResult float64
+
+	// M_ADD : LREAL, VAR_INPUT Param : M_ADD_Parameters (A, B : LREAL).
+	// The struct layout is application-defined (no type system): A then B
+	// as IEEE-754 double, return value as IEEE-754 double.
+	ss.AddRpcMethod("fbMath", "M_Add", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(writeData) < 16 || len(readBuf) < 8 {
+			return ads.DeviceInvalidSize
+		}
+		a := math.Float64frombits(binary.LittleEndian.Uint64(writeData[0:8]))
+		b := math.Float64frombits(binary.LittleEndian.Uint64(writeData[8:16]))
+		lastResult = a + b
+		binary.LittleEndian.PutUint64(readBuf, math.Float64bits(lastResult))
+		return ads.NoError
+	})
+
+	// Property LastResult (read-only): the __get accessor registers the
+	// symbol "fbMath#LastResult"; a set attempt is rejected by the handler.
+	ss.AddRpcMethod("fbMath", "__getLastResult", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(writeData) > 0 {
+			return ads.DeviceInvalidAccess
+		}
+		if len(readBuf) < 8 {
+			return ads.DeviceInvalidSize
+		}
+		binary.LittleEndian.PutUint64(readBuf, math.Float64bits(lastResult))
+		return ads.NoError
+	})
+
+	c := connectClient(t, serverPort1)
+
+	t.Run("StructParamMethod", func(t *testing.T) {
+		in := make([]byte, 16)
+		binary.LittleEndian.PutUint64(in[0:8], math.Float64bits(1.5))
+		binary.LittleEndian.PutUint64(in[8:16], math.Float64bits(2.25))
+		out := make([]byte, 8)
+		if err := c.InvokeRpcMethod("fbMath", "M_Add", out, in); err != nil {
+			t.Fatalf("M_Add: %v", err)
+		}
+		if got := math.Float64frombits(binary.LittleEndian.Uint64(out)); got != 3.75 {
+			t.Errorf("M_Add(1.5, 2.25) = %v, want 3.75", got)
+		}
+	})
+
+	t.Run("PropertyGet", func(t *testing.T) {
+		pout := make([]byte, 8)
+		if err := c.InvokeRpcMethod("fbMath", "__getLastResult", pout, nil); err != nil {
+			t.Fatalf("__getLastResult: %v", err)
+		}
+		if got := math.Float64frombits(binary.LittleEndian.Uint64(pout)); got != 3.75 {
+			t.Errorf("LastResult = %v, want 3.75 (the M_ADD result)", got)
+		}
+	})
+
+	t.Run("ReadOnlyPropertySetRejected", func(t *testing.T) {
+		err := c.InvokeRpcMethod("fbMath", "__setLastResult", nil, make([]byte, 8))
+		var se *client.StatusError
+		if !errors.As(err, &se) || se.Code != ads.DeviceInvalidAccess {
+			t.Errorf("err = %v, want StatusError DeviceInvalidAccess", err)
 		}
 	})
 }

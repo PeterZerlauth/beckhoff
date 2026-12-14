@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/binary"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -633,6 +634,12 @@ func (ss *SymbolicServer) AddSymbol(sym Symbol) {
 // in-parameters; empty for a plain read). Return an ads.ErrorCode to fail
 // the call. This module has no type system, so the parameter layout is
 // application-defined on both ends.
+//
+// For a property (registered under the "__get"/"__set" convention, see
+// AddRpcMethod), the call shape tells get from set: empty writeData is a get
+// (fill readBuf with the property value), non-empty writeData is a set
+// (consume the marshalled value; fill readBuf with the new value if the
+// property reads back).
 type RpcMethodHandler func(readBuf, writeData []byte) ads.ErrorCode
 
 // AddRpcMethod registers an RPC method (a PLC method marked TcRpcEnable on a
@@ -644,9 +651,18 @@ type RpcMethodHandler func(readBuf, writeData []byte) ads.ErrorCode
 // uploads with DataType ADST_BIGTYPE and no raw address (IndexGroup/
 // IndexOffset 0): an RPC method is a call entry point, not a data location,
 // and device notifications on it are not supported.
+//
+// Properties follow the official RpcInvokeParser convention: a methodName
+// prefixed with "__get" or "__set" (case-insensitive) registers the property
+// symbol "<instancePath>#<Name>" — the prefix is stripped, so the Go server
+// exposes the same names a real PLC does. Get and set share the one path and
+// are told apart by the write data: empty write data is a get (fill readBuf
+// with the value), non-empty is a set (consume the marshalled value; fill
+// readBuf with the new value if the property supports read-back).
 func (ss *SymbolicServer) AddRpcMethod(instancePath, methodName string, handler RpcMethodHandler) {
+	accessName := rpcAccessName(methodName)
 	sym := Symbol{
-		Name:     instancePath + "#" + methodName,
+		Name:     instancePath + "#" + accessName,
 		DataType: ads.DtBigType,
 		Type:     "RPC",
 		Comment:  "RPC method " + methodName,
@@ -660,6 +676,19 @@ func (ss *SymbolicServer) AddRpcMethod(instancePath, methodName string, handler 
 	ss.symMu.Unlock()
 
 	ss.bumpSymbolVersion()
+}
+
+// rpcAccessName applies the official RpcInvokeParser convention: a
+// "__get"/"__set" prefix (case-insensitive) marks a property accessor and is
+// stripped from the access path — "__getSetpoint" addresses "instance#Setpoint".
+func rpcAccessName(methodName string) string {
+	if len(methodName) >= 5 {
+		prefix := methodName[:5]
+		if strings.EqualFold(prefix, "__get") || strings.EqualFold(prefix, "__set") {
+			return methodName[5:]
+		}
+	}
+	return methodName
 }
 
 // rpcHandlerFor returns the RPC handler registered for a symbol, or nil.

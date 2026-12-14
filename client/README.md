@@ -266,3 +266,16 @@ sum := binary.LittleEndian.Uint32(out) // 42
 for the method's signature and is filled with the marshalled out-parameters +
 return value. The server side registers matching methods with
 `SymbolicServer.AddRpcMethod` (see the [server README](../server/README.md)).
+
+Properties use the official `RpcInvokeParser` convention: a `__get`/`__set`
+prefixed method name (case-insensitive) addresses the property symbol
+`<symbolPath>#<Name>` — the prefix is stripped from the access path. Both
+accessors share that one path; get and set are told apart by the write data:
+
+```go
+// Read the property.
+value, err := c.InvokeRpcMethod("fb", "__getSetpoint", readBuf, nil)
+
+// Write the property (the handler may read the new value back).
+err = c.InvokeRpcMethod("fb", "__setSetpoint", readBuf, valueBytes)
+```

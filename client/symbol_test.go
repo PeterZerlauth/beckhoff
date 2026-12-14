@@ -2321,3 +2321,85 @@ func TestInvokeRpcMethodValidation(t *testing.T) {
 		t.Error("validation error still sent a request")
 	}
 }
+
+// TestInvokeRpcMethodProperty covers the official RpcInvokeParser convention:
+// a "__get"/"__set" prefixed method name addresses the property symbol
+// "path#Name" — the prefix is stripped from the access path, and get vs set
+// is the write data (none for a get, the marshalled value for a set).
+func TestInvokeRpcMethodProperty(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	type result struct{ err error }
+
+	// __getSetpoint: HNDBYNAME on "fb#Setpoint" (prefix stripped), then a
+	// Read/Write on the handle with empty write data — a get.
+	out := make([]byte, 4)
+	resCh := make(chan result, 1)
+	go func() { resCh <- result{c.InvokeRpcMethod("fb", "__getSetpoint", out, nil)} }()
+
+	body := readRequestFrame(t, peer)
+	hdr, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	req := body[ams.HeaderSize:]
+	if got := symbol.NameFromRequest(req[16:]); got != "fb#Setpoint" {
+		t.Errorf("access path = %q, want fb#Setpoint (prefix stripped)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	body = readRequestFrame(t, peer)
+	hdr, err = ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != 0 {
+		t.Errorf("write length = %d, want 0 (a get carries no write data)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(42)))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("get: %v", res.err)
+	}
+	if got := binary.LittleEndian.Uint32(out); got != 42 {
+		t.Errorf("get result = %d, want 42", got)
+	}
+
+	// __setSetpoint: the cached handle skips HNDBYNAME — a single Read/Write
+	// on VALBYHND carrying the marshalled value.
+	in := make([]byte, 4)
+	binary.LittleEndian.PutUint32(in, 99)
+	resCh = make(chan result, 1)
+	go func() { resCh <- result{c.InvokeRpcMethod("fb", "__setSetpoint", nil, in)} }()
+
+	body = readRequestFrame(t, peer)
+	hdr, err = ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("set index group = 0x%04X, want ADSIGRP_SYM_VALBYHND (cached handle)", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[12:16]); got != 4 {
+		t.Errorf("set write length = %d, want 4", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[16:20]); got != 99 {
+		t.Errorf("set write data = %d, want 99", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 4), readBody(0, nil))
+	if res := <-resCh; res.err != nil {
+		t.Fatalf("set: %v", res.err)
+	}
+
+	// Degenerate accessor name: "__get" alone has an empty property name.
+	if err := c.InvokeRpcMethod("fb", "__get", out, nil); err == nil {
+		t.Error("__get with empty property name: err = nil, want an error")
+	}
+}

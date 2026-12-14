@@ -262,3 +262,24 @@ to the handler as well (empty in-parameters / nil response buffer). The
 method appears in symbol uploads as an opaque `ADST_BIGTYPE` entry named
 `MAIN#M_Add` with no raw address; device notifications on RPC methods are
 not supported.
+
+Properties follow the official `RpcInvokeParser` convention: a methodName
+prefixed with `__get`/`__set` (case-insensitive) registers the property
+symbol `<instancePath>#<Name>` — the prefix is stripped, so the Go server
+exposes the same names a real PLC does. Since both accessors share that one
+path, a property is ONE handler that tells get from set by the write data:
+
+```go
+var setpoint uint32
+srv.AddRpcMethod("fb", "Setpoint", func(readBuf, writeData []byte) ads.ErrorCode {
+    if len(writeData) == 0 {
+        // Get: return the current value.
+        binary.LittleEndian.PutUint32(readBuf, setpoint)
+        return ads.NoError
+    }
+    // Set: consume the value, read the new value back.
+    setpoint = binary.LittleEndian.Uint32(writeData)
+    binary.LittleEndian.PutUint32(readBuf, setpoint)
+    return ads.NoError
+})
+```

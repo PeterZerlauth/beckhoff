@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -246,9 +247,18 @@ func (c *Client) ReadWriteByName(name string, readBuf, writeData []byte) error {
 // writeData carries the marshalled in-parameters; readBuf is filled with the
 // marshalled out-parameters + return value. This module has no type system,
 // so the parameter layout is application-defined on both ends: size readBuf
-// for the method's signature, and marshal/unmarshal the bytes accordingly.
-// On the server side, server.SymbolicServer.AddRpcMethod registers the
-// matching "instance#method" entry.
+// for the method's signature and marshal the bytes accordingly — a method
+// with a struct input (e.g. METHOD M_ADD : LREAL VAR_INPUT Param :
+// T_Pair) simply takes the marshalled struct bytes (two LREALs: 16 in, 8
+// out). On the server side, server.SymbolicServer.AddRpcMethod registers
+// the matching "instance#method" entry.
+//
+// Properties follow the official RpcInvokeParser convention: a method name
+// prefixed with "__get" or "__set" (case-insensitive) addresses the property
+// symbol "<symbolPath>#<Name>" — the prefix is stripped from the access
+// path. Both accessors share that one path; get and set are told apart by
+// the write data: a get call passes none and reads the value from readBuf,
+// a set call passes the marshalled value (and may read back the new value).
 func (c *Client) InvokeRpcMethod(symbolPath, methodName string, readBuf, writeData []byte) error {
 	if symbolPath == "" {
 		return errors.New("ads client: InvokeRpcMethod: empty symbol path")
@@ -256,7 +266,26 @@ func (c *Client) InvokeRpcMethod(symbolPath, methodName string, readBuf, writeDa
 	if methodName == "" {
 		return errors.New("ads client: InvokeRpcMethod: empty method name")
 	}
-	return c.ReadWriteByName(symbolPath+"#"+methodName, readBuf, writeData)
+	accessName := rpcAccessName(methodName)
+	if accessName == "" {
+		return errors.New("ads client: InvokeRpcMethod: empty method name")
+	}
+	return c.ReadWriteByName(symbolPath+"#"+accessName, readBuf, writeData)
+}
+
+// rpcAccessName applies the official RpcInvokeParser convention to a method
+// name: a "__get"/"__set" prefix (case-insensitive, 5 characters) marks a
+// property accessor and is stripped from the access path, so
+// InvokeRpcMethod("fb", "__getSetpoint") addresses the symbol "fb#Setpoint".
+// Plain method names pass through unchanged.
+func rpcAccessName(methodName string) string {
+	if len(methodName) >= 5 {
+		prefix := methodName[:5]
+		if strings.EqualFold(prefix, "__get") || strings.EqualFold(prefix, "__set") {
+			return methodName[5:]
+		}
+	}
+	return methodName
 }
 
 // ReadByNameAny reads a symbol's value by name into a new buffer of the given
