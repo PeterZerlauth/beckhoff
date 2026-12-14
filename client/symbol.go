@@ -533,6 +533,11 @@ func (c *Client) AddDeviceNotificationByName(name string, mode ads.AdsTransMode,
 // notification data is a single byte: the symbol-version counter (the C#
 // AdsSymbolVersionChangedEventArgs.SymbolVersion counterpart). Unregister
 // with DeleteDeviceNotification on the returned handle.
+//
+// Note: the official C# client drops the first version push after its
+// instance starts (a counter guard in its notification dispatch), so
+// interop checks must trigger at least two table changes for the event to
+// fire. Go clients receive every push.
 func (c *Client) RegisterSymbolVersionChanged(handler NotificationHandler) (uint32, error) {
 	return c.AddDeviceNotification(ads.IgrpSymVersion, 0, 1,
 		ads.AdsTransServerOnCha, 0, 0, handler)

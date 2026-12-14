@@ -1242,6 +1242,41 @@ func TestSymbolVersionWatchEndToEnd(t *testing.T) {
 	if verBuf[0] != 5 {
 		t.Errorf("version = %d, want 5", verBuf[0])
 	}
+
+	// Removing the symbol bumps the version again and pushes the new byte.
+	if !srv.RemoveSymbol("MAIN.nExtra") {
+		t.Fatal("RemoveSymbol(MAIN.nExtra) = false, want true")
+	}
+	select {
+	case n := <-notes:
+		if len(n.Data) != 1 || n.Data[0] != 6 {
+			t.Errorf("sample = % X, want a single byte 06 (version after remove)", n.Data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after symbol removal")
+	}
+
+	// Removing a symbol that does not exist is a no-op: no version bump,
+	// no push.
+	if srv.RemoveSymbol("MAIN.nNeverExisted") {
+		t.Error("RemoveSymbol of unknown symbol = true, want false")
+	}
+	select {
+	case n := <-notes:
+		t.Fatalf("unexpected notification after no-op removal: %+v", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Clearing the table bumps the version a final time.
+	srv.ClearSymbols()
+	select {
+	case n := <-notes:
+		if len(n.Data) != 1 || n.Data[0] != 7 {
+			t.Errorf("sample = % X, want a single byte 07 (version after clear)", n.Data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after ClearSymbols")
+	}
 }
 
 func TestStructSymbolEndToEnd(t *testing.T) {

@@ -204,7 +204,9 @@ handle, err = c.AddDeviceNotificationByName("MAIN.nCounter",
 // Watch the symbol version (the official RegisterSymbolVersionChanged
 // counterpart): the handler fires — with the new version byte as sample
 // data — whenever the server's symbol table changes. Official clients set
-// this watch up at connect to detect symbol-table changes.
+// this watch up at connect to detect symbol-table changes. (The official
+// C# client drops the first push after connect — trigger two changes to
+// see it fire; Go clients receive every push.)
 handle, err = c.RegisterSymbolVersionChanged(func(n client.DeviceNotification) { ... })
 ```
 
