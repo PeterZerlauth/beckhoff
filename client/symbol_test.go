@@ -137,6 +137,12 @@ func TestSymbolInfoByNameRequest(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymInfoByNameEx {
 		t.Errorf("indexGroup = 0x%04X, want INFOBYNAMEEX", got)
 	}
+	// The official server rejects a zero read length with 0x0705
+	// DeviceInvalidSize; the official client starts with a 4 KiB read
+	// buffer (RepeatedExtendingBufferReadWrite), so match that.
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4096 {
+		t.Errorf("read length = %d, want 4096", got)
+	}
 	if got := string(req[16:]); got != "MAIN.greeting\x00" {
 		t.Errorf("write data = %q, want NUL-terminated name", got)
 	}
@@ -157,6 +163,130 @@ func TestSymbolInfoByNameRequest(t *testing.T) {
 	}
 	if info.DataType != ads.DtString || info.Flags != ads.SymbolFlagReadOnly {
 		t.Errorf("dataType = %d, flags = %d, want DtString/ReadOnly", info.DataType, info.Flags)
+	}
+}
+
+// TestSymbolInfoByNameInvalidSizeRetry verifies the official-client read
+// strategy for INFOBYNAMEEX: start with a 4 KiB read length; on
+// DeviceInvalidSize (0x0705) grow it ×15 and retry, up to three attempts in
+// total (mirrors TwinCAT.Ads RepeatedExtendingBufferReadWrite: initial size
+// 4096, maxRepeats 3, growth ×15).
+func TestSymbolInfoByNameInvalidSizeRetry(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	type result struct {
+		info *SymbolInfo
+		err  error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		info, err := c.SymbolInfoByName("MAIN.greeting")
+		errCh <- result{info, err}
+	}()
+
+	// Attempt 1: 4 KiB read length rejected with DeviceInvalidSize.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4096 {
+		t.Errorf("attempt 1 read length = %d, want 4096", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceInvalidSize), nil))
+
+	// Attempt 2: buffer grown ×15 to 61440, rejected again.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 61440 {
+		t.Errorf("attempt 2 read length = %d, want 61440 (4096×15)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceInvalidSize), nil))
+
+	// Attempt 3: buffer grown again to 921600, accepted.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 921600 {
+		t.Errorf("attempt 3 read length = %d, want 921600 (61440×15)", got)
+	}
+	entry := symbolEntry("MAIN.greeting", "STRING", "", 1000, 6, 16, ads.DtString, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	res := <-errCh
+	if res.err != nil {
+		t.Fatalf("SymbolInfoByName: %v", res.err)
+	}
+	if res.info == nil || res.info.Name != "MAIN.greeting" {
+		t.Errorf("info = %+v, want name MAIN.greeting", res.info)
+	}
+}
+
+// TestSymbolInfoByNameInvalidSizeExhausted verifies that three
+// DeviceInvalidSize responses surface the error (the official strategy caps
+// at three attempts) and that no fourth request is issued.
+func TestSymbolInfoByNameInvalidSizeExhausted(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() { _, err := c.SymbolInfoByName("MAIN.x"); errCh <- err }()
+
+	for i, wantLen := range []uint32{4096, 61440, 921600} {
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		req := body[ams.HeaderSize:]
+		if got := binary.LittleEndian.Uint32(req[8:12]); got != wantLen {
+			t.Errorf("attempt %d read length = %d, want %d", i+1, got, wantLen)
+		}
+		writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+			readBody(uint32(ads.DeviceInvalidSize), nil))
+	}
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) {
+		t.Fatalf("err = %v, want *StatusError", err)
+	}
+	if se.Code != ads.DeviceInvalidSize {
+		t.Errorf("code = 0x%04X, want DeviceInvalidSize", se.Code)
+	}
+
+	// No fourth attempt: the peer must not receive any further frame. A
+	// client that kept retrying would block on its next write instead of
+	// returning the error, so reaching this point already proves the cap;
+	// the deadline read confirms nothing extra is queued.
+	_ = peer.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	var extra [1]byte
+	if _, err := peer.Read(extra[:]); err == nil {
+		t.Error("unexpected fourth request after retry cap")
+	}
+}
+
+// TestSymbolInfoByNameNoRetryOnOtherErrors verifies that errors other than
+// DeviceInvalidSize are surfaced immediately without a retry (the official
+// strategy uses retryOnAllErrors: false).
+func TestSymbolInfoByNameNoRetryOnOtherErrors(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() { _, err := c.SymbolInfoByName("MAIN.missing"); errCh <- err }()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) {
+		t.Fatalf("err = %v, want *StatusError", err)
+	}
+	if se.Code != ads.DeviceSymbolNotFound {
+		t.Errorf("code = 0x%04X, want DeviceSymbolNotFound", se.Code)
 	}
 }
 
@@ -1207,7 +1337,8 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 		resCh <- result{handle: h, err: err}
 	}()
 
-	// Step 1: INFOBYNAMEEX resolves the name to its address.
+	// Step 1: INFOBYNAMEEX resolves the name to its metadata (the size the
+	// subscription carries).
 	body := readRequestFrame(t, peer)
 	hdr, err := ams.Decode(body[:ams.HeaderSize])
 	if err != nil {
@@ -1226,26 +1357,45 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 	entry := symbolEntry("MAIN.greeting", "STRING", "", 1000, 6, 16, ads.DtString, 0)
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
 
-	// Step 2: the notification is registered on the symbol's address:
-	// group 1000, offset 6, length 16 (the symbol size), mode ONCHA,
-	// max delay 50 ms (500000 × 100ns ticks on the wire), cycle time 0.
+	// Step 2: HNDBYNAME resolves the name to a symbol handle (7). Official
+	// servers only accept device notifications on symbol handles, so the
+	// subscription must carry one.
+	body = readRequestFrame(t, peer)
+	hdr, err = ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if hdr.CommandID != ads.CmdReadWrite {
+		t.Fatalf("step 2 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
+	}
+	req = body[ams.HeaderSize:]
+	if g := binary.LittleEndian.Uint32(req[0:4]); g != ads.IgrpSymHandleByName {
+		t.Errorf("step 2 group = 0x%04X, want HNDBYNAME", g)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	// Step 3: the notification is registered on the symbol handle — the
+	// official flow (C# AddDeviceNotification(symbolPath, ...)): group
+	// VALBYHND (0xF005), offset = handle 7, length 16 (the symbol size),
+	// mode ONCHA, max delay 50 ms (500000 × 100ns ticks on the wire),
+	// cycle time 0.
 	body = readRequestFrame(t, peer)
 	hdr, err = ams.Decode(body[:ams.HeaderSize])
 	if err != nil {
 		t.Fatalf("decode request: %v", err)
 	}
 	if hdr.CommandID != ads.CmdAddNotification {
-		t.Fatalf("step 2 CommandID = 0x%04X, want AddNotification", hdr.CommandID)
+		t.Fatalf("step 3 CommandID = 0x%04X, want AddNotification", hdr.CommandID)
 	}
 	req = body[ams.HeaderSize:]
 	if len(req) != 40 {
-		t.Fatalf("step 2 payload = %d bytes, want 40", len(req))
+		t.Fatalf("step 3 payload = %d bytes, want 40", len(req))
 	}
-	if v := binary.LittleEndian.Uint32(req[0:4]); v != 1000 {
-		t.Errorf("index group = %d, want 1000 (from the symbol entry)", v)
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != ads.IgrpSymValueByHandle {
+		t.Errorf("index group = 0x%04X, want VALBYHND (official handle flow)", v)
 	}
-	if v := binary.LittleEndian.Uint32(req[4:8]); v != 6 {
-		t.Errorf("index offset = %d, want 6 (from the symbol entry)", v)
+	if v := binary.LittleEndian.Uint32(req[4:8]); v != 7 {
+		t.Errorf("index offset = %d, want 7 (the symbol handle)", v)
 	}
 	if v := binary.LittleEndian.Uint32(req[8:12]); v != 16 {
 		t.Errorf("length = %d, want 16 (the symbol size)", v)
@@ -1286,6 +1436,108 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("notification handler was not called")
+	}
+
+	// Deleting the notification sends 0x0007 with handle 42, then the
+	// client releases the symbol handle it held for the subscription.
+	delCh := make(chan error, 1)
+	go func() { delCh <- c.DeleteDeviceNotification(42) }()
+
+	body = readRequestFrame(t, peer)
+	hdr, err = ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if hdr.CommandID != ads.CmdDeleteNotification {
+		t.Fatalf("delete CommandID = 0x%04X, want DeleteNotification", hdr.CommandID)
+	}
+	req = body[ams.HeaderSize:]
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != 42 {
+		t.Errorf("delete handle = %d, want 42", v)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdDeleteNotification, hdr.InvokeID, 0, 4), writeBody(uint32(ads.NoError)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdWrite {
+		t.Fatalf("release CommandID = 0x%04X, want Write (handle release)", hdr.CommandID)
+	}
+	req = body[ams.HeaderSize:]
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != ads.IgrpSymReleaseHandle {
+		t.Errorf("release group = 0x%04X, want IgrpSymReleaseHandle", v)
+	}
+	if v := binary.LittleEndian.Uint32(req[12:16]); v != 7 {
+		t.Errorf("released handle = %d, want 7", v)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(uint32(ads.NoError)))
+
+	if err := <-delCh; err != nil {
+		t.Fatalf("DeleteDeviceNotification: %v", err)
+	}
+}
+
+// TestAddDeviceNotificationByNameRegFailureReleasesHandle verifies that a
+// rejected registration releases the symbol handle acquired for it, so a
+// failed by-name subscription does not leak handles on the server.
+func TestAddDeviceNotificationByNameRegFailureReleasesHandle(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.AddDeviceNotificationByName("MAIN.greeting", ads.AdsTransServerOnCha, 0, 0,
+			func(n DeviceNotification) {})
+		errCh <- err
+	}()
+
+	// Step 1: INFOBYNAMEEX -> entry (size 16).
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	entry := symbolEntry("MAIN.greeting", "STRING", "", 1000, 6, 16, ads.DtString, 0)
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
+
+	// Step 2: HNDBYNAME -> handle 7.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	// Step 3: the registration is rejected by the server.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdAddNotification {
+		t.Fatalf("step 3 CommandID = 0x%04X, want AddNotification", hdr.CommandID)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, 4),
+		writeBody(uint32(ads.DeviceServiceNotSupported)))
+
+	// Step 4: the client releases the symbol handle it acquired.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdWrite {
+		t.Fatalf("step 4 CommandID = 0x%04X, want Write (handle release)", hdr.CommandID)
+	}
+	// Write payload: [group][offset][data length][data].
+	req := body[ams.HeaderSize:]
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != ads.IgrpSymReleaseHandle {
+		t.Errorf("release group = 0x%04X, want IgrpSymReleaseHandle", v)
+	}
+	if v := binary.LittleEndian.Uint32(req[12:16]); v != 7 {
+		t.Errorf("released handle = %d, want 7", v)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(uint32(ads.NoError)))
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) || se.Code != ads.DeviceServiceNotSupported {
+		t.Errorf("err = %v, want StatusError{DeviceServiceNotSupported}", err)
+	}
+
+	// No handler was registered.
+	c.notifMu.Lock()
+	n := len(c.notifs)
+	c.notifMu.Unlock()
+	if n != 0 {
+		t.Errorf("notifs = %d, want 0", n)
 	}
 }
 

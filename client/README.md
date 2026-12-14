@@ -121,7 +121,16 @@ Notes:
   hands over a copy of the sample data.
 * Name-based registration (the C# `AddDeviceNotification("MAIN.nCounter", ...)`
   overload) is available through `AddDeviceNotificationByName` when the server
-  is a `SymbolicServer` (see [Named symbols](#named-symbols) below).
+  is a `SymbolicServer` (see [Named symbols](#named-symbols) below). Like the
+  official client, it resolves the name to a symbol handle and registers on
+  `ADSIGRP_SYM_VALBYHND` — official servers reject notifications on a
+  symbol's raw data area with `0x0701`. The symbol handle is held until
+  `DeleteDeviceNotification` releases it.
+* Pair notifications by **(handle, value)**, not by arrival order: official
+  servers may emit extra or out-of-band samples around registration and
+  change detection (measured: 4 pushes for 3 writes), and a push can arrive
+  before the triggering write's response returns. The Go server pushes
+  exactly once per change.
 
 The server side of notifications (on-change detection, `NotifyChange`, cyclic
 push) is documented in the [server README](../server/README.md).

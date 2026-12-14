@@ -29,32 +29,43 @@ func (c *Client) SymbolInfoByName(name string) (*SymbolInfo, error) {
 
 	nameBytes := symbol.TerminatedName(name)
 
-	// The server returns the complete variable-length entry regardless of
-	// the requested read length, so request zero and parse by the length
-	// field.
-	payload := make([]byte, 16+len(nameBytes))
-	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymInfoByNameEx)
-	binary.LittleEndian.PutUint32(payload[4:8], 0)
-	binary.LittleEndian.PutUint32(payload[8:12], 0)
-	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(nameBytes)))
-	copy(payload[16:], nameBytes)
+	// Read strategy mirroring the official client
+	// (TwinCAT.Ads RepeatedExtendingBufferReadWrite): start with a 4 KiB
+	// read buffer; on DeviceInvalidSize (0x0705) grow it ×15 and retry,
+	// three attempts at most (4096 → 61440 → 921600). Official servers
+	// reject a zero read length with 0x0705; the Go server ignores the
+	// field and always returns the full entry.
+	readLen := uint32(4096)
+	for attempt := 0; ; attempt++ {
+		payload := make([]byte, 16+len(nameBytes))
+		binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymInfoByNameEx)
+		binary.LittleEndian.PutUint32(payload[4:8], 0)
+		binary.LittleEndian.PutUint32(payload[8:12], readLen)
+		binary.LittleEndian.PutUint32(payload[12:16], uint32(len(nameBytes)))
+		copy(payload[16:], nameBytes)
 
-	resp, err := c.do(op, ads.CmdReadWrite, payload)
-	if err != nil {
-		return nil, err
-	}
-	if err := statusFrom(op, resp); err != nil {
-		return nil, err
-	}
-	if len(resp) < 8 {
-		return nil, fmt.Errorf("ads %s: short response (%d bytes)", op, len(resp))
-	}
+		resp, err := c.do(op, ads.CmdReadWrite, payload)
+		if err != nil {
+			return nil, err
+		}
+		if err := statusFrom(op, resp); err != nil {
+			var se *StatusError
+			if attempt < 2 && errors.As(err, &se) && se.Code == ads.DeviceInvalidSize {
+				readLen *= 15
+				continue
+			}
+			return nil, err
+		}
 
-	n := int(binary.LittleEndian.Uint32(resp[4:8]))
-	if n < ads.SymbolEntryHeaderSize || 8+n > len(resp) {
-		return nil, fmt.Errorf("ads %s: invalid symbol entry length %d", op, n)
+		if len(resp) < 8 {
+			return nil, fmt.Errorf("ads %s: short response (%d bytes)", op, len(resp))
+		}
+		n := int(binary.LittleEndian.Uint32(resp[4:8]))
+		if n < ads.SymbolEntryHeaderSize || 8+n > len(resp) {
+			return nil, fmt.Errorf("ads %s: invalid symbol entry length %d", op, n)
+		}
+		return symbol.ParseEntry(resp[8 : 8+n])
 	}
-	return symbol.ParseEntry(resp[8 : 8+n])
 }
 
 // SymbolHandleByName resolves a symbol name to a symbol handle using
@@ -482,15 +493,38 @@ func (s *Symbol) cachedHandle() (uint32, error) {
 }
 
 // AddDeviceNotificationByName registers a device notification for a named
-// symbol. It resolves the name to its index group/offset/size with
-// ADSIGRP_SYM_INFOBYNAMEEX and registers the notification on that address,
-// mirroring the C# AddDeviceNotification(string, ...) overload.
+// symbol. It follows the official client flow (C#
+// AddDeviceNotification(symbolPath, ...)): the name is resolved to a symbol
+// handle with ADSIGRP_SYM_HNDBYNAME and the notification is registered on
+// ADSIGRP_SYM_VALBYHND with that handle as index offset — official servers
+// reject device notifications on a symbol's raw data area with 0x0701
+// DeviceServiceNotSupported. The symbol handle is held until the returned
+// notification handle is passed to DeleteDeviceNotification, which releases
+// it.
 func (c *Client) AddDeviceNotificationByName(name string, mode ads.AdsTransMode, maxDelay, cycleTime time.Duration, handler NotificationHandler) (uint32, error) {
 	info, err := c.SymbolInfoByName(name)
 	if err != nil {
 		return 0, err
 	}
-	return c.AddDeviceNotification(info.IndexGroup, info.IndexOffset, info.Size, mode, maxDelay, cycleTime, handler)
+	if info.Size == 0 {
+		return 0, errors.New("ads client: add device notification: zero length")
+	}
+	symHandle, err := c.SymbolHandleByName(name)
+	if err != nil {
+		return 0, err
+	}
+	h, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, symHandle, info.Size, mode, maxDelay, cycleTime, handler)
+	if err != nil {
+		// Best-effort cleanup: the subscription did not take, so the
+		// symbol handle has no use anymore.
+		_ = c.ReleaseSymbolHandle(symHandle)
+		return 0, err
+	}
+
+	c.notifMu.Lock()
+	c.notifSyms[h] = symHandle
+	c.notifMu.Unlock()
+	return h, nil
 }
 
 // RegisterSymbolVersionChanged registers an on-change notification on

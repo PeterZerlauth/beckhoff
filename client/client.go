@@ -121,9 +121,13 @@ type Client struct {
 	inflight   *inflightRequest
 
 	// notifMu guards the notification handlers registered by this client,
-	// keyed by the handle assigned by the server.
-	notifMu sync.Mutex
-	notifs  map[uint32]NotificationHandler
+	// keyed by the handle assigned by the server, and the symbol handles
+	// held by by-name subscriptions (notification handle -> symbol handle):
+	// official servers tear handle-based notifications down when the symbol
+	// handle goes away, so those handles must outlive the registration.
+	notifMu   sync.Mutex
+	notifs    map[uint32]NotificationHandler
+	notifSyms map[uint32]uint32
 }
 
 // inflightRequest describes the request currently awaiting its response.
@@ -146,6 +150,11 @@ type responseResult struct {
 // It runs on the client's internal reader goroutine: the handler must not
 // call client methods that wait for a response (Read, Write, ...), because
 // blocking there would keep responses from being delivered.
+//
+// Pair notifications by (handle, value), not by arrival order: official
+// servers may emit extra or out-of-band samples around registration and
+// change detection, and a push can arrive before the response of the write
+// that triggered it.
 type NotificationHandler func(n DeviceNotification)
 
 // DeviceNotification is one sample pushed by the server for a registered
@@ -174,6 +183,7 @@ func NewClient() *Client {
 		localNetId: ams.NetId{127, 0, 0, 1, 1, 1},
 		timeout:    defaultTimeout,
 		notifs:     make(map[uint32]NotificationHandler),
+		notifSyms:  make(map[uint32]uint32),
 	}
 }
 
@@ -313,8 +323,10 @@ func (c *Client) Close() error {
 
 	// Notifications belong to this connection: the server drops them when
 	// this client's route disappears, and no samples can arrive anymore.
+	// The same goes for the symbol handles held by by-name subscriptions.
 	c.notifMu.Lock()
 	c.notifs = make(map[uint32]NotificationHandler)
+	c.notifSyms = make(map[uint32]uint32)
 	c.notifMu.Unlock()
 
 	return err
@@ -659,7 +671,17 @@ func (c *Client) DeleteDeviceNotification(handle uint32) error {
 
 	c.notifMu.Lock()
 	delete(c.notifs, handle)
+	symHandle, heldSym := c.notifSyms[handle]
+	delete(c.notifSyms, handle)
 	c.notifMu.Unlock()
+
+	if heldSym {
+		// By-name subscriptions hold a symbol handle (the official
+		// handle-based flow); release it now that the notification is gone.
+		// Best effort: the deletion itself already succeeded, and the
+		// server drops the handle with the connection anyway.
+		_ = c.ReleaseSymbolHandle(symHandle)
+	}
 
 	return nil
 }
