@@ -321,3 +321,88 @@ func TestParseEntryTruncatedStrings(t *testing.T) {
 		t.Error("ParseEntry(truncated comment) err = nil, want error")
 	}
 }
+
+// TestBuildParseDownloadPayload covers the ADSIGRP_SYM_DOWNLOAD payload
+// codec: the version-1 upload-info header plus the AdsSymbolEntry blob, and
+// the header/blob consistency checks ParseDownloadPayload applies.
+func TestBuildParseDownloadPayload(t *testing.T) {
+	syms := []Symbol{
+		{Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
+		{Name: "MAIN.sGreeting", IndexGroup: 1, IndexOffset: 6, Size: 16, DataType: ads.DtString, Type: "STRING", Comment: "hello"},
+	}
+
+	payload := BuildDownloadPayload(syms)
+
+	// The header mirrors the UPLOADINFO record: count + blob size.
+	if got := binary.LittleEndian.Uint32(payload[0:4]); got != 2 {
+		t.Errorf("declared count = %d, want 2", got)
+	}
+	blob := payload[8:]
+	if got := binary.LittleEndian.Uint32(payload[4:8]); uint32(len(blob)) != got {
+		t.Errorf("declared blob size = %d, want %d", got, len(blob))
+	}
+	// The blob part is exactly the upload wire format.
+	gotBlob, err := ParseEntries(blob)
+	if err != nil {
+		t.Fatalf("ParseEntries(blob): %v", err)
+	}
+	if len(gotBlob) != 2 || gotBlob[0] != syms[0] || gotBlob[1] != syms[1] {
+		t.Errorf("blob entries = %+v, want %+v", gotBlob, syms)
+	}
+
+	// Full round trip through the payload codec.
+	got, err := ParseDownloadPayload(payload)
+	if err != nil {
+		t.Fatalf("ParseDownloadPayload: %v", err)
+	}
+	if len(got) != len(syms) {
+		t.Fatalf("parsed %d symbols, want %d", len(got), len(syms))
+	}
+	for i := range syms {
+		if got[i] != syms[i] {
+			t.Errorf("symbol %d = %+v, want %+v", i, got[i], syms[i])
+		}
+	}
+
+	// An empty table yields the 8-byte header alone and parses back empty.
+	empty := BuildDownloadPayload(nil)
+	if len(empty) != 8 {
+		t.Errorf("empty payload = %d bytes, want 8", len(empty))
+	}
+	got, err = ParseDownloadPayload(empty)
+	if err != nil {
+		t.Fatalf("ParseDownloadPayload(empty): %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("empty table parsed %d symbols, want 0", len(got))
+	}
+}
+
+func TestParseDownloadPayloadInvalid(t *testing.T) {
+	syms := []Symbol{{Name: "MAIN.a", IndexGroup: 1, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"}}
+	payload := BuildDownloadPayload(syms)
+
+	// Payload shorter than the header.
+	if _, err := ParseDownloadPayload(payload[:4]); err == nil {
+		t.Error("ParseDownloadPayload(short) err = nil, want error")
+	}
+
+	// Declared blob size beyond the payload.
+	bad := append([]byte(nil), payload...)
+	binary.LittleEndian.PutUint32(bad[4:8], uint32(len(payload)+10))
+	if _, err := ParseDownloadPayload(bad); err == nil {
+		t.Error("ParseDownloadPayload(oversized blob) err = nil, want error")
+	}
+
+	// Declared count inconsistent with the blob.
+	bad = append([]byte(nil), payload...)
+	binary.LittleEndian.PutUint32(bad[0:4], 7)
+	if _, err := ParseDownloadPayload(bad); err == nil {
+		t.Error("ParseDownloadPayload(bad count) err = nil, want error")
+	}
+
+	// Blob itself truncated (header intact, entries cut).
+	if _, err := ParseDownloadPayload(payload[:len(payload)-3]); err == nil {
+		t.Error("ParseDownloadPayload(truncated blob) err = nil, want error")
+	}
+}

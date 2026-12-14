@@ -496,6 +496,22 @@ func (c *Client) UploadSymbols() ([]SymbolInfo, error) {
 	return syms, nil
 }
 
+// DownloadSymbols pushes a symbol table to the server with
+// ADSIGRP_SYM_DOWNLOAD (0xF00A) — the reverse of UploadSymbols: the server
+// registers every record like AddSymbol (replacing an entry of the same
+// name), which is how a symbol table migrates between servers: upload it
+// from one with UploadSymbols, download it into another with this method.
+//
+// The payload layout is a Go-stack convention, not an official one: the
+// official stack exposes no symbol-download API (see symbol.BuildDownloadPayload),
+// so this works between Go servers rather than with TwinCAT tooling. The
+// whole table travels in one Write, so a table larger than a single ADS
+// packet (ams.MaxPacketSize bytes) is rejected by the server; chunked
+// downloads are not supported.
+func (c *Client) DownloadSymbols(syms []SymbolInfo) error {
+	return c.Write(ads.IgrpSymDownload, 0, symbol.BuildDownloadPayload(syms))
+}
+
 /* ===================== CACHED SYMBOLS ===================== */
 
 // Symbol is a name-resolved symbol with a cached value handle — the Go

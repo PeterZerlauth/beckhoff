@@ -223,6 +223,10 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 					return ss.handleSymbolValueByWrite(header,
 						binary.LittleEndian.Uint32(req[4:8]),
 						req[12:12+length]), true
+				case ads.IgrpSymDownload:
+					// ADSIGRP_SYM_DOWNLOAD: write data = symbol-table
+					// payload (see handleSymbolDownload).
+					return ss.handleSymbolDownload(header, req[12:12+length], false), true
 				}
 			}
 		}
@@ -258,6 +262,11 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 					}
 					return ss.handleSymbolVersion(header,
 						binary.LittleEndian.Uint32(req[8:12])), true
+				case ads.IgrpSymDownload:
+					// ADSIGRP_SYM_DOWNLOAD via Read/Write: the write data
+					// carries the symbol-table payload (the read response is
+					// empty — a download returns no data).
+					return ss.handleSymbolDownload(header, writeData, true), true
 				}
 			}
 		}
@@ -347,6 +356,72 @@ func (ss *SymbolicServer) handleSymbolUpload(header *ams.Header, offset, length 
 		end = uint64(len(blob))
 	}
 	return buildReadResponse(header, ads.NoError, blob[int(offset):int(end)])
+}
+
+// handleSymbolDownload implements ADSIGRP_SYM_DOWNLOAD (0xF00A): it fills the
+// symbol table from a write payload — the upload wire format mirrored back
+// (the version-1 upload-info record followed by the AdsSymbolEntry blob, see
+// symbol.BuildDownloadPayload). It is the Go counterpart of "download symbols
+// into the device": every record is registered like AddSymbol (replacing an
+// entry of the same name), so a table can migrate between servers — upload it
+// from one with UploadSymbols, download it into another with
+// client.DownloadSymbols.
+//
+// The payload layout is a Go-stack convention, not an official one: the
+// official stack exposes no symbol-download API and XAE's download payload is
+// not publicly documented (see symbol.BuildDownloadPayload). A truncated or
+// inconsistent payload is rejected with DeviceInvalidData; the whole download
+// is applied atomically — a rejected payload leaves the table untouched.
+// Replacing an existing entry releases its outstanding symbol handles and
+// tears down the device notifications registered on them, exactly like
+// RemoveSymbol. The symbol version bumps once per download, firing the
+// version-watch notifications official clients register at connect.
+func (ss *SymbolicServer) handleSymbolDownload(header *ams.Header, writeData []byte, readWrite bool) []byte {
+	syms, err := symbol.ParseDownloadPayload(writeData)
+	if err != nil {
+		ss.log.Warn("symbol download rejected", "error", err)
+		return downloadResponse(header, ads.DeviceInvalidData, readWrite)
+	}
+
+	ss.symMu.Lock()
+	var freed []uint32
+	for _, sym := range syms {
+		if old, ok := ss.symbols[sym.Name]; ok {
+			// A replaced entry loses its RPC handler and its outstanding
+			// handles (a handle must not keep serving metadata the download
+			// replaced); rpcMu is taken under symMu, the writers' order.
+			ss.rpcMu.Lock()
+			delete(ss.rpcHandlers, old)
+			ss.rpcMu.Unlock()
+			for h, s := range ss.symHandles {
+				if s == old {
+					delete(ss.symHandles, h)
+					freed = append(freed, h)
+				}
+			}
+		}
+		// Go 1.22+ loop semantics: sym is per-iteration, so &sym is a
+		// distinct record per entry (the table keeps pointers).
+		ss.symbols[sym.Name] = &sym
+	}
+	ss.symMu.Unlock()
+
+	ss.bumpSymbolVersion()
+	for _, h := range freed {
+		ss.deleteHandleNotifications(h)
+	}
+
+	return downloadResponse(header, ads.NoError, readWrite)
+}
+
+// downloadResponse builds the empty response of a symbol download: a write
+// response for the Write command, a Read/Write response (no data) for the
+// Read/Write variant.
+func downloadResponse(header *ams.Header, code ads.ErrorCode, readWrite bool) []byte {
+	if readWrite {
+		return buildReadWriteResponse(header, code, nil)
+	}
+	return buildWriteResponse(header, code)
 }
 
 func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, length uint32) []byte {

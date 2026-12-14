@@ -1275,6 +1275,76 @@ func TestSymbolUploadEndToEnd(t *testing.T) {
 	}
 }
 
+// TestSymbolDownloadEndToEnd covers the symbol-table migration story: a
+// table uploaded from one server is downloaded into another (the Go-stack
+// ADSIGRP_SYM_DOWNLOAD counterpart of UploadSymbols). The downloaded records
+// replace same-name entries on the target and add new names; the target's
+// data callbacks then serve reads and writes through the migrated names.
+func TestSymbolDownloadEndToEnd(t *testing.T) {
+	startRouter(t)
+	startSymbolicServer(t, serverPort1, "PLC-1", 42)
+	startSymbolicServer(t, serverPort2, "PLC-2", 77)
+
+	// Upload PLC-1's table, then extend it with a symbol only PLC-1 knows.
+	c1 := connectClient(t, serverPort1)
+	syms, err := c1.UploadSymbols()
+	if err != nil {
+		t.Fatalf("UploadSymbols: %v", err)
+	}
+	if len(syms) != 4 {
+		t.Fatalf("uploaded %d symbols, want 4", len(syms))
+	}
+	syms = append(syms, client.SymbolInfo{
+		Name: "MAIN.triggerCopy", IndexGroup: 1, IndexOffset: 7,
+		Size: 2, DataType: ads.DtInt16, Type: "INT", Comment: "migrated",
+	})
+
+	// Download the extended table into PLC-2.
+	c2 := connectClient(t, serverPort2)
+	if err := c2.DownloadSymbols(syms); err != nil {
+		t.Fatalf("DownloadSymbols: %v", err)
+	}
+
+	// The migrated table shows up in PLC-2's upload: same four names plus
+	// the new one.
+	info, err := c2.SymbolUploadInfo()
+	if err != nil {
+		t.Fatalf("SymbolUploadInfo: %v", err)
+	}
+	if info.SymbolCount != 5 {
+		t.Errorf("PLC-2 symbol count = %d, want 5", info.SymbolCount)
+	}
+
+	// The replaced record serves PLC-2's own data: MAIN.nValue at (1,1)
+	// reads PLC-2's fixture value (77), not PLC-1's (42).
+	buf := make([]byte, 2)
+	if err := c2.ReadByName("MAIN.nValue", buf); err != nil {
+		t.Fatalf("ReadByName(MAIN.nValue) on PLC-2: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 77 {
+		t.Errorf("MAIN.nValue on PLC-2 = %d, want 77 (PLC-2's data)", got)
+	}
+
+	// Writes through a migrated name land in PLC-2's storage.
+	data := make([]byte, 4)
+	binary.LittleEndian.PutUint32(data, 1234)
+	if err := c2.WriteByName("MAIN.nCounter", data); err != nil {
+		t.Fatalf("WriteByName(MAIN.nCounter): %v", err)
+	}
+	readBack := make([]byte, 4)
+	if err := c2.ReadByName("MAIN.nCounter", readBack); err != nil {
+		t.Fatalf("ReadByName(MAIN.nCounter): %v", err)
+	}
+	if got := binary.LittleEndian.Uint32(readBack); got != 1234 {
+		t.Errorf("MAIN.nCounter read-back = %d, want 1234", got)
+	}
+
+	// The new name added by the download resolves on PLC-2 too.
+	if err := c2.WriteByName("MAIN.triggerCopy", []byte{5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}); err != nil {
+		t.Fatalf("WriteByName(MAIN.triggerCopy): %v", err)
+	}
+}
+
 // TestNotificationBySymbolHandleEndToEnd verifies the official symbol-path
 // subscription flow over the full stack: the client resolves a symbol to a
 // variable handle (HNDBYNAME) and subscribes on ADSIGRP_SYM_VALBYHND with

@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -2401,5 +2402,80 @@ func TestInvokeRpcMethodProperty(t *testing.T) {
 	// Degenerate accessor name: "__get" alone has an empty property name.
 	if err := c.InvokeRpcMethod("fb", "__get", out, nil); err == nil {
 		t.Error("__get with empty property name: err = nil, want an error")
+	}
+}
+
+// TestSymbolDownloadRequest covers client.DownloadSymbols: a single Write
+// command on ADSIGRP_SYM_DOWNLOAD (0xF00A) carrying the download payload
+// (upload-info header + AdsSymbolEntry blob), the reverse of UploadSymbols.
+func TestSymbolDownloadRequest(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	syms := []SymbolInfo{
+		{Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
+		{Name: "MAIN.injected", IndexGroup: 1, IndexOffset: 200, Size: 2, DataType: ads.DtInt16, Type: "INT"},
+	}
+	wantPayload := symbol.BuildDownloadPayload(syms)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.DownloadSymbols(syms) }()
+
+	body := readRequestFrame(t, peer)
+	hdr, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("command = 0x%04X, want CmdWrite (0x%04X)", hdr.CommandID, ads.CmdWrite)
+	}
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymDownload {
+		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_DOWNLOAD (0xF00A)", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
+		t.Errorf("index offset = %d, want 0", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); uint32(len(req)-12) != got {
+		t.Errorf("write length = %d, want %d", got, len(req)-12)
+	}
+	if got := req[12:]; !bytes.Equal(got, wantPayload) {
+		t.Errorf("write payload = %x, want %x", got, wantPayload)
+	}
+
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+	if err := <-errCh; err != nil {
+		t.Fatalf("DownloadSymbols: %v", err)
+	}
+}
+
+// TestSymbolDownloadServerError checks that a rejected download surfaces the
+// server's error code (e.g. DeviceInvalidData for a malformed payload).
+func TestSymbolDownloadServerError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- c.DownloadSymbols([]SymbolInfo{
+			{Name: "MAIN.a", IndexGroup: 1, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
+		})
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4),
+		writeBody(uint32(ads.DeviceInvalidData)))
+
+	err = <-errCh
+	if err == nil {
+		t.Fatal("DownloadSymbols err = nil, want the server error")
+	}
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != ads.DeviceInvalidData {
+		t.Errorf("err = %v, want StatusError DeviceInvalidData", err)
 	}
 }

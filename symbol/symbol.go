@@ -167,6 +167,54 @@ func ParseEntries(blob []byte) ([]Symbol, error) {
 	return out, nil
 }
 
+// BuildDownloadPayload encodes symbols as an ADSIGRP_SYM_DOWNLOAD (0xF00A)
+// write payload: the version-1 upload-info record (symbol count + blob size,
+// the 8 bytes ADSIGRP_SYM_UPLOADINFO returns) followed by the blob of
+// AdsSymbolEntry records that ADSIGRP_SYM_UPLOAD returns — the download is
+// the upload's wire format mirrored back into the server, which makes
+// "upload a table from one server, download it into another" a two-call
+// migration.
+//
+// The payload layout is a Go-stack convention, not an official one: the
+// official stack exposes no symbol-download API (the C# client has none, the
+// C# server implements none, and the download payload XAE sends is not
+// publicly documented), so this format is self-consistent between the Go
+// client and the Go server instead of interoperable with TwinCAT tooling.
+// An empty table yields the 8-byte header alone.
+func BuildDownloadPayload(syms []Symbol) []byte {
+	blob := BuildEntries(syms)
+
+	payload := make([]byte, 8, 8+len(blob))
+	binary.LittleEndian.PutUint32(payload[0:4], uint32(len(syms)))
+	binary.LittleEndian.PutUint32(payload[4:8], uint32(len(blob)))
+	return append(payload, blob...)
+}
+
+// ParseDownloadPayload decodes an ADSIGRP_SYM_DOWNLOAD payload built by
+// BuildDownloadPayload and returns its symbol records. It validates the
+// upload-info header against the blob (declared count and size must match
+// what the entries add up to), so a truncated or inconsistent payload is
+// reported as an error.
+func ParseDownloadPayload(payload []byte) ([]Symbol, error) {
+	if len(payload) < 8 {
+		return nil, fmt.Errorf("ads symbol download: payload too short (%d bytes)", len(payload))
+	}
+	count := binary.LittleEndian.Uint32(payload[0:4])
+	size := binary.LittleEndian.Uint32(payload[4:8])
+	if uint64(size) > uint64(len(payload)-8) {
+		return nil, fmt.Errorf("ads symbol download: declared blob size %d exceeds payload (%d bytes)", size, len(payload)-8)
+	}
+
+	syms, err := ParseEntries(payload[8 : 8+size])
+	if err != nil {
+		return nil, err
+	}
+	if uint32(len(syms)) != count {
+		return nil, fmt.Errorf("ads symbol download: declared %d symbols, blob holds %d", count, len(syms))
+	}
+	return syms, nil
+}
+
 // Hash returns the FNV-1a hash of a symbol blob, reported as the hash field
 // of ADSIGRP_SYM_UPLOADINFO (0xF00C). Clients use it to detect symbol-table
 // changes; the algorithm itself is not fixed by the protocol, any consistent

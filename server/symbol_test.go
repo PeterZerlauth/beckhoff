@@ -1186,3 +1186,120 @@ func TestSymbolicServerRpcProperty(t *testing.T) {
 		t.Errorf("read-only set result = 0x%04X, want DeviceInvalidAccess", got)
 	}
 }
+
+// TestSymbolicServerDownload covers ADSIGRP_SYM_DOWNLOAD (0xF00A): the write
+// payload (symbol.BuildDownloadPayload — the upload wire format mirrored
+// back) fills the symbol table, replacing same-name entries and releasing
+// their outstanding handles; malformed payloads are rejected with
+// DeviceInvalidData and leave the table untouched.
+func TestSymbolicServerDownload(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+
+	// An existing symbol with an outstanding handle: a download replacing it
+	// must release the handle, exactly like RemoveSymbol.
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.value", IndexGroup: 1, IndexOffset: 100,
+		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+	})
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.value"))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("handle resolution = 0x%04X, want NoError", got)
+	}
+	oldHandle := binary.LittleEndian.Uint32(body[8:12])
+
+	payload := symbol.BuildDownloadPayload([]server.Symbol{
+		{
+			Name: "MAIN.injected", IndexGroup: 1, IndexOffset: 200,
+			Size: 2, DataType: ads.DtInt16, Type: "INT", Comment: "from a client",
+		},
+		{
+			Name: "MAIN.value", IndexGroup: 2, IndexOffset: 0,
+			Size: 8, DataType: ads.DtReal64, Type: "LREAL",
+		},
+	})
+
+	// Write command: the download applies.
+	_, body = handleSym(t, ss, buildReq(ads.CmdWrite, 2,
+		wPayload(ads.IgrpSymDownload, 0, payload)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("download result = 0x%04X, want NoError", got)
+	}
+
+	// The replaced entry carries the downloaded metadata.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3,
+		rwPayload(ads.IgrpSymInfoByNameEx, 0, 64, symReq("MAIN.value"))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("info lookup = 0x%04X, want NoError", got)
+	}
+	n := int(binary.LittleEndian.Uint32(body[4:8]))
+	info, err := symbol.ParseEntry(body[8 : 8+n])
+	if err != nil {
+		t.Fatalf("ParseEntry: %v", err)
+	}
+	if info.IndexGroup != 2 || info.DataType != ads.DtReal64 || info.Type != "LREAL" {
+		t.Errorf("replaced symbol = %+v, want IG 2 / LREAL", *info)
+	}
+
+	// The new entry resolves too.
+	if _, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 4,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.injected")))); binary.LittleEndian.Uint32(body[0:4]) != uint32(ads.NoError) {
+		t.Error("MAIN.injected does not resolve after the download")
+	}
+
+	// The old handle is released by the replacement: a read through it fails.
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 5,
+		rPayload(ads.IgrpSymValueByHandle, oldHandle, 4)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got == uint32(ads.NoError) {
+		t.Error("old handle still serves after the replacement, want it released")
+	}
+
+	// The Read/Write variant of the download command applies as well.
+	payload2 := symbol.BuildDownloadPayload([]server.Symbol{
+		{Name: "MAIN.extra", IndexGroup: 3, IndexOffset: 0, Size: 1, DataType: ads.DtBit, Type: "BOOL"},
+	})
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 6,
+		rwPayload(ads.IgrpSymDownload, 0, 0, payload2)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
+		t.Fatalf("Read/Write download result = 0x%04X, want NoError", got)
+	}
+	if _, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 7,
+		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.extra")))); binary.LittleEndian.Uint32(body[0:4]) != uint32(ads.NoError) {
+		t.Error("MAIN.extra does not resolve after the Read/Write download")
+	}
+}
+
+// TestSymbolicServerDownloadInvalid checks the rejection paths: a malformed
+// payload fails with DeviceInvalidData and leaves the table untouched
+// (atomicity — a rejected download is not a partial one).
+func TestSymbolicServerDownloadInvalid(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.value", IndexGroup: 1, IndexOffset: 100,
+		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+	})
+
+	// Truncated payload: header intact, blob cut.
+	full := symbol.BuildDownloadPayload([]server.Symbol{
+		{Name: "MAIN.injected", IndexGroup: 1, IndexOffset: 200, Size: 2, DataType: ads.DtInt16, Type: "INT"},
+	})
+	_, body := handleSym(t, ss, buildReq(ads.CmdWrite, 1,
+		wPayload(ads.IgrpSymDownload, 0, full[:len(full)-3])))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidData) {
+		t.Errorf("truncated download result = 0x%04X, want DeviceInvalidData (0x%04X)", got, ads.DeviceInvalidData)
+	}
+
+	// Header/blob inconsistency: the declared count lies.
+	bad := append([]byte(nil), full...)
+	binary.LittleEndian.PutUint32(bad[0:4], 9)
+	_, body = handleSym(t, ss, buildReq(ads.CmdWrite, 2,
+		wPayload(ads.IgrpSymDownload, 0, bad)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidData) {
+		t.Errorf("bad-count download result = 0x%04X, want DeviceInvalidData", got)
+	}
+
+	// The table is untouched by both rejections.
+	if syms := ss.Symbols(); len(syms) != 1 || syms[0].Name != "MAIN.value" {
+		t.Errorf("symbol table after rejected downloads = %+v, want only MAIN.value", syms)
+	}
+}

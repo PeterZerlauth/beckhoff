@@ -92,11 +92,15 @@ test-binary compilation) for environments without a Windows host.
 
 ## Known limitations
 
-* **No data-type upload or symbol download**: symbol-table upload
+* **No data-type upload**: symbol-table upload
   (`ADSIGRP_SYM_UPLOAD`/`UPLOADINFO`) is implemented, so clients and official
-  tooling can enumerate a server's symbols — but data *type* definitions
-  (struct members, arrays, enums; `ADSIGRP_SYM_DT_UPLOAD`) are not exchanged,
-  and symbol download (client → server) is not implemented.
+  tooling can enumerate a server's symbols, and symbol download
+  (`ADSIGRP_SYM_DOWNLOAD`, client → server) fills a table from records — but
+  data *type* definitions (struct members, arrays, enums;
+  `ADSIGRP_SYM_DT_UPLOAD`) are not exchanged. The download payload is a
+  Go-stack convention (the upload format mirrored back): the official stack
+  exposes no download API, so it migrates tables between Go servers rather
+  than interoperating with TwinCAT tooling.
 * **No ADS type system**: symbols are flat name → address records. Structs,
   arrays and enums are not described to clients (their values come back as
   opaque raw bytes), and nested instance paths (`MAIN.myStruct.name`,

@@ -219,7 +219,10 @@ Write **and Read/Write**, plus AddDeviceNotification — the subscription
 official clients register for symbol paths), `ADSIGRP_SYM_RELEASEHND` (which
 tears down notifications registered on the handle), `ADSIGRP_SYM_UPLOADINFO`,
 `ADSIGRP_SYM_UPLOAD` (the symbol-table upload official tooling uses to browse
-a server), `ADSIGRP_SYM_INFOBYNAMEEX` and `ADSIGRP_SYM_VERSION`. The symbol
+a server), `ADSIGRP_SYM_DOWNLOAD` (the reverse: a client writes a table —
+the upload format mirrored back — and the server fills its symbol table with
+it, a Go-stack convention for migrating tables between Go servers),
+`ADSIGRP_SYM_INFOBYNAMEEX` and `ADSIGRP_SYM_VERSION`. The symbol
 version is a one-byte counter bumped by every symbol-table change
 (`AddSymbol`/`RemoveSymbol`/`ClearSymbols`); the on-change notification
 official clients register on it at connect (their

@@ -154,6 +154,11 @@ When the server is a `SymbolicServer` (see the
 uploadInfo, err := c.SymbolUploadInfo() // symbol count, blob size
 syms, err := c.UploadSymbols()          // []SymbolInfo for every symbol
 
+// Migrate a table into another server: upload it from one, download it
+// into the other (ADSIGRP_SYM_DOWNLOAD — a Go-stack convention, the upload
+// format mirrored back; same-name entries are replaced).
+err = c.DownloadSymbols(syms)
+
 // Resolve metadata.
 info, err := c.SymbolInfoByName("MAIN.nCounter")
 
