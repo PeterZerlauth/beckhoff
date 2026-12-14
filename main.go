@@ -105,6 +105,37 @@ func main() {
 		Size: wideLen, DataType: ads.DtWString, Type: "WSTRING(20)",
 	})
 
+	// RPC method demo — an FB_Math shape (TcRpcEnable): M_ADD takes a struct
+	// input (two LREAL fields, marshalled as 16 raw bytes) and returns their
+	// sum as LREAL; the read-only property LastResult exposes the most
+	// recent result through the official __get convention (the access path
+	// is "FB_Math#LastResult" — the prefix is stripped). Clients call these
+	// with client.InvokeRpcMethod; the parameter layout is
+	// application-defined (this module has no type system).
+	var lastResult float64
+	srv.AddRpcMethod("FB_Math", "M_Add", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(writeData) < 16 || len(readBuf) < 8 {
+			return ads.DeviceInvalidSize
+		}
+		a := math.Float64frombits(binary.LittleEndian.Uint64(writeData[0:8]))
+		b := math.Float64frombits(binary.LittleEndian.Uint64(writeData[8:16]))
+		// The handlers run under the server lock; lastResult has no other
+		// accessor, so no extra mutex is needed.
+		lastResult = a + b
+		binary.LittleEndian.PutUint64(readBuf, math.Float64bits(lastResult))
+		return ads.NoError
+	})
+	srv.AddRpcMethod("FB_Math", "__getLastResult", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(writeData) > 0 {
+			return ads.DeviceInvalidAccess // read-only property: a set is rejected
+		}
+		if len(readBuf) < 8 {
+			return ads.DeviceInvalidSize
+		}
+		binary.LittleEndian.PutUint64(readBuf, math.Float64bits(lastResult))
+		return ads.NoError
+	})
+
 	// Simulate live process data: bump nCounter and toggle bToggle once a
 	// second, then push both through NotifyChange so on-change subscribers
 	// see a real change stream. Writes from clients notify automatically;
