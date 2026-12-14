@@ -43,6 +43,189 @@ func BenchmarkHandlePacketRead(b *testing.B) {
 	}
 }
 
+// BenchmarkHandlePacketConcurrent hammers the read and write hot paths from
+// many goroutines (b.RunParallel spreads over GOMAXPROCS), the way a server
+// with several client connections does. It is the pprof target for the
+// server hot path: pool and lock behaviour under concurrency does not show
+// up in the single-goroutine benchmarks.
+func BenchmarkHandlePacketConcurrent(b *testing.B) {
+	logger.GetLogger(b.TempDir(), 7)
+
+	var v uint16 // only touched from callbacks, which the server serialises
+	srv := server.NewServer(25000, "BenchConc")
+	srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 7 && len(buf) >= 2 {
+			binary.LittleEndian.PutUint16(buf, v)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	srv.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 7 && len(data) >= 2 {
+			v = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	b.Cleanup(srv.Stop)
+
+	// HandlePacket treats the request as read-only, so the goroutines can
+	// share the frames; every response is a pooled buffer the calling
+	// goroutine recycles, exactly as the connection worker does.
+	readReq := buildReq(ads.CmdRead, 1, rPayload(1, 7, 2))
+	writeReq := buildReq(ads.CmdWrite, 2, writePayload(1, 7, make([]byte, 2)))
+
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			resp, err := srv.HandlePacket(readReq)
+			if err != nil {
+				b.Error(err)
+				return
+			}
+			ams.PutBuffer(resp)
+
+			resp, err = srv.HandlePacket(writeReq)
+			if err != nil {
+				b.Error(err)
+				return
+			}
+			ams.PutBuffer(resp)
+		}
+	})
+}
+
+// acquireBenchSymbolHandle resolves a symbol name to its handle the way an
+// official client does: a Read/Write on ADSIGRP_SYM_HNDBYNAME carrying the
+// NUL-terminated name, answered with the handle in the response body.
+func acquireBenchSymbolHandle(b *testing.B, ss *server.SymbolicServer, name string) uint32 {
+	b.Helper()
+
+	payload := make([]byte, 0, 16+len(name)+1)
+	payload = binary.LittleEndian.AppendUint32(payload, ads.IgrpSymHandleByName)
+	payload = binary.LittleEndian.AppendUint32(payload, 0) // offset: unused
+	payload = binary.LittleEndian.AppendUint32(payload, 0) // read length: unused
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(name)+1))
+	payload = append(payload, name...)
+	payload = append(payload, 0)
+
+	resp, err := ss.HandlePacket(buildReq(ads.CmdReadWrite, 5, payload))
+	if err != nil {
+		b.Fatalf("HNDBYNAME: %v", err)
+	}
+	// Response payload: [result][handle]; the frame carries a 6-byte TCP
+	// header and a 32-byte AMS header in front of it.
+	h := binary.LittleEndian.Uint32(resp[ams.TcpHeaderSize+ams.HeaderSize+4:])
+	ams.PutBuffer(resp)
+	if h == 0 {
+		b.Fatal("HNDBYNAME returned handle 0")
+	}
+	return h
+}
+
+// newBenchSymbolicServer builds a SymbolicServer exposing a uint16 at (1,7)
+// behind the symbol BENCH.sym, without starting it (the benchmark drives
+// HandlePacket directly, like BenchmarkHandlePacketRead).
+func newBenchSymbolicServer(b *testing.B) *server.SymbolicServer {
+	b.Helper()
+
+	var v uint16 // only touched from callbacks, which the server serialises
+	ss := server.NewSymbolicServer(25000, "BenchSym")
+	ss.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 7 && len(buf) >= 2 {
+			binary.LittleEndian.PutUint16(buf, v)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	ss.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		if indexGroup == 1 && indexOffset == 7 && len(data) >= 2 {
+			v = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	ss.AddSymbol(server.Symbol{Name: "BENCH.sym", IndexGroup: 1, IndexOffset: 7, Size: 2, DataType: ads.DtInt16})
+	b.Cleanup(ss.Stop)
+	return ss
+}
+
+// BenchmarkSymbolValueRead measures the symbol handle read path: a CmdRead
+// on ADSIGRP_SYM_VALBYHND, the request official clients send for every
+// symbol access.
+func BenchmarkSymbolValueRead(b *testing.B) {
+	logger.GetLogger(b.TempDir(), 7)
+	ss := newBenchSymbolicServer(b)
+	h := acquireBenchSymbolHandle(b, ss, "BENCH.sym")
+
+	payload := make([]byte, 12)
+	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymValueByHandle)
+	binary.LittleEndian.PutUint32(payload[4:8], h)
+	binary.LittleEndian.PutUint32(payload[8:12], 2)
+	req := buildReq(ads.CmdRead, 6, payload)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		resp, err := ss.HandlePacket(req)
+		if err != nil {
+			b.Fatal(err)
+		}
+		ams.PutBuffer(resp)
+	}
+}
+
+// BenchmarkSymbolValueWrite measures the symbol handle write path: a CmdWrite
+// on ADSIGRP_SYM_VALBYHND without a registered notification, the plain
+// control-write case.
+func BenchmarkSymbolValueWrite(b *testing.B) {
+	logger.GetLogger(b.TempDir(), 7)
+	ss := newBenchSymbolicServer(b)
+	h := acquireBenchSymbolHandle(b, ss, "BENCH.sym")
+
+	data := make([]byte, 2)
+	payload := make([]byte, 0, 14)
+	payload = binary.LittleEndian.AppendUint32(payload, ads.IgrpSymValueByHandle)
+	payload = binary.LittleEndian.AppendUint32(payload, h)
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(data)))
+	payload = append(payload, data...)
+	req := buildReq(ads.CmdWrite, 7, payload)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		resp, err := ss.HandlePacket(req)
+		if err != nil {
+			b.Fatal(err)
+		}
+		ams.PutBuffer(resp)
+	}
+}
+
+// BenchmarkSymbolValueReadWrite measures the Read/Write command on
+// ADSIGRP_SYM_VALBYHND — the wire command the official C# client's
+// ReadWrite(variableHandle, ...) and PLC method calls send.
+func BenchmarkSymbolValueReadWrite(b *testing.B) {
+	logger.GetLogger(b.TempDir(), 7)
+	ss := newBenchSymbolicServer(b)
+	h := acquireBenchSymbolHandle(b, ss, "BENCH.sym")
+
+	data := make([]byte, 2)
+	payload := make([]byte, 0, 18)
+	payload = binary.LittleEndian.AppendUint32(payload, ads.IgrpSymValueByHandle)
+	payload = binary.LittleEndian.AppendUint32(payload, h)
+	payload = binary.LittleEndian.AppendUint32(payload, 2) // read length
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(data)))
+	payload = append(payload, data...)
+	req := buildReq(ads.CmdReadWrite, 8, payload)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		resp, err := ss.HandlePacket(req)
+		if err != nil {
+			b.Fatal(err)
+		}
+		ams.PutBuffer(resp)
+	}
+}
+
 // benchRouterAddr starts a minimal *testing.B counterpart of fakeRouter: it
 // accepts the server's connection, completes the PortConnect handshake and
 // then drains every frame the server pushes. It returns the router address.

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
@@ -36,9 +37,12 @@ type Server struct {
 	symRead func(indexGroup, indexOffset uint32, buf []byte) (ads.ErrorCode, bool)
 
 	// Device notifications registered by connected clients, guarded by
-	// notifMu.
+	// notifMu. notifCount mirrors len(notifs) atomically so the write hot
+	// path can skip the notification lock entirely while no notification
+	// is registered; it is updated under notifMu wherever notifs changes.
 	notifMu    sync.Mutex
 	notifs     map[uint32]*deviceNotification
+	notifCount atomic.Int32
 	nextHandle uint32
 }
 
@@ -163,6 +167,14 @@ func (s *Server) teardownLocked(n *deviceNotification) {
 	if n.done != nil {
 		close(n.done)
 	}
+	// Recycle the baseline sample buffer: pushes carry a dedicated copy, so
+	// from here on only the baseline slot references it, and the caller
+	// holds notifMu.
+	if n.baseline != nil {
+		ams.PutBuffer(n.baseline)
+		n.baseline = nil
+	}
+	s.notifCount.Add(-1)
 }
 
 func (s *Server) Close() {
@@ -431,6 +443,7 @@ func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []b
 	s.nextHandle++
 	n.handle = s.nextHandle
 	s.notifs[n.handle] = n
+	s.notifCount.Add(1)
 	s.notifMu.Unlock()
 
 	// On-change mode: snapshot the current value as the baseline without
@@ -510,32 +523,58 @@ func (s *Server) NotifyChange(indexGroup, indexOffset uint32) {
 // index group/offset: it reads the current sample through OnRead and pushes
 // it when it differs from the last sample sent.
 func (s *Server) checkNotifications(group, offset uint32) {
-	type pending struct {
-		n    *deviceNotification
-		data []byte
+	// Fast path: most servers run without any device notification, and
+	// checkNotifications sits on the write hot path. The atomic count keeps
+	// the notification lock off that path entirely while none is registered.
+	if s.notifCount.Load() == 0 {
+		return
 	}
 
+	type pending struct {
+		n    *deviceNotification
+		data []byte // push-dedicated sample copy, recycled after the push
+	}
+
+	// A check normally matches zero or one notification; the stack-backed
+	// slice keeps that case allocation-free. More matches than the stack
+	// holds fall back to a heap slice through append.
+	var stack [8]pending
+	toPush := stack[:0]
+
 	s.notifMu.Lock()
-	var toPush []pending
 	for _, n := range s.notifs {
 		if n.transMode != ads.AdsTransServerOnCha || n.group != group || n.offset != offset {
 			continue
 		}
 		buf, code := s.readSample(n)
 		if code != ads.NoError {
+			// readSample recycles the buffer itself on error and
+			// returns nil, so there is nothing to release here.
 			continue
 		}
 		if n.hasBaseline && bytes.Equal(n.baseline, buf) {
+			ams.PutBuffer(buf) // unchanged: recycle the sample right away
 			continue
+		}
+
+		// Changed. The push gets a dedicated copy of the sample so the
+		// baseline can be recycled by a later change while this push is
+		// still in flight; the old baseline is referenced only by the
+		// baseline slot (under this lock), so recycling it here is safe.
+		push := ams.GetBuffer(len(buf))
+		copy(push, buf)
+		if n.baseline != nil {
+			ams.PutBuffer(n.baseline)
 		}
 		n.baseline = buf
 		n.hasBaseline = true
-		toPush = append(toPush, pending{n: n, data: buf})
+		toPush = append(toPush, pending{n: n, data: push})
 	}
 	s.notifMu.Unlock()
 
 	for _, p := range toPush {
 		s.pushNotification(p.n, p.data)
+		ams.PutBuffer(p.data)
 	}
 }
 
@@ -556,6 +595,9 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 					continue
 				}
 				s.pushNotification(n, buf)
+				// Cycle notifications keep no baseline: the push copied
+				// the sample into its frame, so recycle the buffer.
+				ams.PutBuffer(buf)
 			}
 		}
 	}()
@@ -566,8 +608,13 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 // serialized against concurrent OnWrite callbacks. The symRead hook (if
 // set) is consulted first, for synthetic index groups no data callback
 // backs.
+//
+// The sample comes from the ams buffer pool; on success the caller owns the
+// returned buffer and must either retain it (as the notification baseline)
+// or recycle it with ams.PutBuffer. On error the buffer is recycled here
+// and nil is returned.
 func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
-	buf := make([]byte, n.length)
+	buf := ams.GetBuffer(int(n.length))
 
 	s.mu.RLock()
 	var err ads.ErrorCode
@@ -587,6 +634,7 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 	s.mu.RUnlock()
 
 	if err != ads.NoError {
+		ams.PutBuffer(buf)
 		return nil, err
 	}
 	return buf, ads.NoError
