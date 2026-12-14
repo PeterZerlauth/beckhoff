@@ -622,3 +622,107 @@ func TestNotificationBySymbolHandleRemovedSymbol(t *testing.T) {
 		t.Errorf("delete after remove = 0x%04X, want InvalidParameter", uint32(code))
 	}
 }
+
+// TestSymbolVersionWatch verifies the ADSIGRP_SYM_VERSION (0xF008) watch:
+// official clients register an on-change notification on the group at connect
+// (length 1 — the C# RegisterSymbolVersionChanged counterpart) and expect a
+// push carrying the version byte whenever the symbol table changes.
+func TestSymbolVersionWatch(t *testing.T) {
+	fr := newFakeRouter(t)
+	ss := startNotifSymbolicServer(t, fr) // adds MAIN.nValue → version 1
+
+	// Register the official-style watch: on-change on (0xF008, 0), length 1.
+	_, body := handleSym(t, ss, notifReq(ads.IgrpSymVersion, 0, 1,
+		ads.AdsTransServerOnCha, 0, 0))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("notification result = 0x%04X, want NoError", uint32(code))
+	}
+	notifHandle := binary.LittleEndian.Uint32(body[4:8])
+	if notifHandle == 0 {
+		t.Fatal("notification handle = 0")
+	}
+
+	// The baseline is the current version (1); nothing is pushed yet.
+	fr.expectNoFrame(t, 100*time.Millisecond)
+
+	// Adding a symbol bumps the version and pushes the new value.
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.nNew", IndexGroup: 1, IndexOffset: 8,
+		Size: 2, DataType: ads.DtInt16, Type: "INT",
+	})
+	if _, payload := parsePushedFrame(t, fr.nextFrame(t)); true {
+		samples, err := ads.ParseNotificationStream(payload)
+		if err != nil {
+			t.Fatalf("push is not an official notification stream: %v", err)
+		}
+		if len(samples) != 1 || samples[0].Handle != notifHandle {
+			t.Fatalf("stream = %+v, want one sample for handle %d", samples, notifHandle)
+		}
+		if !bytes.Equal(samples[0].Data, []byte{2}) {
+			t.Errorf("sample = % X, want 02 (version after add)", samples[0].Data)
+		}
+	}
+
+	// Removing a symbol bumps the version again.
+	if !ss.RemoveSymbol("MAIN.nValue") {
+		t.Fatal("RemoveSymbol = false, want true")
+	}
+	if _, payload := parsePushedFrame(t, fr.nextFrame(t)); true {
+		samples, err := ads.ParseNotificationStream(payload)
+		if err != nil {
+			t.Fatalf("push is not an official notification stream: %v", err)
+		}
+		if len(samples) != 1 || !bytes.Equal(samples[0].Data, []byte{3}) {
+			t.Fatalf("sample = %+v, want one sample with data 03 (version after remove)", samples)
+		}
+	}
+
+	// Clearing the table bumps the version once more.
+	ss.ClearSymbols()
+	if _, payload := parsePushedFrame(t, fr.nextFrame(t)); true {
+		samples, err := ads.ParseNotificationStream(payload)
+		if err != nil {
+			t.Fatalf("push is not an official notification stream: %v", err)
+		}
+		if len(samples) != 1 || !bytes.Equal(samples[0].Data, []byte{4}) {
+			t.Fatalf("sample = %+v, want one sample with data 04 (version after clear)", samples)
+		}
+	}
+
+	// A second watcher registered now baselines at the current version: no
+	// immediate push.
+	_, body = handleSym(t, ss, notifReq(ads.IgrpSymVersion, 0, 1,
+		ads.AdsTransServerOnCha, 0, 0))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("second notification result = 0x%04X, want NoError", uint32(code))
+	}
+	fr.expectNoFrame(t, 100*time.Millisecond)
+
+	// Direct reads of the group serve the same version byte. The read
+	// response carries [Result][Length][Data], so the version byte is at
+	// body[8].
+	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
+		rPayload(ads.IgrpSymVersion, 0, 1)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("read result = 0x%04X, want NoError", uint32(code))
+	}
+	if got := body[8]; got != 4 {
+		t.Errorf("read version = %d, want 4", got)
+	}
+
+	// Read/Write serves the version byte too, but the group is read-only:
+	// write data is rejected.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3,
+		rwPayload(ads.IgrpSymVersion, 0, 1, nil)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("read/write result = 0x%04X, want NoError", uint32(code))
+	}
+	if got := body[8]; got != 4 {
+		t.Errorf("read/write version = %d, want 4", got)
+	}
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 4,
+		rwPayload(ads.IgrpSymVersion, 0, 1, []byte{0xFF})))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.InvalidParameter {
+		t.Errorf("write to version group = 0x%04X, want InvalidParameter", uint32(code))
+	}
+}

@@ -486,3 +486,14 @@ func (c *Client) AddDeviceNotificationByName(name string, mode ads.AdsTransMode,
 	}
 	return c.AddDeviceNotification(info.IndexGroup, info.IndexOffset, info.Size, mode, maxDelay, cycleTime, handler)
 }
+
+// RegisterSymbolVersionChanged registers an on-change notification on
+// ADSIGRP_SYM_VERSION (0xF008) — the watch official clients set up at connect
+// — and invokes handler whenever the server's symbol table changes. The
+// notification data is a single byte: the symbol-version counter (the C#
+// AdsSymbolVersionChangedEventArgs.SymbolVersion counterpart). Unregister
+// with DeleteDeviceNotification on the returned handle.
+func (c *Client) RegisterSymbolVersionChanged(handler NotificationHandler) (uint32, error) {
+	return c.AddDeviceNotification(ads.IgrpSymVersion, 0, 1,
+		ads.AdsTransServerOnCha, 0, 0, handler)
+}

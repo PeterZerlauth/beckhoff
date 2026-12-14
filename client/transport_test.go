@@ -751,3 +751,63 @@ func TestDoWriteFailure(t *testing.T) {
 		t.Errorf("err = %v, want write error", err)
 	}
 }
+
+// TestRegisterSymbolVersionChanged verifies the official symbol-version
+// watch registration: an on-change AddDeviceNotification on
+// ADSIGRP_SYM_VERSION (0xF008), offset 0, length 1 — the request the C#
+// client sends for RegisterSymbolVersionChanged.
+func TestRegisterSymbolVersionChanged(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	type result struct {
+		handle uint32
+		err    error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		h, err := c.RegisterSymbolVersionChanged(func(n DeviceNotification) {})
+		resCh <- result{handle: h, err: err}
+	}()
+
+	body := readRequestFrame(t, peer)
+	h, err := ams.Decode(body[:ams.HeaderSize])
+	if err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if h.CommandID != ads.CmdAddNotification {
+		t.Errorf("CommandID = 0x%04X, want 0x%04X", h.CommandID, ads.CmdAddNotification)
+	}
+	req := body[ams.HeaderSize:]
+	if len(req) != 40 {
+		t.Fatalf("request payload = %d bytes, want 40", len(req))
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymVersion {
+		t.Errorf("index group = 0x%04X, want 0x%04X", got, ads.IgrpSymVersion)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
+		t.Errorf("index offset = %d, want 0", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != 1 {
+		t.Errorf("length = %d, want 1", got)
+	}
+	if got := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16])); got != ads.AdsTransServerOnCha {
+		t.Errorf("trans mode = %d, want AdsTransServerOnCha", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[16:24]); got != 0 {
+		t.Errorf("max delay/cycle = %d, want 0", got)
+	}
+
+	// Answer with result NoError and handle 7.
+	respBody := le32(uint32(ads.NoError))
+	respBody = append(respBody, le32(7)...)
+	writeResponse(t, peer, respHeader(ads.CmdAddNotification, h.InvokeID, 0, len(respBody)), respBody)
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("RegisterSymbolVersionChanged: %v", res.err)
+	}
+	if res.handle != 7 {
+		t.Errorf("handle = %d, want 7", res.handle)
+	}
+}

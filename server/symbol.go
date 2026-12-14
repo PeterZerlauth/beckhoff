@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
 	"github.com/PeterZerlauth/beckhoff/ams"
@@ -81,6 +82,15 @@ type SymbolicServer struct {
 	// the official client subscribes to a symbol path), guarded by symMu.
 	// Releasing the symbol handle tears those notifications down.
 	handleNotifs map[uint32][]uint32
+
+	// symVersion counts symbol-table changes (AddSymbol, RemoveSymbol,
+	// ClearSymbols). It backs the ADSIGRP_SYM_VERSION (0xF008) read and the
+	// on-change watch official clients register on that group at connect
+	// (the C# RegisterSymbolVersionChanged counterpart); the low byte is
+	// the wire value. Accessed atomically: the notification read path
+	// consults it under the server lock, and taking symMu there could
+	// deadlock against a concurrent table change.
+	symVersion atomic.Uint32
 }
 
 // NewSymbolicServer creates a SymbolicServer on the given AMS port. It is a
@@ -94,6 +104,11 @@ func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 		symHandles:   make(map[uint32]*Symbol),
 		handleNotifs: make(map[uint32][]uint32),
 	}
+
+	// Serve the synthetic symbol-version index group (ADSIGRP_SYM_VERSION)
+	// for the notification sample read path, which packet-level
+	// interception cannot reach.
+	inner.symRead = ss.handleSymbolVersionRead
 
 	// Re-point the AMS connection's handler at the SymbolicServer so symbol
 	// commands are intercepted before reaching the plain server. The
@@ -153,6 +168,10 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 				return ss.handleSymbolUpload(header,
 					binary.LittleEndian.Uint32(req[4:8]),
 					binary.LittleEndian.Uint32(req[8:12])), true
+			case ads.IgrpSymVersion:
+				// ADSIGRP_SYM_VERSION: the symbol-version counter (1 byte).
+				return ss.handleSymbolVersion(header,
+					binary.LittleEndian.Uint32(req[8:12])), true
 			}
 		}
 
@@ -196,6 +215,15 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 						binary.LittleEndian.Uint32(req[4:8]),
 						binary.LittleEndian.Uint32(req[8:12]),
 						writeData), true
+				case ads.IgrpSymVersion:
+					// ADSIGRP_SYM_VERSION via Read/Write: read the version
+					// byte; the group is read-only, so any write data is
+					// rejected.
+					if writeLen > 0 {
+						return buildReadWriteResponse(header, ads.InvalidParameter, nil), true
+					}
+					return ss.handleSymbolVersion(header,
+						binary.LittleEndian.Uint32(req[8:12])), true
 				}
 			}
 		}
@@ -444,6 +472,45 @@ func (ss *SymbolicServer) deleteHandleNotifications(symHandle uint32) {
 	}
 }
 
+/* ===================== SYMBOL VERSION WATCH ===================== */
+
+// handleSymbolVersionRead is the symRead hook of the wrapped server: it
+// serves reads of the synthetic ADSIGRP_SYM_VERSION (0xF008) index group
+// from the notification sample read path, which packet-level interception
+// cannot reach. Official clients register an on-change notification on the
+// group at connect (length 1) — the C# RegisterSymbolVersionChanged watch —
+// and the pushed sample carries the version byte.
+func (ss *SymbolicServer) handleSymbolVersionRead(group, offset uint32, buf []byte) (ads.ErrorCode, bool) {
+	if group != ads.IgrpSymVersion || offset != 0 || len(buf) == 0 {
+		return 0, false
+	}
+	buf[0] = byte(ss.symVersion.Load())
+	return ads.NoError, true
+}
+
+// handleSymbolVersion answers a Read (or Read/Write read side) of
+// ADSIGRP_SYM_VERSION: the current symbol-version counter as a single byte,
+// zero-padded for longer reads. The counter is bumped by every symbol-table
+// change (AddSymbol, RemoveSymbol, ClearSymbols).
+func (ss *SymbolicServer) handleSymbolVersion(header *ams.Header, length uint32) []byte {
+	if length == 0 || length > ams.MaxPacketSize {
+		return buildReadResponse(header, ads.InvalidParameter, nil)
+	}
+	buf := make([]byte, length)
+	buf[0] = byte(ss.symVersion.Load())
+	return buildReadResponse(header, ads.NoError, buf)
+}
+
+// bumpSymbolVersion increments the symbol-version counter and fires the
+// on-change notifications registered on ADSIGRP_SYM_VERSION — the watch
+// official clients set up at connect. It runs without symMu held: the
+// counter is atomic and checkNotifications only touches its own state, so
+// it cannot deadlock against a concurrent table change.
+func (ss *SymbolicServer) bumpSymbolVersion() {
+	ss.symVersion.Add(1)
+	ss.Server.checkNotifications(ads.IgrpSymVersion, 0)
+}
+
 /* ===================== SYMBOL TABLE ===================== */
 
 // Symbols returns a snapshot list of all registered symbols, sorted by name
@@ -461,16 +528,21 @@ func (ss *SymbolicServer) Symbols() []Symbol {
 	return list
 }
 
-// AddSymbol registers (or replaces, by name) a named symbol.
+// AddSymbol registers (or replaces, by name) a named symbol and bumps the
+// symbol version (ADSIGRP_SYM_VERSION), firing the version-watch
+// notifications official clients register at connect.
 func (ss *SymbolicServer) AddSymbol(sym Symbol) {
 	ss.symMu.Lock()
-	defer ss.symMu.Unlock()
 	ss.symbols[sym.Name] = &sym
+	ss.symMu.Unlock()
+
+	ss.bumpSymbolVersion()
 }
 
 // RemoveSymbol deletes the symbol with the given name and releases any
 // outstanding handles for it, tearing down the device notifications registered
-// on those handles. It reports whether the symbol existed.
+// on those handles. It bumps the symbol version (ADSIGRP_SYM_VERSION) when the
+// symbol existed. It reports whether the symbol existed.
 func (ss *SymbolicServer) RemoveSymbol(name string) bool {
 	ss.symMu.Lock()
 	sym, ok := ss.symbols[name]
@@ -488,6 +560,7 @@ func (ss *SymbolicServer) RemoveSymbol(name string) bool {
 	}
 	ss.symMu.Unlock()
 
+	ss.bumpSymbolVersion()
 	for _, h := range freed {
 		ss.deleteHandleNotifications(h)
 	}
@@ -495,7 +568,8 @@ func (ss *SymbolicServer) RemoveSymbol(name string) bool {
 }
 
 // ClearSymbols removes all symbols and releases all outstanding handles,
-// tearing down the device notifications registered on them.
+// tearing down the device notifications registered on them. It bumps the
+// symbol version (ADSIGRP_SYM_VERSION).
 func (ss *SymbolicServer) ClearSymbols() {
 	ss.symMu.Lock()
 	freed := make([]uint32, 0, len(ss.symHandles))
@@ -506,6 +580,7 @@ func (ss *SymbolicServer) ClearSymbols() {
 	ss.symHandles = make(map[uint32]*Symbol)
 	ss.symMu.Unlock()
 
+	ss.bumpSymbolVersion()
 	for _, h := range freed {
 		ss.deleteHandleNotifications(h)
 	}

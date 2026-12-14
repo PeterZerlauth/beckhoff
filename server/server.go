@@ -27,6 +27,14 @@ type Server struct {
 	OnWrite     func(uint32, uint32, []byte) ads.ErrorCode
 	OnReadWrite func(uint32, uint32, []byte, []byte) ads.ErrorCode
 
+	// symRead, when set, is consulted before OnRead by the notification
+	// sample read path (readSample), which internal pushes go through and
+	// which SymbolicServer cannot intercept at packet level. It serves
+	// synthetic index groups that no data callback backs — the symbol
+	// version (ADSIGRP_SYM_VERSION) — and reports whether it handled the
+	// read. It runs under s.mu, like OnRead.
+	symRead func(indexGroup, indexOffset uint32, buf []byte) (ads.ErrorCode, bool)
+
 	// Device notifications registered by connected clients, guarded by
 	// notifMu.
 	notifMu    sync.Mutex
@@ -525,17 +533,26 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 
 // readSample reads n.length bytes of the monitored data through OnRead.
 // OnRead runs under s.mu.RLock, like the regular read path, so it is
-// serialized against concurrent OnWrite callbacks.
+// serialized against concurrent OnWrite callbacks. The symRead hook (if
+// set) is consulted first, for synthetic index groups no data callback
+// backs.
 func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 	buf := make([]byte, n.length)
 
 	s.mu.RLock()
-	onRead := s.OnRead
 	var err ads.ErrorCode
-	if onRead != nil {
-		err = onRead(n.group, n.offset, buf)
-	} else {
-		err = ads.InvalidIndexOffset
+	handled := false
+	if s.symRead != nil {
+		if code, ok := s.symRead(n.group, n.offset, buf); ok {
+			err, handled = code, true
+		}
+	}
+	if !handled {
+		if onRead := s.OnRead; onRead != nil {
+			err = onRead(n.group, n.offset, buf)
+		} else {
+			err = ads.InvalidIndexOffset
+		}
 	}
 	s.mu.RUnlock()
 

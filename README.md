@@ -20,8 +20,9 @@ It provides a lightweight, in-memory ADS endpoint that can be used for testing, 
   notification-stamp format
 * Named symbol access via `SymbolicServer` (ADSIGRP_SYM_*: handle-by-name,
   value-by-handle — read, write and read-write — release, info-by-name-ex,
-  symbol-table upload for client symbol discovery) and matching client
-  helpers (see [Named symbols](#named-symbols))
+  symbol-table upload for client symbol discovery, symbol-version watch
+  `ADSIGRP_SYM_VERSION`) and matching client helpers (see
+  [Named symbols](#named-symbols))
 * Structured logging to:
 
   * Terminal
@@ -405,8 +406,12 @@ srv.OnReadWriteSymbol = func(sym server.Symbol, readBuf, writeData []byte) ads.E
 The server answers `ADSIGRP_SYM_HNDBYNAME`, `ADSIGRP_SYM_VALBYHND` (Read,
 Write **and Read/Write**, plus AddDeviceNotification — the subscription
 official clients register for symbol paths), `ADSIGRP_SYM_RELEASEHND` (which
-tears down notifications registered on the handle) and
-`ADSIGRP_SYM_INFOBYNAMEEX`. On the client side:
+tears down notifications registered on the handle),
+`ADSIGRP_SYM_INFOBYNAMEEX` and `ADSIGRP_SYM_VERSION`. The symbol version is a
+one-byte counter bumped by every symbol-table change
+(`AddSymbol`/`RemoveSymbol`/`ClearSymbols`); the on-change notification
+official clients register on it at connect (their
+`RegisterSymbolVersionChanged`) fires with the new value. On the client side:
 
 ```go
 // Discover the server's whole symbol table — the official symbol-upload
@@ -467,6 +472,12 @@ err = sym.Release() // free the server-side handle when done
 // Register a notification by name.
 handle, err = c.AddDeviceNotificationByName("MAIN.nCounter",
     ads.AdsTransServerOnCha, 0, 0, func(n client.DeviceNotification) { ... })
+
+// Watch the symbol version (the official RegisterSymbolVersionChanged
+// counterpart): the handler fires — with the new version byte as sample
+// data — whenever the server's symbol table changes. Official clients set
+// this watch up at connect to detect symbol-table changes.
+handle, err = c.RegisterSymbolVersionChanged(func(n client.DeviceNotification) { ... })
 ```
 
 `server.Symbol` and `client.SymbolInfo` are the same record, shared through

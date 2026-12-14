@@ -1124,6 +1124,62 @@ func TestNotificationBySymbolHandleEndToEnd(t *testing.T) {
 	}
 }
 
+// TestSymbolVersionWatchEndToEnd verifies the symbol-version watch over the
+// full stack: the client registers the official on-change watch on
+// ADSIGRP_SYM_VERSION (0xF008, length 1 — the C# RegisterSymbolVersionChanged
+// counterpart), and the server pushes the new version byte whenever its
+// symbol table changes.
+func TestSymbolVersionWatchEndToEnd(t *testing.T) {
+	startRouter(t)
+	srv := startSymbolicServer(t, serverPort1, "PLC-1", 42) // 4 symbols → version 4
+
+	c := connectClient(t, serverPort1)
+
+	// The fixture added 4 symbols before the watch existed; the first push
+	// carries version 5 after the next table change.
+	notes := make(chan client.DeviceNotification, 4)
+	notifHandle, err := c.RegisterSymbolVersionChanged(func(n client.DeviceNotification) {
+		notes <- n
+	})
+	if err != nil {
+		t.Fatalf("RegisterSymbolVersionChanged: %v", err)
+	}
+	t.Cleanup(func() { _ = c.DeleteDeviceNotification(notifHandle) })
+
+	// Registering baselines the current version; nothing is pushed yet.
+	select {
+	case n := <-notes:
+		t.Fatalf("unexpected notification before any table change: %+v", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Adding a symbol bumps the version and pushes the new byte.
+	srv.AddSymbol(server.Symbol{
+		Name: "MAIN.nExtra", IndexGroup: 1, IndexOffset: 9,
+		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+	})
+	select {
+	case n := <-notes:
+		if n.Handle != notifHandle {
+			t.Errorf("notification handle = %d, want %d", n.Handle, notifHandle)
+		}
+		if len(n.Data) != 1 || n.Data[0] != 5 {
+			t.Errorf("sample = % X, want a single byte 05 (version after add)", n.Data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after symbol-table change")
+	}
+
+	// A direct read of the group serves the same version byte.
+	verBuf := make([]byte, 1)
+	if err := c.Read(ads.IgrpSymVersion, 0, verBuf); err != nil {
+		t.Fatalf("read symbol version: %v", err)
+	}
+	if verBuf[0] != 5 {
+		t.Errorf("version = %d, want 5", verBuf[0])
+	}
+}
+
 func TestStructSymbolEndToEnd(t *testing.T) {
 	startRouter(t)
 
