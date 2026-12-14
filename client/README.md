@@ -157,7 +157,8 @@ syms, err := c.UploadSymbols()          // []SymbolInfo for every symbol
 // Resolve metadata.
 info, err := c.SymbolInfoByName("MAIN.nCounter")
 
-// Read / write by name (handle → value → release, the official flow).
+// Read / write by name (the first call resolves the name to a symbol
+// handle and caches it; later calls cost a single round trip — see below).
 buf, err := c.ReadByNameAny("MAIN.nCounter", 4)
 err = c.WriteByName("MAIN.nCounter", []byte{0x01, 0x00, 0x00, 0x00})
 
@@ -215,6 +216,21 @@ handle, err = c.AddDeviceNotificationByName("MAIN.nCounter",
 // see it fire; Go clients receive every push.)
 handle, err = c.RegisterSymbolVersionChanged(func(n client.DeviceNotification) { ... })
 ```
+
+**Name-handle cache**: the `*ByName` convenience operations cache the
+`name → symbol handle` resolution per client, so a repeated read or write
+costs the single `ADSIGRP_SYM_VALBYHND` request a held handle needs instead
+of the three-round-trip resolve → access → release flow (measured: ~1 round
+trip vs ~3). The cache self-heals like the official client's handle cache:
+when the server rejects a cached handle (`0x0703`/`0x0710`/`0x0711` — what a
+symbol-table change produces), the entry is dropped, the name re-resolved
+and the operation retried once. Cached handles live until the client is
+discarded or the server reports them stale; `SymbolHandleByName`/
+`ReleaseSymbolHandle` remain the explicit-lifecycle path and
+`AddDeviceNotificationByName` holds its own handle until the notification
+is deleted. Proactive invalidation is possible through
+`RegisterSymbolVersionChanged`, but the retry path makes it unnecessary for
+correctness.
 
 `server.Symbol` and `client.SymbolInfo` are the same record, shared through
 the `symbol` package — which also holds the `AdsSymbolEntry` wire codec

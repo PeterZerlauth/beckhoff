@@ -322,26 +322,38 @@ func TestReadByNameFlow(t *testing.T) {
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 10), readBody(0, []byte{0x2A, 0x00}))
 
-	// Step 3: RELEASEHND at handle 7.
-	body = readRequestFrame(t, peer)
-	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	req = body[ams.HeaderSize:]
-	if hdr.CommandID != ads.CmdWrite {
-		t.Errorf("step 3 CommandID = 0x%04X, want Write", hdr.CommandID)
-	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
-		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
-	}
-	if got := binary.LittleEndian.Uint32(req[12:16]); got != 7 {
-		t.Errorf("step 3 handle = %d, want 7", got)
-	}
-	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
-
 	if err := <-errCh; err != nil {
 		t.Fatalf("ReadByName: %v", err)
 	}
 	if got := binary.LittleEndian.Uint16(buf); got != 42 {
 		t.Errorf("value = %d, want 42", got)
+	}
+
+	// The handle stays cached: a second read goes straight to VALBYHND
+	// with the same handle — no HNDBYNAME, no RELEASEHND.
+	errCh2 := make(chan error, 1)
+	buf2 := make([]byte, 2)
+	go func() { errCh2 <- c.ReadByName("MAIN.value", buf2) }()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdRead {
+		t.Errorf("second read CommandID = 0x%04X, want Read", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("second read group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 7 {
+		t.Errorf("second read offset = %d, want cached handle 7", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 10), readBody(0, []byte{0x2B, 0x00}))
+
+	if err := <-errCh2; err != nil {
+		t.Fatalf("second ReadByName: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf2); got != 43 {
+		t.Errorf("second value = %d, want 43", got)
 	}
 }
 
@@ -372,18 +384,6 @@ func TestWriteByNameFlow(t *testing.T) {
 	}
 	if got := binary.LittleEndian.Uint16(req[12:14]); got != 0x1234 {
 		t.Errorf("step 2 data = 0x%04X, want 0x1234", got)
-	}
-	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
-
-	// Step 3: RELEASEHND at handle 9.
-	body = readRequestFrame(t, peer)
-	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
-		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
-	}
-	if got := binary.LittleEndian.Uint32(req[12:16]); got != 9 {
-		t.Errorf("step 3 handle = %d, want 9", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
 
@@ -433,21 +433,6 @@ func TestReadWriteByNameFlow(t *testing.T) {
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(1234)))
 
-	// Step 3: RELEASEHND at handle 11.
-	body = readRequestFrame(t, peer)
-	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	req = body[ams.HeaderSize:]
-	if hdr.CommandID != ads.CmdWrite {
-		t.Errorf("step 3 CommandID = 0x%04X, want Write", hdr.CommandID)
-	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
-		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
-	}
-	if got := binary.LittleEndian.Uint32(req[12:16]); got != 11 {
-		t.Errorf("step 3 handle = %d, want 11", got)
-	}
-	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
-
 	if err := <-errCh; err != nil {
 		t.Fatalf("ReadWriteByName: %v", err)
 	}
@@ -492,6 +477,174 @@ func TestWriteStringDirectAddress(t *testing.T) {
 	}
 }
 
+// TestReadByNameStaleHandleRetry verifies the cache's self-healing: when the
+// server rejects a cached handle with a stale-handle code (here
+// DeviceSymbolVersionInvalid — what the official runtime reports after a
+// symbol-table change), the entry is dropped, the name re-resolved with
+// ADSIGRP_SYM_HNDBYNAME and the read retried once with the fresh handle —
+// which then stays cached.
+func TestReadByNameStaleHandleRetry(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	buf := make([]byte, 2)
+	go func() { errCh <- c.ReadByName("MAIN.value", buf) }()
+
+	// First resolution -> handle 7; the read is rejected as stale.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymValueByHandle {
+		t.Fatalf("group = 0x%04X, want VALBYHND", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 4),
+		readBody(uint32(ads.DeviceSymbolVersionInvalid), nil))
+
+	// Re-resolution -> handle 8; the retry succeeds with the fresh handle.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+		t.Errorf("retry group = 0x%04X, want HNDBYNAME", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(8)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 8 {
+		t.Errorf("retry offset = %d, want fresh handle 8", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 10), readBody(0, []byte{0x2A, 0x00}))
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("ReadByName: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(buf); got != 42 {
+		t.Errorf("value = %d, want 42", got)
+	}
+
+	// The fresh handle is cached: the next read uses handle 8 directly.
+	errCh2 := make(chan error, 1)
+	buf2 := make([]byte, 2)
+	go func() { errCh2 <- c.ReadByName("MAIN.value", buf2) }()
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req = body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("next read group = 0x%04X, want VALBYHND (cached)", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 8 {
+		t.Errorf("next read offset = %d, want cached handle 8", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 10), readBody(0, []byte{0x2B, 0x00}))
+
+	if err := <-errCh2; err != nil {
+		t.Fatalf("next ReadByName: %v", err)
+	}
+}
+
+// TestReadByNameStaleHandlePersistent verifies that a handle the server keeps
+// rejecting is not retried forever: the operation retries once, and a second
+// stale rejection drops the cache entry and surfaces the error, so the next
+// call resolves the name afresh.
+func TestReadByNameStaleHandlePersistent(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	buf := make([]byte, 2)
+	go func() { errCh <- c.ReadByName("MAIN.value", buf) }()
+
+	// Resolution -> handle 7; both the first read and the retry (after a
+	// fresh handle 8) are rejected with DeviceInvalidOffset — what this
+	// module's servers return for unknown handles.
+	for _, h := range []uint32{7, 8} {
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(h)))
+
+		body = readRequestFrame(t, peer)
+		hdr, _ = ams.Decode(body[:ams.HeaderSize])
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 4),
+			readBody(uint32(ads.DeviceInvalidOffset), nil))
+	}
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) || se.Code != ads.DeviceInvalidOffset {
+		t.Fatalf("err = %v, want StatusError{DeviceInvalidOffset}", err)
+	}
+
+	// The entry was dropped: the next call resolves the name again (handle 9)
+	// and succeeds.
+	errCh2 := make(chan error, 1)
+	go func() { errCh2 <- c.ReadByName("MAIN.value", buf) }()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+		t.Errorf("group = 0x%04X, want HNDBYNAME (entry was evicted)", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(9)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 10), readBody(0, []byte{0x2A, 0x00}))
+
+	if err := <-errCh2; err != nil {
+		t.Fatalf("next ReadByName: %v", err)
+	}
+}
+
+// TestWriteByNameStaleHandleRetry verifies the write-side retry: a write
+// rejected with a stale-handle code is retried once against a freshly
+// resolved handle (a rejected write moved no data, so the retry is safe).
+func TestWriteByNameStaleHandleRetry(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.WriteByName("MAIN.value", []byte{0x34, 0x12}) }()
+
+	// Resolution -> handle 7; the write is rejected as stale.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4),
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
+
+	// Re-resolution -> handle 8; the retry succeeds.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(8)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("retry CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 8 {
+		t.Errorf("retry offset = %d, want fresh handle 8", got)
+	}
+	if got := binary.LittleEndian.Uint16(req[12:14]); got != 0x1234 {
+		t.Errorf("retry data = 0x%04X, want 0x1234", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("WriteByName: %v", err)
+	}
+}
+
 func TestWriteStringByNameFlow(t *testing.T) {
 	// A WSTRING symbol without an address (served via symbol callbacks)
 	// goes through the name flow; the value is UTF-16LE terminated.
@@ -528,14 +681,6 @@ func TestWriteStringByNameFlow(t *testing.T) {
 	want := []byte{0x68, 0x00, 0x69, 0x00, 0x00, 0x00} // "hi" + NUL code unit
 	if !bytes.Equal(req[12:12+len(want)], want) {
 		t.Errorf("step 3 data = % X, want % X", req[12:12+len(want)], want)
-	}
-	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
-
-	// Step 4: RELEASEHND.
-	body = readRequestFrame(t, peer)
-	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymReleaseHandle {
-		t.Errorf("step 4 group = 0x%04X, want RELEASEHND", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
 
@@ -683,15 +828,7 @@ func TestReadValueFlow(t *testing.T) {
 	data := binary.LittleEndian.AppendUint16(nil, 42)
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, data))
 
-	// Step 3: RELEASEHND at handle 5.
-	body = readRequestFrame(t, peer)
-	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
-		t.Errorf("step 3 group = 0x%04X, want RELEASEHND", got)
-	}
-	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
-
+	// The handle stays cached: no RELEASEHND follows the read.
 	res := <-resCh
 	if res.err != nil {
 		t.Fatalf("ReadValue: %v", res.err)
@@ -736,11 +873,7 @@ func TestReadValueBitSizeZero(t *testing.T) {
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{1}))
 
-	// Step 3: RELEASEHND.
-	body = readRequestFrame(t, peer)
-	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
-
+	// The handle stays cached: no RELEASEHND follows the read.
 	res := <-resCh
 	if res.err != nil {
 		t.Fatalf("ReadValue: %v", res.err)
@@ -750,9 +883,9 @@ func TestReadValueBitSizeZero(t *testing.T) {
 	}
 }
 
-// scriptValueRead answers the last two steps of a name-based symbol read:
-// the VALBYHND read at the given handle (verified against the expected value
-// bytes) and the RELEASEHND that follows it.
+// scriptValueRead answers the VALBYHND read step of a name-based symbol read
+// at the given handle (verified against the expected value bytes). The handle
+// stays cached afterwards — no RELEASEHND follows.
 func scriptValueRead(t *testing.T, peer net.Conn, handle uint32, value []byte) {
 	t.Helper()
 
@@ -773,18 +906,6 @@ func scriptValueRead(t *testing.T, peer net.Conn, handle uint32, value []byte) {
 		t.Fatalf("read length = %d, want %d", got, len(value))
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, value))
-
-	// RELEASEHND at handle.
-	body = readRequestFrame(t, peer)
-	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
-		t.Fatalf("release group = 0x%04X, want RELEASEHND", got)
-	}
-	if got := binary.LittleEndian.Uint32(req[12:16]); got != handle {
-		t.Fatalf("release handle = %d, want %d", got, handle)
-	}
-	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 4), writeBody(0))
 }
 
 func TestReadValueByNameFlow(t *testing.T) {
@@ -967,7 +1088,9 @@ func TestReadValueAs(t *testing.T) {
 	}
 
 	// Mismatch: the same UDINT value requested as int32 must report the
-	// decoded type instead of panicking or silently converting.
+	// decoded type instead of panicking or silently converting. The name is
+	// cached from the success case, so this goes straight to VALBYHND at
+	// the cached handle — no HNDBYNAME.
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := ReadValueAs[int32](c, &SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
@@ -976,8 +1099,17 @@ func TestReadValueAs(t *testing.T) {
 
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(9)))
-	scriptValueRead(t, peer, 9, []byte{1, 2, 3, 4})
+	req := body[ams.HeaderSize:]
+	if hdr.CommandID != ads.CmdRead {
+		t.Errorf("mismatch case CommandID = 0x%04X, want Read (cached handle)", hdr.CommandID)
+	}
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		t.Errorf("mismatch case group = 0x%04X, want VALBYHND", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 8 {
+		t.Errorf("mismatch case offset = %d, want cached handle 8", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, []byte{1, 2, 3, 4}))
 
 	err := <-errCh
 	if err == nil || !strings.Contains(err.Error(), "decodes to uint32, want int32") {

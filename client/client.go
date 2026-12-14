@@ -128,6 +128,16 @@ type Client struct {
 	notifMu   sync.Mutex
 	notifs    map[uint32]NotificationHandler
 	notifSyms map[uint32]uint32
+
+	// symCacheMu guards symCache, the symbol-name to symbol-handle cache
+	// the by-name operations (ReadByName, WriteByName, ...) use to skip the
+	// ADSIGRP_SYM_HNDBYNAME resolution round trip: a cached handle turns a
+	// name-based read or write into the single ADSIGRP_SYM_VALBYHND request
+	// a held handle needs. Entries go stale when the server's symbol table
+	// changes; the operations re-resolve and retry once when the server
+	// rejects a cached handle (see staleHandleErr).
+	symCacheMu sync.Mutex
+	symCache   map[string]uint32
 }
 
 // inflightRequest describes the request currently awaiting its response.
@@ -184,6 +194,7 @@ func NewClient() *Client {
 		timeout:    defaultTimeout,
 		notifs:     make(map[uint32]NotificationHandler),
 		notifSyms:  make(map[uint32]uint32),
+		symCache:   make(map[string]uint32),
 	}
 }
 

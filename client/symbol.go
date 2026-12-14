@@ -70,7 +70,9 @@ func (c *Client) SymbolInfoByName(name string) (*SymbolInfo, error) {
 
 // SymbolHandleByName resolves a symbol name to a symbol handle using
 // ADSIGRP_SYM_HNDBYNAME. Each call assigns a fresh handle; release it with
-// ReleaseSymbolHandle when done (ReadByName/WriteByName do this for you).
+// ReleaseSymbolHandle when done. The by-name operations (ReadByName,
+// WriteByName, ...) manage their own cached handles and do not use this
+// resolution path's results.
 func (c *Client) SymbolHandleByName(name string) (uint32, error) {
 	const op = "symbolhandlebyname"
 
@@ -132,38 +134,105 @@ func (c *Client) ReadWriteByHandle(handle uint32, readBuf, writeData []byte) err
 	return c.ReadWrite(ads.IgrpSymValueByHandle, handle, readBuf, writeData)
 }
 
-// ReadByName reads a symbol's value by name. It performs the official
-// name-based access flow: ADSIGRP_SYM_HNDBYNAME, then ADSIGRP_SYM_VALBYHND,
-// then ADSIGRP_SYM_RELEASEHND.
-func (c *Client) ReadByName(name string, buf []byte) error {
-	handle, err := c.SymbolHandleByName(name)
+// staleHandleErr reports whether err marks a cached symbol handle as no
+// longer resolving — the codes official clients treat as stale-handle
+// conditions and retry after re-acquiring the handle: DeviceInvalidOffset
+// (an unknown handle, which the servers in this module return), and
+// DeviceSymbolNotFound / DeviceSymbolVersionInvalid (what the official
+// runtime reports after symbol-table changes).
+func staleHandleErr(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Code {
+	case ads.DeviceInvalidOffset, ads.DeviceSymbolNotFound, ads.DeviceSymbolVersionInvalid:
+		return true
+	}
+	return false
+}
+
+// cachedSymbolHandle resolves name to a symbol handle, serving the call from
+// symCache on a hit and caching the result of an ADSIGRP_SYM_HNDBYNAME
+// resolution otherwise. The cache is per client; the server assigns a fresh
+// handle per resolution request, so cached handles never collide with handles
+// other callers hold (SymbolHandleByName, Symbol, by-name subscriptions).
+func (c *Client) cachedSymbolHandle(name string) (uint32, error) {
+	c.symCacheMu.Lock()
+	h, ok := c.symCache[name]
+	c.symCacheMu.Unlock()
+	if ok {
+		return h, nil
+	}
+	h, err := c.SymbolHandleByName(name)
+	if err != nil {
+		return 0, err
+	}
+	c.cacheSymbolHandle(name, h)
+	return h, nil
+}
+
+func (c *Client) cacheSymbolHandle(name string, handle uint32) {
+	c.symCacheMu.Lock()
+	c.symCache[name] = handle
+	c.symCacheMu.Unlock()
+}
+
+func (c *Client) evictSymbolHandle(name string) {
+	c.symCacheMu.Lock()
+	delete(c.symCache, name)
+	c.symCacheMu.Unlock()
+}
+
+// byName runs op against the symbol handle cached for name, turning the
+// name-based access into the single ADSIGRP_SYM_VALBYHND request a held
+// handle needs. When the server rejects a cached handle (the symbol table
+// changed underneath), the entry is dropped, the name re-resolved and the
+// operation retried once — the official HandleCache semantics. A second
+// stale-handle rejection drops the entry again, so the next call starts
+// over instead of reusing a handle the server keeps refusing.
+func (c *Client) byName(name string, op func(handle uint32) error) error {
+	h, err := c.cachedSymbolHandle(name)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = c.ReleaseSymbolHandle(handle) }()
-	return c.ReadByHandle(handle, buf)
+	err = op(h)
+	if err == nil || !staleHandleErr(err) {
+		return err
+	}
+	c.evictSymbolHandle(name)
+	if h, err = c.SymbolHandleByName(name); err != nil {
+		return err
+	}
+	c.cacheSymbolHandle(name, h)
+	if err = op(h); err != nil && staleHandleErr(err) {
+		c.evictSymbolHandle(name)
+	}
+	return err
+}
+
+// ReadByName reads a symbol's value by name. The first call for a name
+// resolves it to a symbol handle (ADSIGRP_SYM_HNDBYNAME) and caches it;
+// later calls read through the cached handle with a single
+// ADSIGRP_SYM_VALBYHND request. When the server rejects a cached handle
+// (its symbol table changed), the entry is dropped, the name re-resolved
+// and the read retried once. Cached handles live until the client is
+// discarded or the server reports them stale; release handles obtained
+// explicitly via SymbolHandleByName with ReleaseSymbolHandle.
+func (c *Client) ReadByName(name string, buf []byte) error {
+	return c.byName(name, func(h uint32) error { return c.ReadByHandle(h, buf) })
 }
 
 // WriteByName writes data to a symbol's value by name, using the same
-// handle-based flow as ReadByName.
+// cached-handle flow as ReadByName.
 func (c *Client) WriteByName(name string, data []byte) error {
-	handle, err := c.SymbolHandleByName(name)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = c.ReleaseSymbolHandle(handle) }()
-	return c.WriteByHandle(handle, data)
+	return c.byName(name, func(h uint32) error { return c.WriteByHandle(h, data) })
 }
 
 // ReadWriteByName writes data to a symbol's value and reads the response back
-// into readBuf, using the same handle-based flow as ReadByName/WriteByName.
+// into readBuf, using the same cached-handle flow as ReadByName/WriteByName.
 func (c *Client) ReadWriteByName(name string, readBuf, writeData []byte) error {
-	handle, err := c.SymbolHandleByName(name)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = c.ReleaseSymbolHandle(handle) }()
-	return c.ReadWriteByHandle(handle, readBuf, writeData)
+	return c.byName(name, func(h uint32) error { return c.ReadWriteByHandle(h, readBuf, writeData) })
 }
 
 // ReadByNameAny reads a symbol's value by name into a new buffer of the given
