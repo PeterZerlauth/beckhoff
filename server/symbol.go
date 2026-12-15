@@ -516,10 +516,9 @@ func (ss *SymbolicServer) handleSymbolRelease(header *ams.Header, data []byte) [
 }
 
 // handleNotificationBySymbolHandle serves AddDeviceNotification on
-// ADSIGRP_SYM_VALBYHND. The official client subscribes to a symbol path via
-// its variable handle, never its raw address; translate the handle to the
-// symbol's address and delegate. The mapping is remembered so that releasing
-// the handle tears the notification down, like the official servers.
+// ADSIGRP_SYM_VALBYHND (specs/README.md §4): it registers on the symbol's
+// raw address and remembers the mapping so releasing the handle tears the
+// notification down, like the official servers.
 func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, req []byte) []byte {
 	symHandle := binary.LittleEndian.Uint32(req[4:8])
 

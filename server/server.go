@@ -389,19 +389,9 @@ func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 /* ===================== DEVICE NOTIFICATIONS ===================== */
 
 // handleAddDeviceNotification implements ADS Add Device Notification
-// (command 0x0006). Request layout (official):
-//
-//	Index Group      4 bytes
-//	Index Offset     4 bytes
-//	Length           4 bytes
-//	TransMode        4 bytes   (ADSTRANSMODE)
-//	Max Delay        4 bytes   (100ns ticks; advisory)
-//	Cycle Time       4 bytes   (100ns ticks; SERVERCYCLE only)
-//	reserved        16 bytes   (must be zero; not enforced)
-//
-// The response carries the result code and the notification handle.
-// SERVERONCHA fires when the monitored data changes (checked after every
-// successful write to it); SERVERCYCLE fires every cycle time.
+// (command 0x0006; request layout in specs/README.md §4). SERVERONCHA fires
+// when the monitored data changes (checked after every successful write to
+// it); SERVERCYCLE fires every cycle time.
 func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []byte {
 	if len(req) < 24 {
 		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
@@ -598,7 +588,15 @@ func (s *Server) checkNotifications(group, offset uint32) {
 		}
 		buf, code := s.readSample(n)
 		if code != ads.NoError {
-			// readSample recycles the buffer on error and returns nil.
+			// readSample recycles the buffer on error; a silent skip
+			// would hide misconfigured registrations.
+			s.log.Warn("device notification sample read failed",
+				"handle", n.handle,
+				"group", n.group,
+				"offset", n.offset,
+				"length", n.length,
+				"error", code,
+			)
 			continue
 		}
 		if n.hasBaseline && bytes.Equal(n.baseline, buf) {
@@ -691,18 +689,8 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 }
 
 // pushNotification sends one sample to the registering client as an official
-// ADS Device Notification (command 0x0008) carrying an AdsNotificationStream
-// (see ads.BuildNotificationStream):
-//
-//	Length     4 bytes   size of everything after this field
-//	Stamps     4 bytes   1
-//	TimeStamp  8 bytes   Windows FILETIME (100ns since 1601-01-01)
-//	Samples    4 bytes   1
-//	Handle     4 bytes   notification handle
-//	Size       4 bytes   sample size
-//	data       n bytes
-//
-// A failed push removes the notification so it cannot leak.
+// ADS Device Notification (command 0x0008; wire layout in specs/README.md
+// §4). A failed push removes the notification so it cannot leak.
 func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 	s.notifMu.Lock()
 	_, stillRegistered := s.notifs[n.handle]
