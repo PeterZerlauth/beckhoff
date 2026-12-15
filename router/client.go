@@ -235,8 +235,12 @@ func (c *Client) handleRouterHello(body []byte) error {
 	if !ok {
 		return fmt.Errorf("router hello payload too short: %d bytes", len(body))
 	}
-	if _, configured := c.router.configuredRemote(netId); !configured {
+	rc, configured := c.router.configuredRemote(netId)
+	if !configured {
 		return fmt.Errorf("router hello from unconfigured NetId %v", netId)
+	}
+	if err := c.verifyRemoteTls(rc, netId); err != nil {
+		return err
 	}
 
 	c.netId = netId

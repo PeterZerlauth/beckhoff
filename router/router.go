@@ -1,6 +1,7 @@
 package router
 
 import (
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -43,6 +44,14 @@ type Router struct {
 	listener net.Listener
 	log      *slog.Logger
 
+	// TLS material for secure remote links: the listener (up only when a
+	// remote is configured with Tls), the router certificate and the
+	// TrustOnFirstUse store (guarded by tlsMu). Nil/empty when unused.
+	tlsListener net.Listener
+	tlsCert     tls.Certificate
+	knownFp     map[ams.NetId]string
+	tlsMu       sync.Mutex
+
 	stop chan struct{}
 	once sync.Once
 
@@ -83,6 +92,29 @@ func (r *Router) start(cfg *Config) error {
 	r.localNetId = netid
 	r.log.Info("Local NetID", "netid", netid)
 
+	// Validate the secure-remote configuration up front: a bad pin or a
+	// contradictory flag must fail the start, not the first dial. Fingers
+	// are normalised in place — they are compared byte-exact later.
+	for i := range cfg.AmsRouter.RemoteConnections {
+		rc := &cfg.AmsRouter.RemoteConnections[i]
+		if rc.Tls == nil {
+			continue
+		}
+		if rc.OfficialPeer {
+			return fmt.Errorf("remote %q: OfficialPeer and Tls are mutually exclusive — official routers have no TLS endpoint", rc.Name)
+		}
+		if rc.Tls.Fingerprint != "" {
+			pin, err := parseFingerprint(rc.Tls.Fingerprint)
+			if err != nil {
+				return fmt.Errorf("remote %q: %w", rc.Name, err)
+			}
+			rc.Tls.Fingerprint = pin
+		}
+		if rc.Tls.Fingerprint == "" && !rc.Tls.TrustOnFirstUse && rc.Tls.CAFile == "" {
+			return fmt.Errorf("remote %q: Tls requires Fingerprint, TrustOnFirstUse or CAFile", rc.Name)
+		}
+	}
+
 	// TcpPort: 0 or absent selects the standard router port.
 	port := cfg.AmsRouter.TcpPort
 	if port <= 0 {
@@ -121,6 +153,36 @@ func (r *Router) start(cfg *Config) error {
 		}
 		r.remoteCfg[id] = rc
 		r.remoteOrder = append(r.remoteOrder, id)
+	}
+
+	// Secure remotes: load the pin store and the router certificate and
+	// bring up the TLS listener (port 8016 unless TlsPort overrides). The
+	// listener only comes up when a remote is configured with Tls — plain
+	// deployments keep the standard port to themselves.
+	if hasTlsRemote(cfg) {
+		known, err := loadKnownFingerprints()
+		if err != nil {
+			return err
+		}
+		r.knownFp = known
+
+		cert, err := loadOrGenerateTlsCert(netid.String())
+		if err != nil {
+			return fmt.Errorf("TLS certificate: %w", err)
+		}
+		r.tlsCert = cert
+
+		tlsPort := cfg.AmsRouter.TlsPort
+		if tlsPort <= 0 {
+			tlsPort = ams.RouterTlsPort
+		}
+		tlsLn, err := listenRetry(addr, tlsPort)
+		if err != nil {
+			return fmt.Errorf("TLS listener: %w", err)
+		}
+		r.tlsListener = tlsLn
+		r.log.Info("AMS TLS router started", "address", tlsLn.Addr().String())
+		go r.acceptTlsLoop()
 	}
 
 	for _, rc := range cfg.AmsRouter.RemoteConnections {
@@ -174,6 +236,9 @@ func (r *Router) Stop() {
 		if r.listener != nil {
 			_ = r.listener.Close()
 		}
+		if r.tlsListener != nil {
+			_ = r.tlsListener.Close()
+		}
 
 		// Wait for the remote-connection loops to observe the closed stop
 		// channel and exit, so the router is quiesced when Stop returns.
@@ -212,6 +277,59 @@ func (r *Router) acceptLoop() {
 		r.mu.Unlock()
 
 		r.log.Info("New connection", "addr", conn.RemoteAddr())
+
+		go client.Run()
+	}
+}
+
+// hasTlsRemote reports whether any remote is configured for a TLS link.
+func hasTlsRemote(cfg *Config) bool {
+	for _, rc := range cfg.AmsRouter.RemoteConnections {
+		if rc.Tls != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptTlsLoop accepts inbound secure remote links. The TLS handshake
+// carries no identity check — the peer's NetId arrives in the router hello,
+// and the fingerprint pin is enforced there (Client.verifyRemoteTls).
+func (r *Router) acceptTlsLoop() {
+	for {
+		select {
+		case <-r.stop:
+			return
+		default:
+		}
+
+		raw, err := r.tlsListener.Accept()
+		if err != nil {
+			select {
+			case <-r.stop:
+				return
+			default:
+			}
+
+			r.log.Error("TLS accept error", "error", err)
+			return
+		}
+
+		setKeepAlive(raw)
+		tc := tls.Server(raw, tlsServerConfig(r.tlsCert))
+		if err := tc.Handshake(); err != nil {
+			r.log.Warn("TLS handshake failed", "addr", raw.RemoteAddr(), "error", err)
+			_ = raw.Close()
+			continue
+		}
+
+		client := NewClient(tc, r)
+
+		r.mu.Lock()
+		r.clients[client] = struct{}{}
+		r.mu.Unlock()
+
+		r.log.Info("New secure connection", "addr", tc.RemoteAddr())
 
 		go client.Run()
 	}
@@ -362,9 +480,15 @@ var (
 )
 
 // remoteRouterAddress returns the endpoint connectRemote dials for a remote
-// router. A package-level variable so tests can point it at a local listener.
+// router: the TLS port for secure remotes, the standard router port
+// otherwise. A package-level variable so tests can point it at a local
+// listener.
 var remoteRouterAddress = func(rc RemoteConnection) string {
-	return net.JoinHostPort(rc.Address, strconv.Itoa(ams.RouterTcpPort))
+	port := ams.RouterTcpPort
+	if rc.Tls != nil {
+		port = ams.RouterTlsPort
+	}
+	return net.JoinHostPort(rc.Address, strconv.Itoa(port))
 }
 
 // connectRemote maintains one remote route: it dials the peer, adopts the
@@ -432,11 +556,33 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 	addr := remoteRouterAddress(rc)
 
-	conn, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
-	if err != nil {
-		return err
+	var conn net.Conn
+	if rc.Tls != nil {
+		tlsCfg, err := r.tlsDialConfig(rc, netid)
+		if err != nil {
+			return err
+		}
+		raw, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
+		if err != nil {
+			return err
+		}
+		setKeepAlive(raw)
+		tc := tls.Client(raw, tlsCfg)
+		if err := tc.Handshake(); err != nil {
+			// The pin refused the peer (or the peer refused ours): the
+			// connection dies here — there is no plaintext fallback.
+			_ = raw.Close()
+			return err
+		}
+		conn = tc
+	} else {
+		c, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
+		if err != nil {
+			return err
+		}
+		setKeepAlive(c)
+		conn = c
 	}
-	setKeepAlive(conn)
 
 	client := NewClient(conn, r)
 	client.netId = netid

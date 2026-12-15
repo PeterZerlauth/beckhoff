@@ -46,6 +46,8 @@ reach the Go server.
 * Router ([details](router/README.md)):
   * Configuration via the official `appsettings.json` schema — the same file
     works with the official Beckhoff router and this one
+  * Fingerprint-pinned TLS for router-to-router links (Secure ADS model,
+    port 8016) — see the [router docs](router/README.md)
 
 ## Example
 

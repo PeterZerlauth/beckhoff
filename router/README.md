@@ -130,15 +130,13 @@ is best effort — a peer that is gone or unreachable is skipped — and only
 registered clients (those that completed the PortConnect handshake) announce;
 remote-router connections manage their own clients.
 
-## Secure remote connections (planned)
+## Secure remote connections
 
-Remote connections currently trust the network: the router dials the
-configured `Address` and assumes the peer is the configured `NetId`, so a
-network attacker can impersonate the remote router and any peer can spoof any
-NetId. The official stack solves this at the transport layer, not the
-application layer — the official C# client/server libraries carry no
-authentication of their own: **Secure ADS** (TwinCAT 3.1 Build 4024+) wraps
-the router-to-router channel in TLSv1.2 on a separate port (8016), with three
+Remote connections can be secured with **fingerprint-pinned TLS**. The
+official stack solves trust at the transport layer, not the application
+layer — the official C# client/server libraries carry no authentication of
+their own: **Secure ADS** (TwinCAT 3.1 Build 4024+) wraps the
+router-to-router channel in TLSv1.2 on a separate port (8016), with three
 key models:
 
 - **Self-signed certificates** — generated on first start; trust is
@@ -147,10 +145,12 @@ key models:
 - **Customer CA** — devices trusting a common CA connect without per-pair
   configuration.
 
-The planned Go implementation mirrors that model as a **Go↔Go secure link**:
-the official TcpRouter package (7.0.453) carries no TLS endpoint, so only
-plain compatibility can be verified against an official router — secure links
-are exercised end-to-end by the Go test suite (Go router ↔ Go router).
+The Go implementation mirrors the self-signed and CA models as a **Go↔Go
+secure link**: the official TcpRouter package (7.0.453) carries no TLS
+endpoint, so secure links are exercised end-to-end by the Go test suite
+(Go router ↔ Go router) — against an official router only plain
+compatibility can be verified. PSK is deferred: Go's `crypto/tls` has no
+public TLS-PSK configuration.
 
 ```json
 {
@@ -164,15 +164,32 @@ are exercised end-to-end by the Go test suite (Go router ↔ Go router).
 }
 ```
 
-- **Self-signed model (default)**: the router generates its certificate on
-  first start (config directory, mode 0600) and verifies the peer
-  certificate against the configured `Fingerprint`; a mismatch refuses the
-  connection — no silent fallback. An optional `TrustOnFirstUse` bootstraps
-  the fingerprint SSH-style.
-- **CA model**: verify the peer certificate against a configured CA file.
-- Fingerprints are not secret and live in `settings.json`; the private key
-  stays on the host (0600). PSK is deferred: Go's `crypto/tls` has no public
-  TLS-PSK configuration.
+A remote with a `Tls` block dials and is dialed on the router TLS port
+(**8016**, the Secure ADS port; the Go-extension `TlsPort` field overrides
+it). The TLS listener comes up only when a remote is configured for TLS —
+plain deployments keep port 48898 to themselves.
+
+- **Certificate** — generated on first start as a self-signed ECDSA P-256
+  certificate in the config directory: `router-tls.crt` / `router-tls.key`
+  (mode 0600 — the private key stays on the host); reloaded on later
+  starts.
+- **Pin enforcement** — the peer certificate is verified against the
+  configured `Fingerprint` (`sha256:<hex>` over the DER bytes). A mismatch
+  refuses the connection — no silent fallback to plaintext or to a new
+  certificate. An optional `TrustOnFirstUse` bootstraps the pin SSH-style:
+  the first connection records the fingerprint in `router-tls.known` (the
+  store); later connections are checked against it. Trust-on-first-use
+  carries the usual caveat — the first connection is trusted unverified.
+- **CA model** — an optional `CAFile` additionally verifies the peer chain
+  against a PEM CA file; pinning applies on top.
+- **Inbound links** — the peer's NetId arrives in the router hello, so the
+  pin is enforced right after the hello; a remote configured for TLS that
+  arrives plaintext is refused (no downgrade).
+- `OfficialPeer` and `Tls` are mutually exclusive (official routers have no
+  TLS endpoint) — the start fails on the contradiction.
+
+Fingerprints are not secret and live in `settings.json` /
+`router-tls.known`; TLS 1.2+ is the floor.
 
 Like every ADS route, a secure link carries full-access AMS traffic — it
 protects the channel between routers, not the endpoints behind them.

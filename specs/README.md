@@ -398,11 +398,12 @@ grant full access to the connected system.
 
 ### Go stack status
 
-Remote connections currently trust the network (dial + assume NetId). The
-planned design — fingerprint-pinned TLS mirroring the official model, as a
-Go↔Go secure link — is documented in
-[router/README.md](../router/README.md) ("Secure remote connections
-(planned)").
+Remote connections trust the network by default (dial + assume NetId);
+**fingerprint-pinned TLS** is implemented as a Go↔Go secure link — port
+8016, self-signed ECDSA P-256 certificates generated on first start, pin
+enforcement with a TrustOnFirstUse store and an optional CA file, mirroring
+the official self-signed/CA models. Documented in
+[router/README.md](../router/README.md) ("Secure remote connections").
 
 ## 8. Go-stack extensions and conventions
 
@@ -412,6 +413,7 @@ Summary of everything in this document that is **not** official protocol:
 |---|---|---|
 | Peer-closed note on 0x1004 | `router`, `ams`, `server` | connection closed on unknown flags; Go sends notes to local endpoints only |
 | Router hello on 0x1005 | `router`, `ams` | connection closed on unknown flags; official links identify routers by source address, no handshake (Go dials them hello-less, `OfficialPeer`) |
+| TLS router-to-router links | `router` | Secure ADS: TLSv1.2 on 8016 with per-route key models; Go mirrors the self-signed fingerprint model (+ TOFU store, CA file), Go↔Go only |
 | Route re-dial with backoff + keepalive | `router` | n/a |
 | Symbol download (0xF00A) | `server`, `client` | no official download API |
 | Name → handle cache | `client` | official client re-resolves per call |

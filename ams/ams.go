@@ -12,6 +12,11 @@ const (
 	// RouterTcpPort is the standard AMS/TCP router port (0xBF02 = 48898).
 	// The official TcpRouter listens on it unless configured otherwise.
 	RouterTcpPort = 0xBF02
+
+	// RouterTlsPort is the router-to-router TLS port of the official
+	// Secure ADS model: secure remote links dial and listen here instead
+	// of RouterTcpPort.
+	RouterTlsPort = 8016
 )
 
 // AMS/TCP command words: the first 2 bytes of the 6-byte AMS/TCP header.

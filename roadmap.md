@@ -10,43 +10,32 @@ the Go packages against the official 7.0.453 C# stack.
 
 Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
-### P1 — security
-
-1. **TLS transport on router-to-router links** (see below) — completes the
-   secure-remote-connections batch.
-
 ### P2 — features
 
-2. **AMS/UDP broadcast discovery** (see below) — independent.
-3. **Sum Commands — batch symbol read/write** (see below) — independent.
-4. **Client feature gaps** (see below) — mostly independent; typed access
+1. **AMS/UDP broadcast discovery** (see below) — independent.
+2. **Sum Commands — batch symbol read/write** (see below) — independent.
+3. **Client feature gaps** (see below) — mostly independent; typed access
    needs the data-type upload first.
-5. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
-   on 2 (broadcast search) and 1 (Secure ADS keys).
+4. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
+   on 1 (broadcast search); Secure ADS route keys are available (TLS
+   landed).
 
 ### P3 — hardening & cleanup
 
-6. **Simultaneous-dial convergence race** (see below) — production fix for
+5. **Simultaneous-dial convergence race** (see below) — production fix for
    the documented test workaround.
-7. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
+6. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
    B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
    when a feature batch lands.
-8. **pkg.go.dev readiness** (see below) — valid semver tags, package
+7. **pkg.go.dev readiness** (see below) — valid semver tags, package
    comments, stability story, README badge.
-9. **Coverage hardening** — `go test -cover` across the library packages
-   (measured 2026-12-15): client 98.5%, symbol 98.6%, ams 97.8%, server
-   97.7%, ads 97.3%, logger 100%, router 93.6%. The router is the weakest
-   package and its only sub-80% function is `adoptRemoteByIP` (73.7%) —
-   add branch tests for the address-parsing and non-TCPAddr paths.
-
-## Secure remote connections (TLS)
-
-**Status: designed, not implemented** (batch 2, commit 2). Fingerprint-pinned
-TLS on router-to-router links: port 8016, ECDSA P-256 self-signed
-certificates, `router-tls.known` TOFU store, fingerprint verified after the
-handshake, no plaintext fallback. Go↔Go only (the official stack has no TLS
-endpoint to interoperate with). See `router/README.md` and
-`specs/README.md` for the design.
+8. **Coverage hardening** — `go test -cover` across the library packages
+   (measured 2026-12-15, after the TLS batch): client 98.5%, symbol 98.6%,
+   ams 97.8%, server 97.7%, ads 97.3%, logger 100%, router 92.3%. The
+   router is the weakest package; sub-80% functions: `adoptRemoteByIP`
+   (73.7% — address-parsing and non-TCPAddr paths), `tlsDialConfig` (72.7%
+   — handshake-closure error branches) and `loadOrGenerateTlsCert` (77.3%
+   — file I/O error paths); add branch tests where cheap.
 
 ## AMS/UDP broadcast discovery
 
@@ -218,9 +207,8 @@ audited against the repo (2026-12-15):
   retagged.
 * **Stable version** — **decision needed.** Projects at v0 are documented as
   experimental; breaking changes are only guaranteed from major v1 on.
-  Decide the stability story: target **v1.0.0** once the TLS batch and the
-  remaining P2 features land, or keep the module at v0 and say so in the
-  README.
+  Decide the stability story: target **v1.0.0** once the remaining P2
+  features land, or keep the module at v0 and say so in the README.
 * **Documentation** — **partial.** Only `client` and `symbol` carry a
   `// Package` godoc comment; `ads`, `ams`, `logger`, `router` and `server`
   do not. pkg.go.dev indexes the first sentence of the package comment and
