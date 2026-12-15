@@ -375,3 +375,9 @@ const (
 	STATE_RECONFIG     ADSState = 16 // system should restart in config mode
 	STATE_MAXSTATES    ADSState = 17
 )
+
+// IgrpDeviceData is the reserved index group carrying the device state data
+// (ADSIGRP_DEVICE_DATA, 0xF100): a 4-byte value [adsState u16][deviceState
+// u16]. Official clients register state-change notifications on it; servers
+// push the new value whenever the state changes.
+const IgrpDeviceData uint32 = 0xF100

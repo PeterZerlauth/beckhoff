@@ -136,6 +136,28 @@ Name-based registration (the C# `AddDeviceNotification("MAIN.nCounter", ...)`
 overload) is served by `SymbolicServer` (see [Named symbols](#named-symbols)
 below).
 
+## Device state notifications
+
+The server reports its ADS state and device state word to `ReadState` and
+`WriteControl` requests, and pushes them to registered device notifications on
+the reserved `ADSIGRP_DEVICE_DATA (0xF100)` group — the official
+state-change flow (`RegisterAdsStateChangedAsync` on the C# side).
+
+```go
+srv := server.NewServer(48898, "PLC-1")
+srv.SetState(ads.STATE_RUN)          // reported to ReadState, fires watchers
+srv.SetDeviceState(0x1234)           // the device word alongside the state
+// ...
+srv.SetState(ads.STATE_CONFIG)       // pushes [STATE_CONFIG, 0x1234] to
+                                     // IgrpDeviceData watchers
+```
+
+`SetState`/`SetDeviceState` and an incoming `WriteControl` (official layout
+`[adsState u16][deviceState u16][length u32]`; the device word is optional)
+fire on-change watchers of the state group. A `WriteControl` with an
+out-of-range state is rejected and pushes nothing. Wire format:
+[specs/README.md](../specs/README.md) §5.
+
 ## Client disconnect lifecycle
 
 Set `srv.OnClientDisconnect` to learn when a client that talked to this

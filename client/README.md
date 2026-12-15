@@ -148,6 +148,25 @@ Notes:
 The server side of notifications (on-change detection, `NotifyChange`, cyclic
 push) is documented in the [server README](../server/README.md).
 
+## Device state-change events
+
+`RegisterStateNotification` subscribes to the server's ADS state changes (the
+official `RegisterAdsStateChangedAsync` flow): the handler receives the new
+`StateInfo` whenever the state changes.
+
+```go
+handle, err := c.RegisterStateNotification(func(info client.StateInfo) {
+    log.Printf("state: %v (device word %#04x)", info.AdsState, info.DeviceState)
+})
+// ...
+c.DeleteDeviceNotification(handle) // unsubscribe
+```
+
+Like the official client, the handler only fires on actual changes — the
+subscription collapses duplicate pushes. The server triggers the pushes via
+`SetState`/`SetDeviceState` or a `WriteControl` request. Wire format:
+[specs/README.md](../specs/README.md) §5.
+
 ## Named symbols
 
 When the server is a `SymbolicServer` (see the

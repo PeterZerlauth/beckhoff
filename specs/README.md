@@ -224,6 +224,23 @@ Trans modes: `0` no-trans, `3` server-cycle, `4` server-on-change
   notifications. The official client resolves the symbol path to a handle
   first (`CreateVariableHandle`), then registers on 0xF005; on error `0x0711`
   (DeviceSymbolVersionInvalid) it resurrects the handle and retries once.
+- **Device state**: `ADSIGRP_DEVICE_DATA (0xF100)`, offset 0, 4 bytes — the
+  official state-change flow, see below.
+
+### Device state-change notification **[live]**
+
+The official client raises `AdsStateChanged` whenever the target's ADS state
+changes. It registers an on-change device notification on
+`ADSIGRP_DEVICE_DATA (0xF100)` (offset 0, 4 bytes); the server pushes
+`[adsState u16][deviceState u16]` — the official `StateInfo` layout — whenever
+the state changes. The official client collapses duplicate pushes against its
+cached state.
+
+The Go stack implements both sides: `Server.SetState`/`SetDeviceState` and a
+`WriteControl` request (the official 8-byte layout `[adsState u16][deviceState
+u16][length u32]`; the device word is optional for older clients) fire the
+notification, and the client's `RegisterStateNotification` subscribes with the
+same client-side dedupe.
 
 ### Push format — command 0x0008 (server → client)
 

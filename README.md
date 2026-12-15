@@ -33,6 +33,9 @@ reach the Go server.
     symbol machinery
   * Sum commands (`ADSIGRP_SUMUP_READ`/`WRITE`): batch symbol read/write in
     a single request, one result code per entry
+  * Device state notifications: `SetState`/`SetDeviceState` and `WriteControl`
+    push the new state to `ADSIGRP_DEVICE_DATA` watchers (the official
+    state-change flow)
   * Structured logging — quiet by default (WARN+ to stderr, nothing on disk);
     set `BECKHOFF_ADS_LOG_DIR` / `BECKHOFF_ADS_LOG_LEVEL` to enable file
     logging and change the level
@@ -47,6 +50,9 @@ reach the Go server.
     Read/Write command on the method's value handle
   * Sum commands (`SumRead`/`SumWrite`): batch symbol access in a single
     request, with automatic fallback when the server rejects the batch
+  * Device state-change events (`RegisterStateNotification`): the official
+    `RegisterAdsStateChangedAsync` flow — a handler fires on every state
+    change the server pushes
 * Router ([details](router/README.md)):
   * Configuration via the official `appsettings.json` schema — the same file
     works with the official Beckhoff router and this one

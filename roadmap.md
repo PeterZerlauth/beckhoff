@@ -37,13 +37,6 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ## Client feature gaps
 
-### Device state-change events
-
-**Status: missing.** Official `RegisterAdsStateChangedAsync` /
-`IAdsStateChangedProvider` raise an event whenever the target's ADS state
-changes (e.g. a controller moving into Config or BSOD). The Go client only
-has the one-shot `ReadState` / `WriteControl`; there is no subscription.
-
 ### Data-type upload / type system
 
 **Status: missing (tracked as B5 in the ads repo).** `ReadDataType` and

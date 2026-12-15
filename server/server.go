@@ -119,7 +119,8 @@ func (s *Server) SetRouterAddress(addr string) {
 }
 
 // SetState sets the ADS state reported to ReadState requests; the default is
-// ads.STATE_RUN. Invalid states are ignored.
+// ads.STATE_RUN. Invalid states are ignored. State-change notifications
+// registered on IgrpDeviceData fire when the state changes.
 func (s *Server) SetState(state ads.ADSState) {
 	if state >= ads.STATE_MAXSTATES {
 		return
@@ -127,14 +128,17 @@ func (s *Server) SetState(state ads.ADSState) {
 	s.mu.Lock()
 	s.state = state
 	s.mu.Unlock()
+	s.checkNotifications(ads.IgrpDeviceData, 0)
 }
 
 // SetDeviceState sets the device state word reported alongside the ADS state;
-// the default is 0. Its meaning is device-specific.
+// the default is 0. Its meaning is device-specific. State-change
+// notifications registered on IgrpDeviceData fire when it changes.
 func (s *Server) SetDeviceState(deviceState uint16) {
 	s.mu.Lock()
 	s.deviceState = deviceState
 	s.mu.Unlock()
+	s.checkNotifications(ads.IgrpDeviceData, 0)
 }
 
 func (s *Server) Stop() {
@@ -371,17 +375,32 @@ func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 		return buildWriteControlResponse(header, ads.DeviceInvalidSize)
 	}
 
+	// Official request layout: [adsState u16][deviceState u16][length u32];
+	// the device word is optional (older clients send the state alone).
 	state := ads.ADSState(binary.LittleEndian.Uint16(req[0:2]))
+	var deviceState uint16
+	hasDevice := len(req) >= 4
+	if hasDevice {
+		deviceState = binary.LittleEndian.Uint16(req[2:4])
+	}
 
 	s.mu.Lock()
 	var err ads.ErrorCode
 	if state < ads.STATE_MAXSTATES {
 		s.state = state
+		if hasDevice {
+			s.deviceState = deviceState
+		}
 		err = ads.NoError
 	} else {
 		err = ads.DeviceInvalidSize
 	}
 	s.mu.Unlock()
+
+	if err == ads.NoError {
+		// State-change notifications watch IgrpDeviceData.
+		s.checkNotifications(ads.IgrpDeviceData, 0)
+	}
 
 	return buildWriteControlResponse(header, err)
 }
@@ -423,6 +442,10 @@ func (s *Server) registerNotification(header *ams.Header, sym *Symbol, group, of
 	if length > ams.MaxPacketSize {
 		// Official code for an oversized notification.
 		return nil, ads.DeviceInvalidWatchsize
+	}
+	if group == ads.IgrpDeviceData && length != 4 {
+		// The device state data is exactly 4 bytes.
+		return nil, ads.DeviceInvalidSize
 	}
 
 	switch transMode {
@@ -648,9 +671,11 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 	}()
 }
 
-// readSample reads n.length bytes of the monitored data. The symRead hook
-// (if set) goes first, then symNotifRead for symbol-handle registrations,
-// then OnRead — all under s.mu.RLock.
+// readSample reads n.length bytes of the monitored data. Device state
+// registrations (IgrpDeviceData) read the server's own state fields;
+// everything else goes through the symRead hook (if set), then
+// symNotifRead for symbol-handle registrations, then OnRead — all under
+// s.mu.RLock.
 //
 // The sample comes from the ams buffer pool: on success the caller owns it
 // (retain it or PutBuffer); on error it is recycled here and nil returned.
@@ -658,6 +683,15 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 	buf := ams.GetBuffer(int(n.length))
 
 	s.mu.RLock()
+	if n.group == ads.IgrpDeviceData {
+		// The state data is exactly 4 bytes (registration enforces this):
+		// [adsState u16][deviceState u16].
+		binary.LittleEndian.PutUint16(buf[0:2], uint16(s.state))
+		binary.LittleEndian.PutUint16(buf[2:4], s.deviceState)
+		s.mu.RUnlock()
+		return buf, ads.NoError
+	}
+
 	var err ads.ErrorCode
 	handled := false
 	if s.symRead != nil {

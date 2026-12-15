@@ -315,3 +315,35 @@ func BenchmarkNotifyPush(b *testing.B) {
 		ams.PutBuffer(resp)
 	}
 }
+
+// BenchmarkStateNotifyPush measures the device state-change push path:
+// SetState → change detection → official stamp-format sample build → TCP
+// write to the registered client. The device word alternates every iteration,
+// so every iteration pushes.
+func BenchmarkStateNotifyPush(b *testing.B) {
+	logger.GetLogger(b.TempDir(), 7)
+
+	addr := benchRouterAddr(b)
+
+	srv := server.NewServer(25000, "BenchState")
+	srv.SetRouterAddress(addr)
+	if err := srv.Start(); err != nil {
+		b.Fatalf("start: %v", err)
+	}
+	b.Cleanup(srv.Stop)
+
+	// Register the on-change state watch.
+	if _, err := srv.HandlePacket(notifReq(ads.IgrpDeviceData, 0, 4, ads.AdsTransServerOnCha, 0, 0)); err != nil {
+		b.Fatalf("register notification: %v", err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		// Alternate two device words so every iteration is a change.
+		var ds uint16
+		if i%2 == 0 {
+			ds = 1
+		}
+		srv.SetDeviceState(ds)
+	}
+}
