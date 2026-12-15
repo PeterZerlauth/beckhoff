@@ -27,6 +27,13 @@ jobs:
       with:
         go-version: ${{ matrix.go-version }}
 
+    # The interop tests build and run the vendored C# harness against the
+    # official Beckhoff ADS stack; without a .NET SDK they skip.
+    - name: Set up .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '8.0.x'
+
     - name: Build
       run: go build ./...
 

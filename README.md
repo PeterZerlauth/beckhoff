@@ -70,6 +70,19 @@ docker run --rm --network host beckhoff-demo
 `ListenAddress` to `0.0.0.0` in `settings.json` instead if you prefer port
 mapping.
 
+## Documentation
+
+* [`specs/README.md`](specs/README.md): hidden and de facto AMS/ADS protocol
+  details — framing, the reserved router command space, notification wire
+  format, official-stack quirks and the security model — gathered while building this stack and checked against the official stack through cross-stack testing.
+* [`interop/`](interop/): cross-stack tests against the official Beckhoff C#
+  ADS stack. They run as part of `go test ./...` and skip when no .NET SDK
+  is installed.
+* [`examples/README.md`](examples/README.md): pointer to the runnable root
+  demo described above.
+* Per-package READMEs: [`client/`](client/README.md),
+  [`server/`](server/README.md), [`router/`](router/README.md).
+
 ## Get started
 
 ```batch
