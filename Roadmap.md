@@ -40,10 +40,10 @@ _No items recorded yet._
 - `Todo`
     improve the unit testing
 
-  - `Todo`
+- `Todo`
     improve performance
 
-  - `Todo`
+- `Todo`
     check the beckoff docs what is acutaly missing
   
 
