@@ -1,9 +1,11 @@
 // Package interop contains the cross-stack tests: the Go stack against the
-// official Beckhoff C# ADS stack. The C# counterpart is the harness under
-// csharp/RouterInterop; the test builds it with the local .NET SDK and skips
-// when no SDK is available.
+// official Beckhoff C# ADS stack. The C# counterparts are the harness under
+// csharp/RouterInterop and the official-router host under
+// csharp/OfficialRouter; the tests build them with the local .NET SDK and
+// skip when no SDK is available.
 //
-// Fixed ports (router 48994, C# server 25094, Go server 25093): never run
+// Fixed ports (router 48994, C# server 25094, Go server 25093; official
+// router 48993/48992 with Go server 25092 and C# server 25091): never run
 // this suite concurrently with another test suite.
 package interop
 
@@ -30,6 +32,15 @@ const (
 	routerPort    = 48994
 	csharpSrvPort = 25094
 	goSrvPort     = 25093
+)
+
+// Ports and NetId of the official-router scenarios (TestOfficialRouterInterop).
+const (
+	officialNetId        = "192.168.1.30.1.1"
+	officialTcpPort      = 48993
+	officialLoopbackPort = 48992
+	officialGoSrvPort    = 25092
+	officialCsSrvPort    = 25091
 )
 
 func TestRouterInterop(t *testing.T) {
@@ -267,6 +278,216 @@ func TestRouterInterop(t *testing.T) {
 	}
 }
 
+// TestOfficialRouterInterop verifies the Go stack against the official
+// Beckhoff AmsTcpIpRouter (TwinCAT.Ads.TcpRouter 7.0.453): scenario A drives
+// a C# client through the official router into the Go router and server,
+// scenario B drives a Go client through the official router into the C#
+// server. Both share one official-initiated router-to-router link, adopted
+// by source IP on the Go side — the official's no-handshake model.
+//
+// Test-only same-machine topology: the official router binds its external
+// tcpPort on every active IP and keeps one route per NetId, so production
+// runs the two routers on separate machines. Here the Go router binds the
+// same port number on the loopback alias 127.0.0.2 — an address the
+// official's active-IP list does not include — so both fit on one host.
+func TestOfficialRouterInterop(t *testing.T) {
+	dotnet := findDotnet()
+	if dotnet == "" {
+		t.Skip("no .NET SDK found (looked in PATH and ~/.dotnet); interop tests need one")
+	}
+	harnessDll := buildHarness(t, dotnet)
+	officialDll := buildCSharpProject(t, dotnet,
+		filepath.Join("csharp", "OfficialRouter"), "OfficialRouter.csproj", "OfficialRouter.dll")
+
+	// The router reads settings.json from the working directory. The remote
+	// address is 127.0.0.1 because the official dials from the loopback
+	// source; IP-match adoption keys on that source IP. OfficialPeer keeps
+	// any Go-originated dial hello-less.
+	work := t.TempDir()
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+	cfg := fmt.Sprintf(`{
+  "AmsRouter": {
+    "Name": "InteropRouter",
+    "NetId": %q,
+    "TcpPort": %d,
+    "ListenAddress": "127.0.0.2",
+    "RemoteConnections": [
+      {
+        "Name": "official",
+        "Address": "127.0.0.1",
+        "NetId": %q,
+        "Type": "TCP_IP",
+        "OfficialPeer": true
+      }
+    ]
+  }
+}`, testNetId, officialTcpPort, officialNetId)
+	if err := os.WriteFile(filepath.Join(work, "settings.json"), []byte(cfg), 0o666); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	if err := os.Chdir(work); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	logger.GetLogger(t.TempDir(), 7)
+
+	r := router.NewRouter()
+	if err := r.Start(); err != nil {
+		t.Fatalf("router start: %v", err)
+	}
+	t.Cleanup(r.Stop)
+
+	goAddr := fmt.Sprintf("127.0.0.2:%d", officialTcpPort)
+
+	// Go server: the scenario A target (raw uint16 on (1,1), init 77).
+	goSrv := server.NewServer(officialGoSrvPort, "InteropGoServer")
+	var goValue uint16 = 77 // only touched from callbacks, which the server serialises
+	goSrv.OnRead = func(g, o uint32, buf []byte) ads.ErrorCode {
+		if g == 1 && o == 1 && len(buf) >= 2 {
+			binary.LittleEndian.PutUint16(buf, goValue)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	goSrv.OnWrite = func(g, o uint32, data []byte) ads.ErrorCode {
+		if g == 1 && o == 1 && len(data) >= 2 {
+			goValue = binary.LittleEndian.Uint16(data)
+			return ads.NoError
+		}
+		return ads.DeviceSymbolNotFound
+	}
+	goSrv.SetRouterAddress(goAddr)
+	if err := goSrv.Start(); err != nil {
+		t.Fatalf("go server start: %v", err)
+	}
+	t.Cleanup(goSrv.Stop)
+
+	env := append(os.Environ(),
+		"AmsRouter__LoopbackIP=127.0.0.1",
+		fmt.Sprintf("AmsRouter__LoopbackPort=%d", officialLoopbackPort),
+	)
+	if root := filepath.Dir(dotnet); os.Getenv("DOTNET_ROOT") == "" {
+		env = append(env, "DOTNET_ROOT="+root)
+	}
+
+	// Official router: one route — the Go router's NetId at 127.0.0.2. The
+	// official dials it lazily at first use, at routeIP:its_own_tcpPort.
+	off := exec.Command(dotnet, officialDll, officialNetId,
+		fmt.Sprint(officialTcpPort), fmt.Sprint(officialLoopbackPort),
+		testNetId, "127.0.0.2")
+	off.Env = env
+	off.Stderr = os.Stderr
+	offOut, err := off.StdoutPipe()
+	if err != nil {
+		t.Fatalf("official stdout: %v", err)
+	}
+	if err := off.Start(); err != nil {
+		t.Fatalf("official router start: %v", err)
+	}
+	t.Cleanup(func() { _ = off.Process.Kill() })
+	ready := make(chan struct{})
+	go func() {
+		sc := bufio.NewScanner(offOut)
+		for sc.Scan() {
+			if strings.TrimSpace(sc.Text()) == "ROUTER-READY" {
+				close(ready)
+				return
+			}
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(30 * time.Second):
+		t.Fatal("official router did not print ROUTER-READY within 30s")
+	}
+
+	// C# server: the scenario B target. It registers with the official
+	// router over its loopback listener (the AmsRouter__* env preset);
+	// ConnectServerAndWaitAsync only returns on disconnect, so readiness has
+	// no stdout signal — scenario B's retry loop absorbs the registration.
+	csSrv := exec.Command(dotnet, harnessDll, "server",
+		fmt.Sprint(officialCsSrvPort), "InteropServer")
+	csSrv.Env = env
+	csSrv.Stderr = os.Stderr
+	if err := csSrv.Start(); err != nil {
+		t.Fatalf("csharp server start: %v", err)
+	}
+	t.Cleanup(func() { _ = csSrv.Process.Kill() })
+
+	// --- Scenario A: C# client -> official router -> Go router -> Go server
+	//
+	// The client's first request makes the official dial the configured Go
+	// route; the Go router adopts the inbound link by source IP (127.0.0.1,
+	// the loopback source of the official's dial). The retry loop absorbs
+	// the cold dial. A partial run may have written 57 before failing, so
+	// the initial read accepts 77 (fresh) or 57 (previous attempt).
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		cc := exec.Command(dotnet, harnessDll, "client", testNetId,
+			fmt.Sprint(officialGoSrvPort))
+		cc.Env = env
+		out, err := cc.CombinedOutput()
+		if err == nil &&
+			strings.Contains(string(out), "WRITE 0 57") &&
+			(strings.Contains(string(out), "READ 0 77") ||
+				strings.Contains(string(out), "READ 0 57")) {
+			t.Log("scenario A OK (c# -> official -> router -> go server)")
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("scenario A failed: %v (output: %s)", err, out)
+		}
+		time.Sleep(time.Second)
+	}
+
+	// --- Scenario B: Go client -> Go router -> official router -> C# server
+	//
+	// The Go router forwards over the link scenario A established — TCP is
+	// bidirectional, and because the official keeps one route per NetId a
+	// Go-originated dial cannot complete single-machine. The official
+	// delivers frames addressed to its own NetId to loopback-registered
+	// servers. The retry loop absorbs the C# server's registration.
+	var gc *client.Client
+	deadline = time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		g := client.NewClient()
+		g.SetTimeout(5 * time.Second)
+		g.SetRouterAddress(goAddr)
+		if err := g.Connect(officialNetId, officialCsSrvPort); err == nil {
+			gc = g
+			break
+		}
+		_ = g.Close()
+		time.Sleep(500 * time.Millisecond)
+	}
+	if gc == nil {
+		t.Fatal("C# server not reachable through the official router within 30s")
+	}
+	defer gc.Close()
+
+	buf := make([]byte, 2)
+	if err := gc.Read(1, 1, buf); err != nil {
+		t.Fatalf("read C# server via official: %v", err)
+	}
+	if v := binary.LittleEndian.Uint16(buf); v != 42 {
+		t.Errorf("C# server initial value = %d, want 42", v)
+	}
+	if err := gc.Write(1, 1, []byte{0x39, 0x00}); err != nil {
+		t.Fatalf("write C# server via official: %v", err)
+	}
+	if err := gc.Read(1, 1, buf); err != nil {
+		t.Fatalf("read C# server after write: %v", err)
+	}
+	if v := binary.LittleEndian.Uint16(buf); v != 57 {
+		t.Errorf("C# server value after write = %d, want 57", v)
+	}
+	t.Log("scenario B OK (go -> router -> official -> c# server)")
+}
+
 // findDotnet locates the dotnet binary, preferring PATH over ~/.dotnet.
 func findDotnet() string {
 	if p, err := exec.LookPath("dotnet"); err == nil {
@@ -285,31 +506,41 @@ func findDotnet() string {
 // Release, returning the path of the built RouterInterop.dll.
 func buildHarness(t *testing.T, dotnet string) string {
 	t.Helper()
-	src, err := filepath.Abs(filepath.Join("csharp", "RouterInterop"))
+	return buildCSharpProject(t, dotnet,
+		filepath.Join("csharp", "RouterInterop"), "RouterInterop.csproj", "RouterInterop.dll")
+}
+
+// buildCSharpProject copies a C# project's sources into a temp directory,
+// builds it Release and returns the path of the built assembly. projectDir is
+// relative to the test's working directory; csproj names its project file and
+// dll the expected output assembly.
+func buildCSharpProject(t *testing.T, dotnet, projectDir, csproj, dll string) string {
+	t.Helper()
+	src, err := filepath.Abs(projectDir)
 	if err != nil {
-		t.Fatalf("harness path: %v", err)
+		t.Fatalf("project path: %v", err)
 	}
 	dst := t.TempDir()
 	if err := os.MkdirAll(dst, 0o777); err != nil {
-		t.Fatalf("harness dir: %v", err)
+		t.Fatalf("project dir: %v", err)
 	}
-	for _, f := range []string{"Program.cs", "RouterInterop.csproj"} {
+	for _, f := range []string{"Program.cs", csproj} {
 		data, err := os.ReadFile(filepath.Join(src, f))
 		if err != nil {
-			t.Fatalf("read harness %s: %v", f, err)
+			t.Fatalf("read %s: %v", f, err)
 		}
 		if err := os.WriteFile(filepath.Join(dst, f), data, 0o666); err != nil {
-			t.Fatalf("copy harness %s: %v", f, err)
+			t.Fatalf("copy %s: %v", f, err)
 		}
 	}
-	cmd := exec.Command(dotnet, "build", filepath.Join(dst, "RouterInterop.csproj"), "-c", "Release", "--nologo", "-v", "q")
+	cmd := exec.Command(dotnet, "build", filepath.Join(dst, csproj), "-c", "Release", "--nologo", "-v", "q")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("build C# harness: %v\n%s", err, out)
+		t.Fatalf("build %s: %v\n%s", csproj, err, out)
 	}
-	matches, err := filepath.Glob(filepath.Join(dst, "bin", "Release", "net*", "RouterInterop.dll"))
+	matches, err := filepath.Glob(filepath.Join(dst, "bin", "Release", "net*", dll))
 	if err != nil || len(matches) != 1 {
-		t.Fatalf("harness dll not found after build (%d matches, err %v)", len(matches), err)
+		t.Fatalf("%s not found after build (%d matches, err %v)", dll, len(matches), err)
 	}
 	return matches[0]
 }
