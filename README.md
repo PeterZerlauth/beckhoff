@@ -95,9 +95,10 @@ go mod init ads-client
 go get github.com/PeterZerlauth/beckhoff
 ```
 
-Requires **Go 1.26 or newer** — the module's minimum supported version; CI
-tests against 1.26 and 1.27 (the two versions the Go project currently
-supports).
+Requires **Go 1.24 or newer** — the module's minimum supported version; CI
+tests against 1.24–1.27. The Go project only supports its two newest
+releases (1.26/1.27 at the time of writing); the older matrix entries keep
+the compatibility floor honest.
 
 **Platform**: pure Go, no platform-specific code paths beyond the router's
 Windows errno handling. CI runs the full test suite natively on Linux and on

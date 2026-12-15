@@ -192,7 +192,7 @@ value, err = c.ReadValueByName("MAIN.nCounter")
 // Typed variants with a compile-time type (the C# ReadValue<T>(ISymbol) /
 // ReadValue<T>(instancePath) counterparts); a mismatched type is an error,
 // not a panic. They are package-level functions rather than methods, because
-// the minimum supported Go version (1.26) has no generic methods — the
+// the minimum supported Go version (1.24) has no generic methods — the
 // client is passed explicitly.
 counter, err := client.ReadValueAs[uint32](c, info)
 counter, err = client.ReadValueByNameAs[uint32](c, "MAIN.nCounter")

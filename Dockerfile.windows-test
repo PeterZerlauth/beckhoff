@@ -10,7 +10,7 @@
 #   docker build -f Dockerfile.windows-test -t beckhoff/windows-test .
 #
 # Built with the minimum supported Go version to keep the floor honest.
-FROM golang:1.26-alpine
+FROM golang:1.24-alpine
 
 WORKDIR /src
 

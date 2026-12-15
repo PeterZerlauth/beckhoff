@@ -16,9 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.26 is the minimum supported version (go.mod); 1.27 the current
-        # stable. Both are supported by the Go project until Aug 2027.
-        go-version: ['1.26', '1.27']
+        # 1.24 is the minimum supported version (go.mod); 1.27 the current
+        # stable. The Go project only supports its two newest releases
+        # (1.26/1.27); the 1.24/1.25 entries keep the compatibility floor
+        # honest for the EOL toolchains.
+        go-version: ['1.24', '1.25', '1.26', '1.27']
     steps:
     - uses: actions/checkout@v4
 
