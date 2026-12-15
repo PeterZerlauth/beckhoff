@@ -150,6 +150,14 @@ Remaining:
 * **Secure ADS route setup** — certificate / PSK route configuration in
   the route editor (the router's TLS support is documented in
   router/README.md); PSK is deferred.
+* **Route management through the router (UDP route services)** — AdsUtil
+  adding/removing/reading routes by talking to a running local router over
+  the AMS/UDP route services (AddRoute 6 / DeleteRoute 7 / ReadRoutes 8)
+  instead of editing `settings.json` directly. Empirically verified
+  (2026-12, `interop/route_services_test.go`): the official managed
+  TcpRouter binds no UDP socket at all, so this would be a Go-only
+  extension — the Go router needs handlers that mutate the live route
+  table and persist the settings file, and AdsUtil a client for them.
 * **Login credentials** — the wireframe's post-Add-Route user/password
   dialog has no counterpart in the official TcpRouter schema (the router
   keeps credentials outside the route file); deferred with it.

@@ -59,7 +59,7 @@ const (
 	TagComputerName  TagID = 5  // string, incl. NUL
 	TagDescription   TagID = 6  // string, incl. NUL
 	TagNetID         TagID = 7  // 6-byte AMS NetId
-	TagIPAddress     TagID = 8  // IPv4 address as text
+	TagIPAddress     TagID = 8  // IPv4 address as 4 raw bytes
 	TagTemporary     TagID = 9  // u32 flag
 	TagRouteIndex    TagID = 10 // route index
 	TagRouteInfo     TagID = 11 // route blob

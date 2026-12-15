@@ -140,6 +140,17 @@ come from its configuration, not from discovery. Codec compatibility is
 checked in both directions against the official
 `UdpDiscoveryTagFactory`/`StringMarshaler` (`interop/csharp/UdpDisco`).
 
+**Official router behaviour (verified empirically, 2026-12):** the managed
+`AmsTcpIpRouter` (TwinCAT.Ads.TcpRouter 7.0.453) binds **no UDP socket at
+all** — it stores the configured discovery port but never listens on it —
+so it answers no UDP discovery service, not even ServerInfo, and its route
+table is managed only through the in-memory `IAmsRouter` API. UDP route
+management belongs to the native TwinCAT router that XAE uses. Pinned by
+`interop/route_services_test.go` (`interop/csharp/RouteDiscoHost`): the
+test sends all four services to a running official router (liveness proven
+via its TCP loopback port) and requires silence; the Go router behaves the
+same for the route services.
+
 ## 4. Router notes
 
 ### 4.1 Command 0x1001 (Router Notification)

@@ -73,6 +73,75 @@ func TestMarshalOfficialLayout(t *testing.T) {
 	}
 }
 
+// TestRouteServiceWireFormat pins the AddRoute request layout: the route
+// travels as discovery tags — NetId, raw IPv4 bytes, route name, max
+// fragment (u32) and the temporary flag (u32) — under service ID 6.
+func TestRouteServiceWireFormat(t *testing.T) {
+	netID := mustNetID(t, "192.168.1.50.1.1")
+	msg := &Message{
+		InvokeID:  5,
+		ServiceID: ServiceAddRoute,
+		Address: Address{
+			NetID: mustNetID(t, "192.168.1.20.1.1"),
+			Port:  48898,
+		},
+		Tags: []Tag{
+			NetIDTag(netID),
+			{ID: TagIPAddress, Value: []byte{192, 168, 1, 50}},
+			StringTag(TagRouteName, "ExperimentRoute"),
+			{ID: TagMaxFragment, Value: []byte{0x00, 0x0C, 0x00, 0x00}}, // 3072
+			{ID: TagTemporary, Value: []byte{0, 0, 0, 0}},
+		},
+	}
+
+	want, err := hex.DecodeString(
+		// cookie
+		"03661471" +
+			// invoke id
+			"05000000" +
+			// service id 6 (AddRoute), response bit clear
+			"06000000" +
+			// address: netid + port 0xBF02
+			"c0a801140101" + "02bf" +
+			// tag count 5
+			"05000000" +
+			// tag 7 (NetId), len 6: 192.168.1.50.1.1
+			"0700" + "0600" + "c0a801320101" +
+			// tag 8 (IPAddress), len 4: raw 192.168.1.50
+			"0800" + "0400" + "c0a80132" +
+			// tag 12 (RouteName), len 16: "ExperimentRoute\0"
+			"0c00" + "1000" + "4578706572696d656e74526f75746500" +
+			// tag 16 (MaxFragment), len 4: 3072
+			"1000" + "0400" + "000c0000" +
+			// tag 9 (Temporary), len 4: 0
+			"0900" + "0400" + "00000000")
+	if err != nil {
+		t.Fatalf("test vector: %v", err)
+	}
+
+	got, err := Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("marshal mismatch:\n got %x\nwant %x", got, want)
+	}
+
+	back, err := Unmarshal(got)
+	if err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if back.ServiceID != ServiceAddRoute || back.Response {
+		t.Errorf("header = (service %d, response %v), want (6, false)", back.ServiceID, back.Response)
+	}
+	if gotNetID, ok := back.NetID(); !ok || gotNetID != netID {
+		t.Errorf("NetId tag = (%v, %v), want (%v, true)", gotNetID, ok, netID)
+	}
+	if name, ok := back.StringTag(TagRouteName); !ok || name != "ExperimentRoute" {
+		t.Errorf("route name = (%q, %v), want (ExperimentRoute, true)", name, ok)
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	netID := mustNetID(t, "10.0.0.2.1.1")
 	msg := &Message{

@@ -124,29 +124,67 @@ func TestRouterDiscoveryViaDiscoverHelper(t *testing.T) {
 	}
 }
 
-func TestRouterDiscoveryIgnoresOtherServices(t *testing.T) {
+// TestRouterDiscoveryIgnoresRouteServices checks that the route-management
+// services stay unanswered: this router's routes come from its
+// configuration, not from discovery — the official managed router likewise
+// carries no UDP route-service handler (see interop route-service test).
+func TestRouterDiscoveryIgnoresRouteServices(t *testing.T) {
 	_, _, port := startDiscoveryRouter(t)
 
-	// AddRoute is a route-management service this router does not
-	// implement dynamically: the request must stay unanswered.
-	req := &adsutility.Message{InvokeID: 7, ServiceID: adsutility.ServiceAddRoute}
-	data, err := adsutility.Marshal(req)
+	netID, err := ams.ParseNetId("192.168.1.50.1.1")
 	if err != nil {
-		t.Fatalf("marshal: %v", err)
+		t.Fatalf("parse netid: %v", err)
 	}
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+	cases := []struct {
+		name string
+		req  *adsutility.Message
+	}{
+		{
+			"AddRoute",
+			&adsutility.Message{
+				InvokeID:  7,
+				ServiceID: adsutility.ServiceAddRoute,
+				Tags: []adsutility.Tag{
+					adsutility.NetIDTag(netID),
+					{ID: adsutility.TagIPAddress, Value: []byte{192, 168, 1, 50}},
+					adsutility.StringTag(adsutility.TagRouteName, "TestRoute"),
+				},
+			},
+		},
+		{
+			"ReadRoutes",
+			&adsutility.Message{InvokeID: 8, ServiceID: adsutility.ServiceReadRoutes},
+		},
+		{
+			"DeleteRoute",
+			&adsutility.Message{
+				InvokeID:  9,
+				ServiceID: adsutility.ServiceDeleteRoute,
+				Tags:      []adsutility.Tag{adsutility.StringTag(adsutility.TagRouteName, "TestRoute")},
+			},
+		},
 	}
-	defer pc.Close()
-	if _, err := pc.WriteTo(data, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := adsutility.Marshal(tc.req)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer pc.Close()
+			if _, err := pc.WriteTo(data, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}); err != nil {
+				t.Fatalf("write: %v", err)
+			}
 
-	_ = pc.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	buf := make([]byte, 4096)
-	if n, _, err := pc.ReadFrom(buf); err == nil {
-		t.Errorf("AddRoute answered with %d bytes, want silence", n)
+			_ = pc.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			buf := make([]byte, 4096)
+			if n, _, err := pc.ReadFrom(buf); err == nil {
+				t.Errorf("%s answered with %d bytes, want silence", tc.name, n)
+			}
+		})
 	}
 }
 

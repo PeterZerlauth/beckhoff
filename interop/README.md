@@ -14,6 +14,12 @@ drives three scenarios through the Go router:
 3. C# on-change device notification on a Go-server symbol, triggered by a
    Go-side write.
 
+`route_services_test.go` additionally pins how the official managed router
+handles the AMS/UDP route services: it binds no UDP socket, so AddRoute /
+DeleteRoute / ReadRoutes (and ServerInfo) get no answer — UDP route
+management is a native-XAE feature. `csharp/RouteDiscoHost` starts the
+official router with an explicit UDP port for that test.
+
 ## Requirements
 
 - .NET SDK 8 (searched in `PATH`, then `~/.dotnet`). Without it the test
@@ -27,6 +33,7 @@ drives three scenarios through the Go router:
 go test ./interop/ -v
 ```
 
-Fixed ports: router **48994**, C# server **25094**, Go server **25093**.
-Never run this suite concurrently with another test suite — the ports and
-the router's loopback registration are process-global.
+Fixed ports: router **48994**, C# server **25094**, Go server **25093**;
+route-service scenario **48990** (tcp) / **48989** (loopback) / **48991**
+(udp). Never run this suite concurrently with another test suite — the
+ports and the router's loopback registration are process-global.
