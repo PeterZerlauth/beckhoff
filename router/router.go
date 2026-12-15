@@ -425,9 +425,10 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 
 // dialRemote performs one outbound dial of a remote route: connect, adopt
 // the connection (first one wins) and announce ourselves with a router
-// hello. Official routers never send hellos — they identify remote
-// connections by source address — and ignore unknown-but-valid frames like
-// this one (specs/README.md §3).
+// hello. Official routers never send hellos — they adopt inbound links by
+// source IP at accept time — and close connections carrying frames they do
+// not know, so remotes flagged OfficialPeer skip the announcement
+// (specs/README.md §3.4).
 func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 	addr := remoteRouterAddress(rc)
 
@@ -451,15 +452,18 @@ func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 	r.mu.Unlock()
 
 	// The hello announces the sender's own NetId; the peer adopts the
-	// link under that NetId.
-	frame := make([]byte, ams.TcpHeaderSize+ams.RouterHelloSize)
-	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdRouterHello)
-	binary.LittleEndian.PutUint32(frame[2:6], ams.RouterHelloSize)
-	copy(frame[ams.TcpHeaderSize:], ams.BuildRouterHello(r.localNetId))
-	if err := client.Send(frame); err != nil {
-		r.RemoveClient(client)
-		_ = conn.Close()
-		return err
+	// link under that NetId. Official peers never see it: they adopt by
+	// source IP and would close the connection on the unknown frame.
+	if !rc.OfficialPeer {
+		frame := make([]byte, ams.TcpHeaderSize+ams.RouterHelloSize)
+		binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdRouterHello)
+		binary.LittleEndian.PutUint32(frame[2:6], ams.RouterHelloSize)
+		copy(frame[ams.TcpHeaderSize:], ams.BuildRouterHello(r.localNetId))
+		if err := client.Send(frame); err != nil {
+			r.RemoveClient(client)
+			_ = conn.Close()
+			return err
+		}
 	}
 
 	r.log.Info("Connected remote",

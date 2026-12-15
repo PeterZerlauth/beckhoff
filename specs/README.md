@@ -125,8 +125,11 @@ local endpoint that client had forwarded packets to: frame
 `[cmd 0x1004][len=10][noteType=1 LE16][NetId 6][Port LE16]` (see
 `ams.BuildRouterNotePeerClosed`). Go servers use it to reap device
 notifications and fire `Server.OnClientDisconnect`. Official routers never
-send notes like this; official stacks consume-and-ignore 0x1004; Go clients
-drop note frames. Verified end-to-end in `interop/` scenario 1b **[live]**.
+send notes like this, and the official frame parser rejects unknown command
+flags — 0x1004 included — by closing the connection (verified with raw
+sockets against 7.0.453), so Go sends 0x1004 **only to local endpoints**,
+never to a remote router link. Verified end-to-end in `interop/` scenario
+1b **[live]**.
 
 ### 3.4 Router hello (Go extension)
 
@@ -140,10 +143,16 @@ connection then carries plain AMS frames in both directions.
 
 The official stack identifies remote-router connections **by source address**
 instead — no handshake at all: an inbound connection is matched against the
-configured routes' IP addresses, and the dialing side just connects. Official
-stacks consume-and-ignore 0x1005 like any unknown-but-valid reserved flag, so
-a Go hello never desynchronises them; the hello is the Go-stack answer for
-links where the source address is not the trust anchor (NAT, multi-homing).
+configured routes' IP addresses **at TCP-accept time**, before any frame is
+read, and the dialing side just connects. The official frame parser knows
+only a fixed set of commands (AMS data, port connect/close, GetNetId,
+GetRuntimeType) and **closes the connection on anything else** — 0x1005
+included (verified with raw sockets against 7.0.453). A Go router therefore
+dials official peers **hello-less** (`OfficialPeer: true` in the remote
+connection): the official side adopts the link by source IP, and the
+connection then carries plain AMS frames in both directions. The hello
+remains the default for Go↔Go links, where the NetId announcement is the
+trust anchor (also useful behind NAT, where source-IP matching cannot work).
 
 A dropped route is re-dialed automatically (exponential backoff, capped);
 TCP keepalive detects half-open links.
@@ -401,8 +410,8 @@ Summary of everything in this document that is **not** official protocol:
 
 | Feature | Where | Official behaviour |
 |---|---|---|
-| Peer-closed note on 0x1004 | `router`, `ams`, `server` | unknown-but-valid flags consumed and ignored |
-| Router hello on 0x1005 | `router`, `ams` | remote routers identified by source address, no handshake |
+| Peer-closed note on 0x1004 | `router`, `ams`, `server` | connection closed on unknown flags; Go sends notes to local endpoints only |
+| Router hello on 0x1005 | `router`, `ams` | connection closed on unknown flags; official links identify routers by source address, no handshake (Go dials them hello-less, `OfficialPeer`) |
 | Route re-dial with backoff + keepalive | `router` | n/a |
 | Symbol download (0xF00A) | `server`, `client` | no official download API |
 | Name → handle cache | `client` | official client re-resolves per call |

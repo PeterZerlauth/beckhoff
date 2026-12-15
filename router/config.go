@@ -27,6 +27,12 @@ type RemoteConnection struct {
 	Address string
 	NetId   string
 	Type    string
+	// OfficialPeer marks a remote that runs the official Beckhoff stack.
+	// Official routers adopt inbound links by source IP at accept time and
+	// close connections carrying frames they do not know — the Go router
+	// hello (0x1005) included — so dials to official peers stay hello-less.
+	// The default (false) keeps the hello for Go↔Go links.
+	OfficialPeer bool
 }
 
 func LoadConfig(path string) (*Config, error) {

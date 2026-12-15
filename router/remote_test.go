@@ -133,6 +133,70 @@ func TestConnectRemoteHelloAnnouncement(t *testing.T) {
 	}
 }
 
+// TestDialRemoteOfficialPeerSuppressesHello verifies the official-peer mode:
+// a remote flagged OfficialPeer dials like normal but never puts the router
+// hello on the wire — official routers close connections that carry it.
+func TestDialRemoteOfficialPeerSuppressesHello(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+	r := NewRouter()
+	localNetId, err := ams.ParseNetId("192.168.1.20.1.1")
+	if err != nil {
+		t.Fatalf("parse local netid: %v", err)
+	}
+	r.localNetId = localNetId
+	t.Cleanup(r.Stop)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+
+	orig := remoteRouterAddress
+	remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
+	t.Cleanup(func() { remoteRouterAddress = orig })
+
+	remoteNetId, err := ams.ParseNetId("10.0.0.2.1.1")
+	if err != nil {
+		t.Fatalf("parse remote netid: %v", err)
+	}
+	if err := r.dialRemote(RemoteConnection{
+		Name: "official", Address: "127.0.0.1",
+		NetId: "10.0.0.2.1.1", Type: "TCP_IP", OfficialPeer: true,
+	}, remoteNetId); err != nil {
+		t.Fatalf("dialRemote: %v", err)
+	}
+
+	var conn net.Conn
+	select {
+	case conn = <-accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fake remote did not accept a connection")
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// The link must be adopted locally even without the hello announcement.
+	if !r.remoteAlive(remoteNetId) {
+		t.Error("remoteAlive = false after OfficialPeer dial")
+	}
+
+	// Nothing may arrive on the wire: an official peer closes the connection
+	// on the hello frame, so the dial must stay silent until real traffic.
+	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	buf := make([]byte, 1)
+	if n, err := conn.Read(buf); err == nil {
+		t.Fatalf("OfficialPeer dial sent %d byte(s) on the wire, want silence", n)
+	}
+}
+
 // TestConnectRemoteRetriesOnFailure verifies the reconnect loop: when a
 // route drops (here: the peer closes every connection), the next round
 // dials again instead of giving up.

@@ -87,6 +87,31 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("OfficialPeerFlag", func(t *testing.T) {
+		path := filepath.Join(dir, "officialpeer.json")
+		content := `{"AmsRouter": {"Name": "x", "NetId": "1.2.3.4.5.6", "RemoteConnections": [
+			{"Name": "official", "Address": "10.0.0.2", "NetId": "2.3.4.5.6.1", "Type": "TCP_IP", "OfficialPeer": true},
+			{"Name": "goPeer", "Address": "10.0.0.3", "NetId": "3.4.5.6.7.1", "Type": "TCP_IP"}
+		]}}`
+		if err := os.WriteFile(path, []byte(content), 0o666); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if len(cfg.AmsRouter.RemoteConnections) != 2 {
+			t.Fatalf("RemoteConnections = %d, want 2", len(cfg.AmsRouter.RemoteConnections))
+		}
+		if !cfg.AmsRouter.RemoteConnections[0].OfficialPeer {
+			t.Error("OfficialPeer = false, want true for the official peer")
+		}
+		if cfg.AmsRouter.RemoteConnections[1].OfficialPeer {
+			t.Error("OfficialPeer = true for an absent flag, want false (hello stays the default)")
+		}
+	})
+
 	t.Run("MissingFile", func(t *testing.T) {
 		if _, err := LoadConfig(filepath.Join(dir, "nope.json")); err == nil {
 			t.Error("missing file should fail")

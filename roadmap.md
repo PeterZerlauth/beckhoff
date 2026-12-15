@@ -17,9 +17,9 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
    match, no-match and first-wins.
 2. **Official-router compatibility scenarios** (see below) — the
    compatibility path is **proven empirically** against the official 7.0.453
-   router (bidirectional data flow over an ip-match-adopted link); remaining
-   work: codify the scenarios into `interop/` and add an official-peer
-   (hello-less) mode. Depends on 1.
+   router (bidirectional data flow over an ip-match-adopted link); the
+   official-peer hello-less mode (`OfficialPeer`) is implemented. Remaining
+   work: codify the scenarios into `interop/`. Depends on 1.
 
 ### P1 — security
 
@@ -120,12 +120,15 @@ IP only, Go on a loopback alias):
 * Codify the working topology into `interop/` as scenarios (official client
   ↔ official router ↔ Go server; Go client ↔ Go router ↔ official router),
   with the test-only same-machine constraint commented in the test.
-* Add an **official-peer (hello-less) mode** for remote connections that
-  point at official routers: suppress the `0x1005` hello (per-remote config
-  flag), since the official stack closes the connection on it. The hello
-  stays the default for Go↔Go links. The Go-initiated dial direction then
-  relies on the official's route match / the official's own dial for
-  adoption — verify in the codified scenarios.
+* ~~Add an official-peer (hello-less) mode~~ — **implemented** as
+  `OfficialPeer` on `RemoteConnections`: the design was confirmed at the
+  source level (the official frame parser throws on every command outside
+  its fixed set — AMS data, port connect/close, router note, GetLocalNetId,
+  GetRuntimeType — and closes the connection), and the official route schema
+  (`StaticRoutes.xml`: Name/Address/NetId/Type) carries no peer-type field,
+  so a Go-stack config flag is the only shape. Official peers are dialed
+  hello-less; the hello stays the default for Go↔Go links. Covered by
+  `TestDialRemoteOfficialPeerSuppressesHello` and the config-parse test.
 * Document the secure-vs-official limitation in `router/README.md`: the
   official TcpRouter package has no TLS endpoint, so only plain-compat can
   be verified there; Go↔Go secure links remain covered by the Go test suite.

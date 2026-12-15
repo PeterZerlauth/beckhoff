@@ -60,21 +60,28 @@ Each `RemoteConnections` entry is one route to another AMS system:
 
 * **Outbound**: the router dials the peer's standard port (48898 — the
   official route schema carries no per-route port), announces itself with a
-  router hello (command 0x1005, a Go extension; official stacks ignore it)
-  and adopts the connection as a remote route.
+  router hello (command 0x1005, a Go extension) and adopts the connection as
+  a remote route. Remotes flagged `OfficialPeer` skip the hello: official
+  routers close connections carrying frames they do not know, hello
+  included.
 * **Inbound**: a peer that announces itself with a hello for a *configured*
-  NetId is adopted as a remote route; unconfigured NetIds are refused. When
-  both sides dial each other, the first connection wins and the other one
-  closes — the two routers converge on a single link.
+  NetId is adopted as a remote route; unconfigured NetIds are refused. An
+  official router sends no hello — it identifies remote links by source IP
+  at accept time — so an inbound link whose source IP matches a configured
+  remote is adopted the same way (first one wins). When both sides dial each
+  other, the first connection wins and the other one closes: the two routers
+  converge on a single link.
 * **Reconnection**: a dropped route is re-dialed automatically (exponential
   backoff, capped at 30 s); TCP keepalive detects half-open links.
 
 The official router identifies remote-router connections by source address
-and never sends a hello (verified against TcpRouter 7.0.453); it ignores our
-hello frames like any unknown-but-valid reserved flag. A link to an official
-router therefore works over our outbound dial, provided the official side
-has the route configured. The wire details are in
-[specs/README.md](../specs/README.md) §3.4.
+and never sends a hello (verified against TcpRouter 7.0.453). Its frame
+parser knows a fixed set of commands and **closes the connection on
+anything else** — Go extensions like the hello (0x1005) included — so a link
+to an official router is configured with `OfficialPeer: true`: the Go router
+dials hello-less, the official side adopts the connection by source IP, and
+the link then carries plain AMS frames in both directions. The wire details
+are in [specs/README.md](../specs/README.md) §3.4.
 
 Remote links carry plain AMS traffic — the channel itself is not protected;
 see [Secure remote connections](#secure-remote-connections-planned) below.
@@ -112,8 +119,10 @@ fire lifecycle hooks (see `Server.OnClientDisconnect` in
 [server/README.md](../server/README.md)). The note deliberately avoids
 command 0x1001 (Router Notification): official stacks parse a 0x1001 body as
 a fixed 4-byte state, so a longer payload there desynchronises their frame
-stream; 0x1004 is an unassigned slot in the reserved router-note space that
-official stacks consume and ignore.
+stream. 0x1004 sits in the reserved router-note space but is unknown to the
+official frame parser, which closes connections on unrecognized commands —
+so Go sends 0x1004 **only to local endpoints**, never to a remote router
+link.
 
 Notes are a **Go-stack extension**: the official router never sends them,
 and Go endpoints treat them as optional (clients drop them). The announcement
@@ -138,9 +147,10 @@ key models:
 - **Customer CA** — devices trusting a common CA connect without per-pair
   configuration.
 
-The planned Go implementation mirrors that model as a **Go↔Go secure link**
-(the official router's TLS details are not publicly documented, so
-interoperability with it is best effort):
+The planned Go implementation mirrors that model as a **Go↔Go secure link**:
+the official TcpRouter package (7.0.453) carries no TLS endpoint, so only
+plain compatibility can be verified against an official router — secure links
+are exercised end-to-end by the Go test suite (Go router ↔ Go router).
 
 ```json
 {
