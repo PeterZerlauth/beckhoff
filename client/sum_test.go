@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"testing"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
@@ -455,9 +456,385 @@ func TestSumMapErrors(t *testing.T) {
 		t.Error("SumWriteMap accepted a missing value")
 	}
 
+	// A nil symbol in the write map is rejected too.
+	if _, err := c.SumWriteMap(map[string]*Symbol{"a": nil}, map[string][]byte{"a": {1}}); err == nil {
+		t.Error("SumWriteMap accepted a nil symbol")
+	}
+
 	// Empty maps are no-ops.
 	res, err := c.SumReadMap(map[string]*Symbol{})
 	if err != nil || len(res) != 0 {
 		t.Errorf("SumReadMap(empty) = %v, %v, want empty, nil", res, err)
+	}
+	res, err = c.SumWriteMap(map[string]*Symbol{}, nil)
+	if err != nil || len(res) != 0 {
+		t.Errorf("SumWriteMap(empty) = %v, %v, want empty, nil", res, err)
+	}
+}
+
+// TestSumHandleResolutionError covers the handle-resolution failure path:
+// a symbol without a cached handle resolves through HNDBYNAME, and a
+// failed resolution aborts the whole batch.
+func TestSumHandleResolutionError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// The symbol carries no cached handle: the batch must resolve it
+	// through the client first.
+	uncached := &Symbol{c: c, info: SymbolInfo{Name: "MAIN.a", Size: 4}}
+
+	type result struct {
+		res *SumResult
+		err error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		res, err := c.SumRead(uncached)
+		errCh <- result{res, err}
+	}()
+
+	// The batch first resolves the name to a handle; that fails.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
+
+	res := <-errCh
+	if res.err == nil {
+		t.Fatal("SumRead accepted an unresolvable symbol")
+	}
+	if res.res != nil {
+		t.Errorf("SumRead returned a result with an error: %+v", res.res)
+	}
+
+	// The write batch fails the same way.
+	uncached2 := &Symbol{c: c, info: SymbolInfo{Name: "MAIN.b", Size: 4}}
+	errCh2 := make(chan error, 1)
+	go func() {
+		_, err := c.SumWrite([]*Symbol{uncached2}, [][]byte{{1, 2, 3, 4}})
+		errCh2 <- err
+	}()
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceSymbolNotFound), nil))
+	if err := <-errCh2; err == nil {
+		t.Error("SumWrite accepted an unresolvable symbol")
+	}
+}
+
+func TestSumWriteEmpty(t *testing.T) {
+	c, _ := newPipeClient(t)
+	res, err := c.SumWrite([]*Symbol{}, [][]byte{})
+	if err != nil {
+		t.Fatalf("SumWrite(empty): %v", err)
+	}
+	if res.Result != ads.NoError || len(res.Errors) != 0 {
+		t.Errorf("result = %+v, want an empty success", res)
+	}
+}
+
+func TestSumWriteChunking(t *testing.T) {
+	old := sumChunkLimit
+	sumChunkLimit = 24
+	t.Cleanup(func() { sumChunkLimit = old })
+
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// Two 4-byte symbols: the request limit (12 bytes per header plus the
+	// data) splits the batch into 1 + 1 entries.
+	syms := newSumSymbols("MAIN.a", "MAIN.b")
+	values := [][]byte{{1, 2, 3, 4}, {5, 6, 7, 8}}
+
+	type result struct {
+		res *SumResult
+		err error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		res, err := c.SumWrite(syms, values)
+		errCh <- result{res, err}
+	}()
+
+	for i, wantCount := range []uint32{1, 1} {
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		r := parseSumReq(t, body)
+		if r.group != ads.IgrpSumWrite {
+			t.Errorf("chunk %d: indexGroup = 0x%04X, want SUMUP_WRITE", i, r.group)
+		}
+		if r.count != wantCount {
+			t.Errorf("chunk %d: count = %d, want %d", i, r.count, wantCount)
+		}
+		writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8+4),
+			readBody(0, make([]byte, 4)))
+	}
+
+	res := <-errCh
+	if res.err != nil {
+		t.Fatalf("SumWrite: %v", res.err)
+	}
+	if res.res.Result != ads.NoError {
+		t.Errorf("Result = 0x%04X, want NoError", res.res.Result)
+	}
+}
+
+// TestSumWriteNoFallbackOnOtherErrors covers the batch failure path that
+// must not fall back: a non-rejection status error aborts the whole write.
+func TestSumWriteNoFallbackOnOtherErrors(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	syms := newSumSymbols("MAIN.a")
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.SumWrite(syms, [][]byte{{1, 2, 3, 4}})
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceInvalidOffset), nil))
+
+	err := <-errCh
+	var se *StatusError
+	if !asStatusError(err, &se) {
+		t.Fatalf("err = %v, want *StatusError", err)
+	}
+	if se.Code != ads.DeviceInvalidOffset {
+		t.Errorf("code = 0x%04X, want DeviceInvalidOffset", se.Code)
+	}
+}
+
+// TestSumReadFallbackEntryError covers the per-entry failure inside the
+// read fallback: a discrete read that fails with a status code lands in
+// the result instead of aborting the batch.
+func TestSumReadFallbackEntryError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	syms := newSumSymbols("MAIN.a", "MAIN.b")
+
+	type result struct {
+		res *SumResult
+		err error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		res, err := c.SumRead(syms...)
+		errCh <- result{res, err}
+	}()
+
+	// The server rejects the sum command.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceServiceNotSupported), nil))
+
+	// The first discrete read fails with a status code.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceInvalidAccess), nil))
+
+	// The second succeeds.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	value := le32(77)
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(value)), readBody(0, value))
+
+	res := <-errCh
+	if res.err != nil {
+		t.Fatalf("SumRead: %v", res.err)
+	}
+	if res.res.Errors[0] != ads.DeviceInvalidAccess {
+		t.Errorf("Errors[0] = 0x%04X, want DeviceInvalidAccess", res.res.Errors[0])
+	}
+	if res.res.Errors[1] != ads.NoError || binary.LittleEndian.Uint32(res.res.Data[1]) != 77 {
+		t.Errorf("entry 1 = 0x%04X / % X, want NoError / 77", res.res.Errors[1], res.res.Data[1])
+	}
+	if res.res.Result != ads.DeviceInvalidAccess {
+		t.Errorf("Result = 0x%04X, want DeviceInvalidAccess", res.res.Result)
+	}
+}
+
+// TestSumWriteFallbackEntryError covers the per-entry failure inside the
+// write fallback: a discrete write that fails with a status code lands in
+// the result instead of aborting the batch.
+func TestSumWriteFallbackEntryError(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	syms := newSumSymbols("MAIN.a", "MAIN.b")
+
+	type result struct {
+		res *SumResult
+		err error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		res, err := c.SumWrite(syms, [][]byte{{1, 2, 3, 4}, {5, 6, 7, 8}})
+		errCh <- result{res, err}
+	}()
+
+	// The server rejects the sum command.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceServiceNotSupported), nil))
+
+	// The first discrete write fails with a status code.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	if hdr.CommandID != ads.CmdWrite {
+		t.Errorf("fallback request 0: CommandID = 0x%04X, want Write", hdr.CommandID)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceInvalidAccess), nil))
+
+	// The second succeeds.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, 8), readBody(0, nil))
+
+	res := <-errCh
+	if res.err != nil {
+		t.Fatalf("SumWrite: %v", res.err)
+	}
+	if res.res.Errors[0] != ads.DeviceInvalidAccess {
+		t.Errorf("Errors[0] = 0x%04X, want DeviceInvalidAccess", res.res.Errors[0])
+	}
+	if res.res.Errors[1] != ads.NoError {
+		t.Errorf("Errors[1] = 0x%04X, want NoError", res.res.Errors[1])
+	}
+}
+
+// TestSumFallbackTransportError covers the abort path of both fallbacks:
+// a discrete sub-command that fails below the status level (here: the link
+// drops) aborts the batch instead of producing per-entry results.
+func TestSumFallbackTransportError(t *testing.T) {
+	// Read fallback.
+	c, peer := newPipeClient(t)
+	startReader(c)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.SumRead(newSumSymbols("MAIN.a")...)
+		errCh <- err
+	}()
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceServiceNotSupported), nil))
+	peer.Close() // the discrete read can no longer reach a server
+	err := <-errCh
+	var se *StatusError
+	if asStatusError(err, &se) {
+		t.Errorf("read fallback err = %v, want a transport error", err)
+	}
+
+	// Write fallback.
+	c2, peer2 := newPipeClient(t)
+	startReader(c2)
+	errCh2 := make(chan error, 1)
+	go func() {
+		_, err := c2.SumWrite(newSumSymbols("MAIN.b"), [][]byte{{1, 2, 3, 4}})
+		errCh2 <- err
+	}()
+	body = readRequestFrame(t, peer2)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer2, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceServiceNotSupported), nil))
+	peer2.Close()
+	err = <-errCh2
+	if asStatusError(err, &se) {
+		t.Errorf("write fallback err = %v, want a transport error", err)
+	}
+}
+
+// TestSumReadBitSymbol covers the bit-symbol convention in a batch: a size
+// of 0 travels as a one-byte entry.
+func TestSumReadBitSymbol(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	bit := &Symbol{info: SymbolInfo{Name: "MAIN.flag", Size: 0}, handle: 10}
+
+	type result struct {
+		res *SumResult
+		err error
+	}
+	errCh := make(chan result, 1)
+	go func() {
+		res, err := c.SumRead(bit)
+		errCh <- result{res, err}
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	r := parseSumReq(t, body)
+	if r.count != 1 || r.readLen != 4+1 {
+		t.Errorf("request = count %d readLen %d, want 1/5", r.count, r.readLen)
+	}
+	// The entry header carries the one-byte size.
+	if got := binary.LittleEndian.Uint32(r.write[8:12]); got != 1 {
+		t.Errorf("entry length = %d, want 1", got)
+	}
+
+	payload := []byte{0x00, 0x00, 0x00, 0x00, 0xFF} // NoError + one data byte
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8+len(payload)), readBody(0, payload))
+
+	res := <-errCh
+	if res.err != nil {
+		t.Fatalf("SumRead: %v", res.err)
+	}
+	if len(res.res.Data[0]) != 1 || res.res.Data[0][0] != 0xFF {
+		t.Errorf("Data[0] = % X, want FF", res.res.Data[0])
+	}
+}
+
+// TestSumMapBatchErrors covers the map forms propagating a batch-level
+// failure (a non-rejection status error aborts SumRead/SumWrite).
+func TestSumMapBatchErrors(t *testing.T) {
+	// Read map.
+	c, peer := newPipeClient(t)
+	startReader(c)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.SumReadMap(map[string]*Symbol{"a": {info: SymbolInfo{Name: "MAIN.a", Size: 4}, handle: 10}})
+		errCh <- err
+	}()
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceInvalidOffset), nil))
+	if err := <-errCh; err == nil {
+		t.Error("SumReadMap swallowed a batch error")
+	}
+
+	// Write map.
+	c2, peer2 := newPipeClient(t)
+	startReader(c2)
+	errCh2 := make(chan error, 1)
+	go func() {
+		sym := &Symbol{info: SymbolInfo{Name: "MAIN.a", Size: 4}, handle: 10}
+		_, err := c2.SumWriteMap(map[string]*Symbol{"a": sym}, map[string][]byte{"a": {1, 2, 3, 4}})
+		errCh2 <- err
+	}()
+	body = readRequestFrame(t, peer2)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer2, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
+		readBody(uint32(ads.DeviceInvalidOffset), nil))
+	if err := <-errCh2; err == nil {
+		t.Error("SumWriteMap swallowed a batch error")
+	}
+}
+
+func TestSumRejectedNonStatus(t *testing.T) {
+	// A non-status error never triggers the fallback.
+	if sumRejected(errors.New("boom")) {
+		t.Error("sumRejected accepted a plain error")
 	}
 }

@@ -28,12 +28,18 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 5. **pkg.go.dev readiness** (see below) — valid semver tags, package
    comments, stability story, README badge.
 6. **Coverage hardening** — `go test -cover` across the library packages
-   (measured 2026-12-15, after the TLS batch): client 98.5%, symbol 98.6%,
-   ams 97.8%, server 97.7%, ads 97.3%, logger 100%, router 92.3%. The
-   router is the weakest package; sub-80% functions: `adoptRemoteByIP`
-   (73.7% — address-parsing and non-TCPAddr paths), `tlsDialConfig` (72.7%
-   — handshake-closure error branches) and `loadOrGenerateTlsCert` (77.3%
-   — file I/O error paths); add branch tests where cheap.
+   (measured 2026-12-15, after the sum/state batch): client 98.6%, server
+   99.1%, symbol 98.6%, sum 98.4%, ams 97.8%, ads 97.3%, logger 100%,
+   router 91.7%, ams/udisco 84.8%. The sum command's error branches are
+   covered now (client 95.4 → 98.6%, server 96.1 → 99.1%); the two
+   remaining sum.go gaps are unreachable defensive parse checks (the
+   parsers are pre-validated by the caller). The router is the weakest
+   library package; sub-80% functions: `tlsDialConfig` (72.7% —
+   handshake-closure error branches), `adoptRemoteByIP` (73.7% —
+   address-parsing and non-TCPAddr paths), `discoveryLoop`/
+   `discoveryResponse` (75% each — read/write error paths, hostname
+   failure) and `loadOrGenerateTlsCert` (77.3% — file I/O error paths);
+   add branch tests where cheap.
 
 ## Client feature gaps
 

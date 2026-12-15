@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/server"
 	"github.com/PeterZerlauth/beckhoff/sum"
 )
@@ -194,5 +195,216 @@ func TestSumReadMalformed(t *testing.T) {
 		rwPayload(ads.IgrpSumRead, 0, 0, nil)))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
 		t.Errorf("zero entries result = 0x%04X, want DeviceInvalidSize", got)
+	}
+}
+
+// TestSumReadOversizedEntries covers the response-sizing rejects: an entry
+// (or the batch as a whole) that can never fit the packet.
+func TestSumReadOversizedEntries(t *testing.T) {
+	ss := newTestSymbolicServer(t, "SumTest")
+
+	// One 16 MiB entry: larger than a packet on its own.
+	big := make([]byte, sum.HeaderSize)
+	binary.LittleEndian.PutUint32(big[8:12], 0x01000000)
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSumRead, 1, 0, big)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("oversized entry result = 0x%04X, want DeviceInvalidSize", got)
+	}
+
+	// Two 6 MiB entries: each fits, the batch does not.
+	two := make([]byte, 2*sum.HeaderSize)
+	for i := range 2 {
+		binary.LittleEndian.PutUint32(two[i*sum.HeaderSize+8:i*sum.HeaderSize+12], 0x00600000)
+	}
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
+		rwPayload(ads.IgrpSumRead, 2, 0, two)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("oversized batch result = 0x%04X, want DeviceInvalidSize", got)
+	}
+}
+
+func TestSumWriteMalformed(t *testing.T) {
+	ss := newTestSymbolicServer(t, "SumTest")
+
+	// Zero entries.
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSumWrite, 0, 0, nil)))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("zero entries result = 0x%04X, want DeviceInvalidSize", got)
+	}
+
+	// More entries than headers fit in the payload.
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
+		rwPayload(ads.IgrpSumWrite, 3, 0, make([]byte, sum.HeaderSize))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("short payload result = 0x%04X, want DeviceInvalidSize", got)
+	}
+}
+
+// TestSumWriteOversizedBatch covers the response-sizing reject of the write
+// path: the result codes alone overflow the packet. The count is the
+// minimum that trips the check, so the request stays as small as possible.
+func TestSumWriteOversizedBatch(t *testing.T) {
+	ss := newTestSymbolicServer(t, "SumTest")
+
+	count := uint32(ams.MaxPacketSize/4) + 1
+	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
+		rwPayload(ads.IgrpSumWrite, count, 0, make([]byte, int(count)*sum.HeaderSize))))
+	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidSize) {
+		t.Errorf("oversized batch result = 0x%04X, want DeviceInvalidSize", got)
+	}
+}
+
+// TestSumReadEntryBranches covers the handler selection of sumReadEntry:
+// the RPC branch, the OnReadSymbol branch, the raw-address fallback and the
+// no-handler defaults, in that order of precedence.
+func TestSumReadEntryBranches(t *testing.T) {
+	ss := newTestSymbolicServer(t, "SumTest")
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.n", IndexGroup: 1, IndexOffset: 1,
+		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+	})
+	ss.AddRpcMethod("MAIN", "M_Echo", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(readBuf) > 0 {
+			readBuf[0] = 42
+		}
+		return ads.NoError
+	})
+
+	hn := resolveHandle(t, ss, "MAIN.n")
+	hm := resolveHandle(t, ss, "MAIN#M_Echo")
+
+	entries := []sum.ReadEntry{
+		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hm, Length: 1}, // RPC method
+		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hn, Length: 4}, // handle entry
+		{IndexGroup: 1, IndexOffset: 1, Length: 4},                         // raw address
+	}
+	sizes := []int{1, 4, 4}
+	req := buildReq(ads.CmdReadWrite, 1, rwPayload(ads.IgrpSumRead,
+		uint32(len(entries)), uint32(4*len(entries)+9), sum.MarshalReadHeaders(entries)))
+
+	// Phase 1: no handlers — the RPC entry still succeeds; the handle and
+	// raw entries hit the no-handler defaults.
+	_, body := handleSym(t, ss, req)
+	codes, data, err := sum.ParseReadResponse(body[8:], len(entries), sizes)
+	if err != nil {
+		t.Fatalf("parse sum response: %v", err)
+	}
+	if codes[0] != ads.NoError || len(data[0]) != 1 || data[0][0] != 42 {
+		t.Errorf("RPC entry = 0x%04X / % X, want NoError / 42", codes[0], data[0])
+	}
+	if codes[1] != ads.DeviceInvalidOffset {
+		t.Errorf("handle entry = 0x%04X, want DeviceInvalidOffset", codes[1])
+	}
+	if codes[2] != ads.DeviceInvalidOffset {
+		t.Errorf("raw entry = 0x%04X, want DeviceInvalidOffset", codes[2])
+	}
+
+	// Phase 2: OnReadSymbol serves handle entries; the raw entry stays on
+	// the default (OnRead is unset).
+	ss.OnReadSymbol = func(sym server.Symbol, buf []byte) ads.ErrorCode {
+		binary.LittleEndian.PutUint32(buf, 0xBEEF)
+		return ads.NoError
+	}
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 2, rwPayload(ads.IgrpSumRead,
+		uint32(len(entries)), uint32(4*len(entries)+9), sum.MarshalReadHeaders(entries))))
+	codes, data, err = sum.ParseReadResponse(body[8:], len(entries), sizes)
+	if err != nil {
+		t.Fatalf("parse sum response: %v", err)
+	}
+	if codes[1] != ads.NoError || binary.LittleEndian.Uint32(data[1]) != 0xBEEF {
+		t.Errorf("handle entry = 0x%04X / % X, want NoError / BEEF", codes[1], data[1])
+	}
+	if codes[2] != ads.DeviceInvalidOffset {
+		t.Errorf("raw entry = 0x%04X, want DeviceInvalidOffset", codes[2])
+	}
+
+	// Phase 3: OnRead serves raw-address entries.
+	ss.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
+		binary.LittleEndian.PutUint32(buf, 0xCAFE)
+		return ads.NoError
+	}
+	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3, rwPayload(ads.IgrpSumRead,
+		uint32(len(entries)), uint32(4*len(entries)+9), sum.MarshalReadHeaders(entries))))
+	codes, data, err = sum.ParseReadResponse(body[8:], len(entries), sizes)
+	if err != nil {
+		t.Fatalf("parse sum response: %v", err)
+	}
+	if codes[2] != ads.NoError || binary.LittleEndian.Uint32(data[2]) != 0xCAFE {
+		t.Errorf("raw entry = 0x%04X / % X, want NoError / CAFE", codes[2], data[2])
+	}
+}
+
+// TestSumWriteEntryBranches covers the handler selection of sumWriteEntry:
+// the RPC branch, the OnWriteSymbol branch, the raw-address fallback and the
+// no-handler defaults.
+func TestSumWriteEntryBranches(t *testing.T) {
+	ss := newTestSymbolicServer(t, "SumTest")
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.n", IndexGroup: 1, IndexOffset: 1,
+		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
+	})
+	ss.AddRpcMethod("MAIN", "M_Echo", func(readBuf, writeData []byte) ads.ErrorCode {
+		if len(readBuf) > 0 {
+			readBuf[0] = 42
+		}
+		return ads.NoError
+	})
+
+	hn := resolveHandle(t, ss, "MAIN.n")
+	hm := resolveHandle(t, ss, "MAIN#M_Echo")
+
+	entries := []sum.WriteEntry{
+		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hm, Data: []byte{7}}, // RPC method
+		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hn, Data: le32(9)},   // handle entry
+		{IndexGroup: 1, IndexOffset: 1, Data: le32(11)},                          // raw address
+	}
+	payload := func() []byte {
+		return rwPayload(ads.IgrpSumWrite, uint32(len(entries)), 0, sum.BuildWritePayload(entries))
+	}
+	parse := func(_ *ams.Header, body []byte) []ads.ErrorCode {
+		codes, err := sum.ParseWriteResults(body[8:], len(entries))
+		if err != nil {
+			t.Fatalf("parse sum response: %v", err)
+		}
+		return codes
+	}
+
+	// Phase 1: no handlers — the RPC entry still succeeds; the handle and
+	// raw entries hit the no-handler defaults.
+	codes := parse(handleSym(t, ss, buildReq(ads.CmdReadWrite, 1, payload())))
+	if codes[0] != ads.NoError {
+		t.Errorf("RPC entry = 0x%04X, want NoError", codes[0])
+	}
+	if codes[1] != ads.DeviceInvalidOffset {
+		t.Errorf("handle entry = 0x%04X, want DeviceInvalidOffset", codes[1])
+	}
+	if codes[2] != ads.DeviceInvalidOffset {
+		t.Errorf("raw entry = 0x%04X, want DeviceInvalidOffset", codes[2])
+	}
+
+	// Phase 2: OnWriteSymbol serves handle entries; the raw entry stays on
+	// the default (OnWrite is unset).
+	var symWrites []string
+	ss.OnWriteSymbol = func(sym server.Symbol, data []byte) ads.ErrorCode {
+		symWrites = append(symWrites, sym.Name)
+		return ads.NoError
+	}
+	codes = parse(handleSym(t, ss, buildReq(ads.CmdReadWrite, 2, payload())))
+	if codes[1] != ads.NoError || len(symWrites) != 1 || symWrites[0] != "MAIN.n" {
+		t.Errorf("handle entry = 0x%04X / %v, want NoError for MAIN.n", codes[1], symWrites)
+	}
+	if codes[2] != ads.DeviceInvalidOffset {
+		t.Errorf("raw entry = 0x%04X, want DeviceInvalidOffset", codes[2])
+	}
+
+	// Phase 3: OnWrite serves raw-address entries.
+	ss.OnWrite = func(indexGroup, indexOffset uint32, data []byte) ads.ErrorCode {
+		return ads.NoError
+	}
+	codes = parse(handleSym(t, ss, buildReq(ads.CmdReadWrite, 3, payload())))
+	if codes[2] != ads.NoError {
+		t.Errorf("raw entry = 0x%04X, want NoError", codes[2])
 	}
 }

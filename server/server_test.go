@@ -581,3 +581,12 @@ func TestHandlePacketReadWrite(t *testing.T) {
 		}
 	})
 }
+
+// TestServerClose covers Close: it tears the connection down and is safe to
+// call repeatedly. (Logging after the close is silently dropped by the
+// logger, so later tests of this binary keep running.)
+func TestServerClose(t *testing.T) {
+	srv := newTestServer(t, "CloseTest")
+	srv.Close()
+	srv.Close() // idempotent: the connection is already gone
+}

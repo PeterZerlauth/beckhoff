@@ -150,6 +150,48 @@ func TestRouterDiscoveryIgnoresOtherServices(t *testing.T) {
 	}
 }
 
+func TestRouterDiscoveryMalformedRequest(t *testing.T) {
+	_, netid, port := startDiscoveryRouter(t)
+
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer pc.Close()
+	dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+
+	// A garbage datagram fails unmarshalling and must not kill the loop:
+	// a ServerInfo request right after it still gets answered (loopback
+	// UDP from one socket keeps the delivery order).
+	if _, err := pc.WriteTo([]byte{0xDE, 0xAD, 0xBE, 0xEF}, dst); err != nil {
+		t.Fatalf("write garbage: %v", err)
+	}
+
+	req := &udisco.Message{InvokeID: 43, ServiceID: udisco.ServiceServerInfo}
+	data, err := udisco.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if _, err := pc.WriteTo(data, dst); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+
+	_ = pc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 4096)
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read response after garbage: %v", err)
+	}
+	resp, err := udisco.Unmarshal(buf[:n])
+	if err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.InvokeID != req.InvokeID || resp.Address.NetID != netid {
+		t.Errorf("response = (invoke %d, %v), want (%d, %v)",
+			resp.InvokeID, resp.Address.NetID, req.InvokeID, netid)
+	}
+}
+
 func TestRouterDiscoveryBindFailureKeepsRouterUp(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
