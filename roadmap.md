@@ -14,9 +14,10 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 1. **Client feature gaps** (see below) — mostly independent; typed access
    needs the data-type upload first.
-2. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
-   on the landed AMS/UDP discovery (`ams/udisco`); Secure ADS route keys are
-   available (TLS landed).
+2. **AdsUtil — Linux route-manager tool** (see below) — CLI + imgui-style
+   GUI; builds on the landed AMS/UDP discovery (`ams/udisco`); Secure ADS
+   route keys are available (TLS landed). Wireframe done, lives in
+   `adsutility/`.
 
 ### P3 — hardening & cleanup
 
@@ -150,10 +151,12 @@ audited against the repo (2026-12-15):
 * **Badge** — optional: add the pkg.go.dev badge to the README once the
   module resolves on the proxy (depends on the semver tags above).
 
-## Linux route-manager tool (CLI + GUI)
+## AdsUtil — Linux route-manager tool (CLI + GUI)
 
-**Status: planned.** A Linux-native AMS route manager — the equivalent of the
-TwinCAT XAE **Add Route** dialog
+**Status: wireframe done, implementation not started** — the screen layout
+mirrors the official dialog in [`adsutility/WIREFRAME.md`](adsutility/WIREFRAME.md)
+(see also [`adsutility/README.md`](adsutility/README.md)). A Linux-native
+AMS route manager — the equivalent of the TwinCAT XAE **Add Route** dialog
 ([Infosys](https://infosys.beckhoff.com/content/1033/tc3_system/5211773067.html))
 — for managing AMS routes without the Windows engineering stack. Two
 frontends sharing one core:
@@ -185,8 +188,8 @@ frontends sharing one core:
 * **Secure ADS** — certificate / PSK route setup; TLS landed (see
   router/README.md), PSK is deferred.
 
-**Placement:** a `cmd/` tool (or small standalone module) in this repo,
-importing the `router`/`client`/`ams` packages — no new library surface.
+**Placement:** the `adsutility/` directory in this repo, binary `adsutil` —
+imports the `router`/`client`/`ams` packages, no new library surface.
 
 ## Housekeeping
 
