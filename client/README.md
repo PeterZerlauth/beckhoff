@@ -359,6 +359,12 @@ instead of as an error. Batches larger than one ADS packet travel as several
 sum requests. Wire format and server side:
 [specs/README.md](../specs/README.md) §6.
 
+The batch path is gated by the client's access capabilities (the official
+`AccessCapabilities` enum): `SetAccessCapabilities` turns the
+`AccessSumCommandRead`/`AccessSumCommandWrite` flags off to force individual
+accesses — the same fallback a server rejection triggers. The default keeps
+every path active (`AccessDefault`).
+
 Symbols held in a map work too — `SumReadMap` / `SumWriteMap` batch by
 sorted key and return the per-symbol results keyed by the same keys:
 

@@ -65,11 +65,6 @@ expose the router's own status and push router notifications to the client.
 The Go *router* package exists, but a Go *client* cannot query router state or
 subscribe to router notifications.
 
-### Server capabilities
-
-**Status: missing.** Official `Capabilities` / `AccessCapabilities` report
-what the target supports (notification modes, data types, …). No Go equivalent.
-
 ### Symbol-server access
 
 **Status: missing.** Official `SymbolServer` (`ISymbolServer`) gives a client

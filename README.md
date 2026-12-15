@@ -234,6 +234,8 @@ route lookup (router):
 | client `BenchmarkSymbolRead` | ~2,820 | cached `Symbol` handle read |
 | client `BenchmarkClientReadValueByInfo` | ~2,880 | direct-address value read |
 | client `BenchmarkResurrectReapply` | ~24,500 | re-applying 8 notification registrations |
+| client `BenchmarkSumReadBatch` | ~3,900 | 8-symbol sum-command batch (one round trip) |
+| client `BenchmarkSumReadIndividualFallback` | ~22,700 | same batch with the sum gate off (8 reads) |
 | server `BenchmarkHandlePacketRead` | ~25 | packet dispatch + OnRead + framing |
 | server `BenchmarkHandlePacketConcurrent` | ~84 | same, concurrent load |
 | server `BenchmarkSymbolValueRead` | ~26 | symbol value read path |

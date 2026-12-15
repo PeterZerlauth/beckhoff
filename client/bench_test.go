@@ -291,3 +291,41 @@ func BenchmarkResurrectReapply(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkSumReadBatch measures the sum-command batch path: 8 symbols in a
+// single request (the symbol handles are pre-cached by newSumSymbols, so
+// every iteration is exactly one round trip).
+func BenchmarkSumReadBatch(b *testing.B) {
+	c, peer := newPipeClientBench(b)
+	startReader(c)
+	startBenchResponder(b, peer)
+
+	symbols := newSumSymbols("MAIN.a", "MAIN.b", "MAIN.c", "MAIN.d",
+		"MAIN.e", "MAIN.f", "MAIN.g", "MAIN.h")
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.SumRead(symbols...); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkSumReadIndividualFallback measures the same batch with the
+// sum-command read capability off: 8 individual reads instead of one.
+func BenchmarkSumReadIndividualFallback(b *testing.B) {
+	c, peer := newPipeClientBench(b)
+	startReader(c)
+	startBenchResponder(b, peer)
+	c.SetAccessCapabilities(AccessDefault &^ AccessSumCommandRead)
+
+	symbols := newSumSymbols("MAIN.a", "MAIN.b", "MAIN.c", "MAIN.d",
+		"MAIN.e", "MAIN.f", "MAIN.g", "MAIN.h")
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.SumRead(symbols...); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

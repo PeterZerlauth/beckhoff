@@ -28,10 +28,12 @@ type SumResult struct {
 
 // SumRead reads the values of the given symbols in a single batch request
 // (ADSIGRP_SUMUP_READ), falling back to individual reads when the server
-// rejects the sum command. values[i] corresponds to symbols[i]; a returned
-// error means the batch never completed (a transport failure or a server
-// error that is not a sum-command rejection) — per-entry failures are
-// reported in the result instead.
+// rejects the sum command. The batch is attempted only while the client's
+// AccessSumCommandRead capability is set (see SetAccessCapabilities);
+// otherwise the entries are read individually. values[i] corresponds to
+// symbols[i]; a returned error means the batch never completed (a transport
+// failure or a server error that is not a sum-command rejection) —
+// per-entry failures are reported in the result instead.
 //
 // Symbol handles are resolved through the symbols' cached handles (see
 // Symbol.Read); a symbol table that changes mid-batch leaves the affected
@@ -77,8 +79,11 @@ func (c *Client) SumRead(symbols ...*Symbol) (*SumResult, error) {
 
 // SumWrite writes values[i] to symbols[i] in a single batch request
 // (ADSIGRP_SUMUP_WRITE), falling back to individual writes when the server
-// rejects the sum command. A returned error means the batch never completed;
-// per-entry failures are reported in the result instead.
+// rejects the sum command. The batch is attempted only while the client's
+// AccessSumCommandWrite capability is set (see SetAccessCapabilities);
+// otherwise the entries are written individually. A returned error means the
+// batch never completed; per-entry failures are reported in the result
+// instead.
 func (c *Client) SumWrite(symbols []*Symbol, values [][]byte) (*SumResult, error) {
 	if len(symbols) != len(values) {
 		return nil, errors.New("ads client: SumWrite: symbol and value count mismatch")
@@ -216,48 +221,51 @@ func (c *Client) sumHandles(symbols []*Symbol) ([]uint32, error) {
 // sumReadChunk reads one chunk of the batch and folds the per-entry results
 // into result at offset start.
 func (c *Client) sumReadChunk(handles []uint32, sizes []int, result *SumResult, start int) error {
-	entries := make([]sum.ReadEntry, len(handles))
-	for i, h := range handles {
-		entries[i] = sum.ReadEntry{
-			IndexGroup:  ads.IgrpSymValueByHandle,
-			IndexOffset: h,
-			Length:      sizes[i],
+	// The sum-command capability gate: without AccessSumCommandRead the
+	// batch is never attempted and the entries are read individually.
+	if c.Capabilities()&AccessSumCommandRead != 0 {
+		entries := make([]sum.ReadEntry, len(handles))
+		for i, h := range handles {
+			entries[i] = sum.ReadEntry{
+				IndexGroup:  ads.IgrpSymValueByHandle,
+				IndexOffset: h,
+				Length:      sizes[i],
+			}
 		}
-	}
+		readLen := 4*len(handles) + int(sumSizes(sizes, 0, len(sizes)))
+		readBuf := make([]byte, readLen)
 
-	readLen := 4*len(handles) + int(sumSizes(sizes, 0, len(sizes)))
-	readBuf := make([]byte, readLen)
-
-	err := c.ReadWrite(ads.IgrpSumRead, uint32(len(handles)), readBuf, sum.MarshalReadHeaders(entries))
-	if err != nil {
+		err := c.ReadWrite(ads.IgrpSumRead, uint32(len(handles)), readBuf, sum.MarshalReadHeaders(entries))
+		if err == nil {
+			codes, data, perr := sum.ParseReadResponse(readBuf, len(handles), sizes)
+			if perr != nil {
+				return fmt.Errorf("ads sumread: %w", perr)
+			}
+			copy(result.Errors[start:], codes)
+			for i, d := range data {
+				if codes[i] == ads.NoError {
+					result.Data[start+i] = d
+				}
+			}
+			return nil
+		}
 		if !sumRejected(err) {
 			return err
 		}
 		// The server rejected the sum command: read the entries
 		// individually.
-		for i, h := range handles {
-			buf := make([]byte, sizes[i])
-			if rerr := c.ReadByHandle(h, buf); rerr != nil {
-				var se *StatusError
-				if !errors.As(rerr, &se) {
-					return rerr
-				}
-				result.Errors[start+i] = se.Code
-			} else {
-				result.Data[start+i] = buf
-			}
-		}
-		return nil
 	}
 
-	codes, data, perr := sum.ParseReadResponse(readBuf, len(handles), sizes)
-	if perr != nil {
-		return fmt.Errorf("ads sumread: %w", perr)
-	}
-	copy(result.Errors[start:], codes)
-	for i, d := range data {
-		if codes[i] == ads.NoError {
-			result.Data[start+i] = d
+	for i, h := range handles {
+		buf := make([]byte, sizes[i])
+		if rerr := c.ReadByHandle(h, buf); rerr != nil {
+			var se *StatusError
+			if !errors.As(rerr, &se) {
+				return rerr
+			}
+			result.Errors[start+i] = se.Code
+		} else {
+			result.Data[start+i] = buf
 		}
 	}
 	return nil
@@ -266,42 +274,46 @@ func (c *Client) sumReadChunk(handles []uint32, sizes []int, result *SumResult, 
 // sumWriteChunk writes one chunk of the batch and folds the per-entry
 // results into result at offset start.
 func (c *Client) sumWriteChunk(handles []uint32, values [][]byte, result *SumResult, start int) error {
-	entries := make([]sum.WriteEntry, len(handles))
-	for i, h := range handles {
-		entries[i] = sum.WriteEntry{
-			IndexGroup:  ads.IgrpSymValueByHandle,
-			IndexOffset: h,
-			Data:        values[i],
+	// The sum-command capability gate: without AccessSumCommandWrite the
+	// batch is never attempted and the entries are written individually.
+	if c.Capabilities()&AccessSumCommandWrite != 0 {
+		entries := make([]sum.WriteEntry, len(handles))
+		for i, h := range handles {
+			entries[i] = sum.WriteEntry{
+				IndexGroup:  ads.IgrpSymValueByHandle,
+				IndexOffset: h,
+				Data:        values[i],
+			}
 		}
-	}
 
-	// The sum-write response carries one result code per entry.
-	readBuf := make([]byte, 4*len(handles))
+		// The sum-write response carries one result code per entry.
+		readBuf := make([]byte, 4*len(handles))
 
-	err := c.ReadWrite(ads.IgrpSumWrite, uint32(len(handles)), readBuf, sum.BuildWritePayload(entries))
-	if err != nil {
+		err := c.ReadWrite(ads.IgrpSumWrite, uint32(len(handles)), readBuf, sum.BuildWritePayload(entries))
+		if err == nil {
+			codes, perr := sum.ParseWriteResults(readBuf, len(handles))
+			if perr != nil {
+				return fmt.Errorf("ads sumwrite: %w", perr)
+			}
+			copy(result.Errors[start:], codes)
+			return nil
+		}
 		if !sumRejected(err) {
 			return err
 		}
 		// The server rejected the sum command: write the entries
 		// individually.
-		for i, h := range handles {
-			if werr := c.WriteByHandle(h, values[i]); werr != nil {
-				var se *StatusError
-				if !errors.As(werr, &se) {
-					return werr
-				}
-				result.Errors[start+i] = se.Code
-			}
-		}
-		return nil
 	}
 
-	codes, perr := sum.ParseWriteResults(readBuf, len(handles))
-	if perr != nil {
-		return fmt.Errorf("ads sumwrite: %w", perr)
+	for i, h := range handles {
+		if werr := c.WriteByHandle(h, values[i]); werr != nil {
+			var se *StatusError
+			if !errors.As(werr, &se) {
+				return werr
+			}
+			result.Errors[start+i] = se.Code
+		}
 	}
-	copy(result.Errors[start:], codes)
 	return nil
 }
 

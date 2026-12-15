@@ -80,6 +80,10 @@ type Client struct {
 	timeout    time.Duration
 	invokeID   uint32
 
+	// accessCaps holds the access-capability gates (see
+	// AccessCapabilities); guarded by mu.
+	accessCaps AccessCapabilities
+
 	// inflightMu guards the single in-flight request; the reader goroutine
 	// routes responses to it.
 	inflightMu sync.Mutex
@@ -166,6 +170,7 @@ func NewClient() *Client {
 	return &Client{
 		localNetId:   ams.NetId{127, 0, 0, 1, 1, 1},
 		timeout:      defaultTimeout,
+		accessCaps:   AccessDefault,
 		notifs:       make(map[uint32]*notification),
 		notifSymbols: make(map[uint32]uint32),
 		symbolCache:  make(map[string]uint32),

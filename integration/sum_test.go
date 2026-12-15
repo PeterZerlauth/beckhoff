@@ -90,3 +90,48 @@ func TestSumCommandsEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+// TestSumCapabilityGateEndToEnd verifies the sum-command capability gate
+// over the full stack: with both gates off, SumWrite/SumRead fall back to
+// individual accesses and still produce correct results.
+func TestSumCapabilityGateEndToEnd(t *testing.T) {
+	startRouter(t)
+	startSymbolicServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+	c.SetAccessCapabilities(client.AccessNone) // no sum paths at all
+
+	symValue, err := c.NewSymbol("MAIN.nValue")
+	if err != nil {
+		t.Fatalf("NewSymbol(MAIN.nValue): %v", err)
+	}
+	symCounter, err := c.NewSymbol("MAIN.nCounter")
+	if err != nil {
+		t.Fatalf("NewSymbol(MAIN.nCounter): %v", err)
+	}
+
+	// The write goes through as individual writes.
+	res, err := c.SumWrite([]*client.Symbol{symCounter},
+		[][]byte{binary.LittleEndian.AppendUint32(nil, 0x12345678)})
+	if err != nil {
+		t.Fatalf("SumWrite: %v", err)
+	}
+	if res.Result != ads.NoError {
+		t.Fatalf("SumWrite result = 0x%04X, want NoError (errors: %v)", res.Result, res.Errors)
+	}
+
+	// The read goes through as individual reads.
+	res, err = c.SumRead(symValue, symCounter)
+	if err != nil {
+		t.Fatalf("SumRead: %v", err)
+	}
+	if res.Result != ads.NoError {
+		t.Fatalf("SumRead result = 0x%04X, want NoError (errors: %v)", res.Result, res.Errors)
+	}
+	if got := binary.LittleEndian.Uint16(res.Data[0]); got != 42 {
+		t.Errorf("MAIN.nValue = %d, want 42", got)
+	}
+	if got := binary.LittleEndian.Uint32(res.Data[1]); got != 0x12345678 {
+		t.Errorf("MAIN.nCounter = 0x%08X, want 0x12345678", got)
+	}
+}
