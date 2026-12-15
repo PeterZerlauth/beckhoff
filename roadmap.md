@@ -15,8 +15,11 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 1. **Inbound IP-match adoption** (see below) — **done**: official-router →
    Go-router links are adopted by source IP; unit + end-to-end tests cover
    match, no-match and first-wins.
-2. **Official-router compatibility scenarios** (see below) — proves the link
-   end-to-end in `interop/`; depends on 1.
+2. **Official-router compatibility scenarios** (see below) — the
+   compatibility path is **proven empirically** against the official 7.0.453
+   router (bidirectional data flow over an ip-match-adopted link); remaining
+   work: codify the scenarios into `interop/` and add an official-peer
+   (hello-less) mode. Depends on 1.
 
 ### P1 — security
 
@@ -34,8 +37,10 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 7. **Simultaneous-dial convergence race** (see below) — production fix for
    the documented test workaround.
-8. **TestCustomRouterPort bind flake** (see below) — retry-on-bind.
-9. **README benchmark table** — add the router-forward reference number.
+8. ~~**TestCustomRouterPort bind flake**~~ — fixed (bind retry,
+   `TestStartRetriesBindOnAddressInUse`).
+9. ~~**README benchmark table**~~ — done (`BenchmarkRouterForward`,
+   ~750 ns/op).
 10. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
     B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
     when a feature batch lands.
@@ -67,24 +72,61 @@ against an existing hello-adopted route, loopback unaffected), plus an
 end-to-end case with two Go routers where the link is established by
 inbound data frame rather than hello. *(Shipped: the three unit tests above
 plus a first-frame routing check; the two-router variant is covered by the
-interop scenarios below.)*
+interoperability scenarios below — and the adoption was proven live against
+the official 7.0.453 router in the compatibility experiment.)*
 
 ### Official-router compatibility scenarios
 
-**Status: not implemented.** Extend the `interop/` harness with scenarios
-that put the official router in the middle:
+**Status: in progress — compatibility path proven empirically.** A
+same-machine experiment drove the official 7.0.453 `AmsTcpIpRouter` against
+the Go router and server (official binds its remote port on the active LAN
+IP only, Go on a loopback alias):
 
-* official client → official router → Go server (link via IP-match adoption
-  on the Go side);
-* Go client → Go router → official router → official server (verifies the
-  official router's behavior toward an unsolicited `0x1005` hello — if it
-  rejects the connection, gate the hello per-connection in config);
-* Go router ↔ official router link establishment and data flow both ways.
+* **Official C# client → official router → Go router → Go server:** the
+  official router lazily dials the configured Go route; the Go router adopts
+  the inbound link **via IP match** (`Remote router connected … via=ip-match`
+  in the Go log); read returns the correct value and the write round-trips —
+  the full chain works.
+* **Go client → Go router → official router → C# server:** reads flow back
+  over the same adopted link — TCP is bidirectional, so the official-initiated
+  connection carries traffic in both directions.
+* **Hello tolerance:** the `0x1005` Go router hello sent as the first frame to
+  the official router **closes the connection** (raw-socket probe). The hello
+  is a Go↔Go extension the official stack does not know — official peers must
+  not receive it.
 
-Secure-vs-official stays out of scope: the official TcpRouter package has no
-TLS support, so only plain-compat can be verified there; Go↔Go secure links
-remain covered by the Go test suite. Document this limitation in
-`router/README.md`.
+**Findings that shape the codified scenarios:**
+
+* **One router per PC.** The official router binds its external `tcpPort` on
+  *all* active IPs (`IPResolver.GetActiveIPs2()` — not configurable), so an
+  official router and a Go router cannot meaningfully share a host: the
+  production topology is an official↔Go link **across two machines**.
+  Same-machine coexistence is allowed **for tests only**, via a loopback-alias
+  bind (`127.0.0.2`) that is not in the official's active-IP list — this is a
+  test accommodation, to be commented as such in the interop tests.
+* **One route per NetId.** The official's dynamic route table is keyed by
+  NetId (`TryAddRoute`) — the same NetId cannot be configured twice (e.g. one
+  route for dialing and one for adopting the inbound side).
+* **No handshake from the official side.** Inbound adoption is purely
+  source-IP based (`CanCommunicate` route match) — exactly what the Go
+  IP-match adoption implements. The official router *handles* received
+  `PortConnect` frames but never sends them itself; client registrations
+  arrive as ordinary data frames.
+
+**Remaining work:**
+
+* Codify the working topology into `interop/` as scenarios (official client
+  ↔ official router ↔ Go server; Go client ↔ Go router ↔ official router),
+  with the test-only same-machine constraint commented in the test.
+* Add an **official-peer (hello-less) mode** for remote connections that
+  point at official routers: suppress the `0x1005` hello (per-remote config
+  flag), since the official stack closes the connection on it. The hello
+  stays the default for Go↔Go links. The Go-initiated dial direction then
+  relies on the official's route match / the official's own dial for
+  adoption — verify in the codified scenarios.
+* Document the secure-vs-official limitation in `router/README.md`: the
+  official TcpRouter package has no TLS endpoint, so only plain-compat can
+  be verified there; Go↔Go secure links remain covered by the Go test suite.
 
 ## Secure remote connections (TLS)
 
