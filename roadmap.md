@@ -10,85 +10,34 @@ the Go packages against the official 7.0.453 C# stack.
 
 Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
-### P0 — official-stack compatibility
-
-1. **Codify official-router compatibility scenarios into `interop/`** (see
-   below) — the compatibility path is proven against the official 7.0.453
-   router (bidirectional data flow over an ip-match-adopted link) and the
-   hello-less `OfficialPeer` mode is implemented; the remaining work is
-   turning the proven topology into interop tests.
-
 ### P1 — security
 
-2. **TLS transport on router-to-router links** (see below) — completes the
-   secure-remote-connections batch; independent of P0.
+1. **TLS transport on router-to-router links** (see below) — completes the
+   secure-remote-connections batch.
 
 ### P2 — features
 
-3. **AMS/UDP broadcast discovery** (see below) — independent.
-4. **Sum Commands — batch symbol read/write** (see below) — independent.
-5. **Client feature gaps** (see below) — mostly independent; typed access
+2. **AMS/UDP broadcast discovery** (see below) — independent.
+3. **Sum Commands — batch symbol read/write** (see below) — independent.
+4. **Client feature gaps** (see below) — mostly independent; typed access
    needs the data-type upload first.
-6. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
-   on 3 (broadcast search) and 2 (Secure ADS keys).
+5. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
+   on 2 (broadcast search) and 1 (Secure ADS keys).
 
 ### P3 — hardening & cleanup
 
-7. **Simultaneous-dial convergence race** (see below) — production fix for
+6. **Simultaneous-dial convergence race** (see below) — production fix for
    the documented test workaround.
-8. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
+7. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
    B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
    when a feature batch lands.
-9. **pkg.go.dev readiness** (see below) — valid semver tags, package
+8. **pkg.go.dev readiness** (see below) — valid semver tags, package
    comments, stability story, README badge.
-
-## Official-stack compatibility
-
-### Official-router compatibility scenarios
-
-**Status: in progress — compatibility path proven empirically.** A
-same-machine experiment drove the official 7.0.453 `AmsTcpIpRouter` against
-the Go router and server (official binds its remote port on the active LAN
-IP only, Go on a loopback alias):
-
-* **Official C# client → official router → Go router → Go server:** the
-  official router lazily dials the configured Go route; the Go router adopts
-  the inbound link **via IP match** (`Remote router connected … via=ip-match`
-  in the Go log); read returns the correct value and the write round-trips —
-  the full chain works.
-* **Go client → Go router → official router → C# server:** reads flow back
-  over the same adopted link — TCP is bidirectional, so the official-initiated
-  connection carries traffic in both directions.
-* **Hello tolerance:** the `0x1005` Go router hello sent as the first frame to
-  the official router **closes the connection** (raw-socket probe). The hello
-  is a Go↔Go extension the official stack does not know — official peers must
-  not receive it.
-
-**Findings that shape the codified scenarios:**
-
-* **One router per PC.** The official router binds its external `tcpPort` on
-  *all* active IPs (`IPResolver.GetActiveIPs2()` — not configurable), so an
-  official router and a Go router cannot meaningfully share a host: the
-  production topology is an official↔Go link **across two machines**.
-  Same-machine coexistence is allowed **for tests only**, via a loopback-alias
-  bind (`127.0.0.2`) that is not in the official's active-IP list — this is a
-  test accommodation, to be commented as such in the interop tests.
-* **One route per NetId.** The official's dynamic route table is keyed by
-  NetId (`TryAddRoute`) — the same NetId cannot be configured twice (e.g. one
-  route for dialing and one for adopting the inbound side).
-* **No handshake from the official side.** Inbound adoption is purely
-  source-IP based (`CanCommunicate` route match) — exactly what the Go
-  IP-match adoption implements. The official router *handles* received
-  `PortConnect` frames but never sends them itself; client registrations
-  arrive as ordinary data frames.
-
-**Remaining work:**
-
-* Codify the working topology into `interop/` as scenarios (official client
-  ↔ official router ↔ Go server; Go client ↔ Go router ↔ official router),
-  with the test-only same-machine constraint commented in the test.
-  **In progress:** the official-router C# host is staged under
-  `interop/csharp/OfficialRouter/`; the Go test driver comes next.
+9. **Coverage hardening** — `go test -cover` across the library packages
+   (measured 2026-12-15): client 98.5%, symbol 98.6%, ams 97.8%, server
+   97.7%, ads 97.3%, logger 100%, router 93.6%. The router is the weakest
+   package and its only sub-80% function is `adoptRemoteByIP` (73.7%) —
+   add branch tests for the address-parsing and non-TCPAddr paths.
 
 ## Secure remote connections (TLS)
 
@@ -269,9 +218,9 @@ audited against the repo (2026-12-15):
   retagged.
 * **Stable version** — **decision needed.** Projects at v0 are documented as
   experimental; breaking changes are only guaranteed from major v1 on.
-  Decide the stability story: target **v1.0.0** once the official-stack
-  compatibility work (P0) and the TLS batch land, or keep the module at v0
-  and say so in the README.
+  Decide the stability story: target **v1.0.0** once the TLS batch and the
+  remaining P2 features land, or keep the module at v0 and say so in the
+  README.
 * **Documentation** — **partial.** Only `client` and `symbol` carry a
   `// Package` godoc comment; `ads`, `ams`, `logger`, `router` and `server`
   do not. pkg.go.dev indexes the first sentence of the package comment and
