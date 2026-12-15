@@ -26,8 +26,9 @@ reach the Go server.
   * ADS device notifications (on-change and cyclic), pushed in the official
     TwinCAT 3 notification-stamp format
   * Named symbol access via `SymbolicServer` (handle-by-name,
-    value-by-handle, symbol-table upload, symbol-version watch, symbol-path
-    device notifications — served by the symbol callbacks when set)
+    value-by-handle, symbol-table upload, data type table, symbol-version
+    watch, symbol-path device notifications — served by the symbol
+    callbacks or the value attached to the symbol record)
   * RPC method calls (`AddRpcMethod`): PLC methods (`TcRpcEnable`) addressed
     by the official `instance#method` access path, served through the
     symbol machinery
@@ -44,7 +45,8 @@ reach the Go server.
     write control, plus raw and string "any" helpers
   * Device notifications with typed delivery
   * Symbol discovery, read/write by name, typed value reads, symbol-version
-    watch
+    watch; data type upload with a loader-style cache (`UploadDataTypes`,
+    `Symbols()`/`DataTypes()`)
   * RPC method invocation (`InvokeRpcMethod`): the official
     `AdsClient.InvokeRpcMethod` flow — `instance#method` access path,
     Read/Write command on the method's value handle
@@ -96,6 +98,10 @@ mapping.
   is installed.
 * [`examples/`](examples/): three runnable programs — router, server and
   client — plus the single-process root demo described above.
+* [`adsutility/`](adsutility/README.md): AdsUtil — a Linux-native AMS route
+  manager (scriptable CLI + immediate-mode GUI), the equivalent of the
+  TwinCAT XAE **Add Route** dialog; wireframe done, implementation planned
+  (see [`roadmap.md`](roadmap.md)).
 * Per-package READMEs: [`client/`](client/README.md),
   [`server/`](server/README.md), [`router/`](router/README.md).
 
@@ -118,27 +124,29 @@ the compatibility floor honest.
 Windows errno handling. CI runs the full test suite natively on Linux and on
 `windows-latest`; `docker build -f Dockerfile.windows-test .` adds a
 cross-compilation gate for `windows/amd64` and `windows/arm64` (build, vet,
-test-binary compilation) for environments without a Windows host.
+test-binary compilation) for environments without a Windows host. The suite
+is 667 test cases (419 top-level tests + 248 subtests) across 11 packages —
+unit, wire-level, end-to-end integration and cross-stack interop — all
+passing under `-race`.
 
 ## Known limitations
 
-* **No data-type upload**: symbol-table upload
-  (`ADSIGRP_SYM_UPLOAD`/`UPLOADINFO`) is implemented, so clients and official
-  tooling can enumerate a server's symbols, and symbol download
-  (`ADSIGRP_SYM_DOWNLOAD`, client → server) fills a table from records — but
-  data *type* definitions (struct members, arrays, enums;
-  `ADSIGRP_SYM_DT_UPLOAD`) are not exchanged. The download payload is a
-  Go-stack convention (the upload format mirrored back): the official stack
-  exposes no download API, so it migrates tables between Go servers rather
-  than interoperating with TwinCAT tooling.
-* **No ADS type system**: symbols are flat name → address records. Structs,
-  arrays and enums are not described to clients (their values come back as
-  opaque raw bytes), and nested instance paths (`MAIN.myStruct.name`,
+* **No ADS type system**: symbols are flat name → address records. The data
+  type table *is* exchanged (`ADSIGRP_SYM_DT_UPLOAD`, struct members, arrays
+  and enums; clients browse it with `UploadDataTypes` / `DataTypes()`), but
+  nothing marshals typed values from it yet — values come back as opaque raw
+  bytes, and nested instance paths (`MAIN.myStruct.name`,
   `MAIN.myArray[0]`) cannot be addressed. RPC method calls
   (`InvokeRpcMethod` / `AddRpcMethod`) work at the raw-byte level — the
   official access path (`instance#method`) and wire command are implemented,
   but the parameter layout is application-defined until the type system
   lands.
+* **Symbol download is a Go convention**: the symbol-table upload
+  (`ADSIGRP_SYM_UPLOAD`/`UPLOADINFO`) works with official tooling, but the
+  reverse direction (`ADSIGRP_SYM_DOWNLOAD`, client → server, the upload
+  format mirrored back) has no official counterpart — the official stack
+  exposes no download API, so it migrates tables between Go servers rather
+  than interoperating with TwinCAT tooling.
 * **ADS router for standalone operation on linux** is experimental.
 * **Notification delivery jitter (client)**: under cyclic push load the Go
   client shows ~0.4 ms inter-arrival jitter at 100 Hz (~0.13 ms at 1 kHz),
@@ -156,13 +164,12 @@ Contributions are welcome and appreciated — especially since this is an experi
 ### Ways to contribute
 
 - Improve protocol compatibility with TwinCAT ADS: the ADS type system
-  (data-type upload, struct/array/enum description, nested instance paths)
-  is the biggest open gap — RPC method invocation works at the raw-byte
-  level and would benefit from typed marshalling once the type system
-  lands — see Known limitations
+  (typed marshalling from the uploaded data types, nested instance paths) is
+  the biggest open gap — the data type table is exchanged
+  (`ADSIGRP_SYM_DT_UPLOAD`), but values still come back as raw bytes and RPC
+  method invocation works at the raw-byte level — see Known limitations
 - Harden the experimental Linux/standalone AMS router toward production use
-- Implement the remaining symbol features: symbol download (client → server)
-  and SUMUP reads
+- Implement the AdsUtil route manager (wireframe done, see `adsutility/`)
 - Extend client-side tooling for testing
 - Validate interop against TwinCAT XAE and the official C# stack, and add
   wire-level tests for anything new the validation uncovers
@@ -228,21 +235,25 @@ route lookup (router):
 
 | Benchmark | ns/op | Measures |
 |---|---|---|
-| client `BenchmarkClientRead` | ~2,950 | single-round-trip read floor |
-| client `BenchmarkClientReadByName` | ~2,980 | by-name read with cached handle |
-| client `BenchmarkClientReadValueByName` | ~5,940 | type-info + value read by name |
-| client `BenchmarkSymbolRead` | ~2,820 | cached `Symbol` handle read |
-| client `BenchmarkClientReadValueByInfo` | ~2,880 | direct-address value read |
+| client `BenchmarkClientRead` | ~3,120 | single-round-trip read floor |
+| client `BenchmarkClientReadByName` | ~3,160 | by-name read with cached handle |
+| client `BenchmarkClientReadValueByName` | ~6,420 | type-info + value read by name |
+| client `BenchmarkSymbolRead` | ~2,920 | cached `Symbol` handle read |
+| client `BenchmarkClientReadValueByInfo` | ~2,890 | direct-address value read |
+| client `BenchmarkStateNotificationDispatch` | ~55 | state-notification handler dispatch |
 | client `BenchmarkResurrectReapply` | ~24,500 | re-applying 8 notification registrations |
-| client `BenchmarkSumReadBatch` | ~3,900 | 8-symbol sum-command batch (one round trip) |
-| client `BenchmarkSumReadIndividualFallback` | ~22,700 | same batch with the sum gate off (8 reads) |
-| server `BenchmarkHandlePacketRead` | ~25 | packet dispatch + OnRead + framing |
-| server `BenchmarkHandlePacketConcurrent` | ~84 | same, concurrent load |
-| server `BenchmarkSymbolValueRead` | ~26 | symbol value read path |
-| server `BenchmarkSymbolValueWrite` | ~26 | symbol value write path |
-| server `BenchmarkSymbolValueReadWrite` | ~27 | symbol read-write path |
-| server `BenchmarkNotifyPush` | ~1,290 | notification push to a subscriber |
-| router `BenchmarkRouterForward` | ~750 | per-packet forwarding hot path (route lookup + hand-off) |
+| client `BenchmarkSumReadBatch` | ~3,530 | 8-symbol sum-command batch (one round trip) |
+| client `BenchmarkSumReadIndividualFallback` | ~23,500 | same batch with the sum gate off (8 reads) |
+| client `BenchmarkClientUploadDataTypes` | ~6,740 | symbol-loader upload flow (info record + type blob) |
+| server `BenchmarkHandlePacketRead` | ~33 | packet dispatch + OnRead + framing |
+| server `BenchmarkHandlePacketConcurrent` | ~95 | same, concurrent load |
+| server `BenchmarkSymbolValueRead` | ~33 | symbol value read path |
+| server `BenchmarkSymbolValueWrite` | ~32 | symbol value write path |
+| server `BenchmarkSymbolValueReadWrite` | ~33 | symbol read-write path |
+| server `BenchmarkNotifyPush` | ~1,630 | notification push to a subscriber |
+| server `BenchmarkStateNotifyPush` | ~1,560 | state-change notification push |
+| server `BenchmarkSymbolDataTypeUpload` | ~4,700 | data type stream build + copy (20 struct types) |
+| router `BenchmarkRouterForward` | ~780 | per-packet forwarding hot path (route lookup + hand-off) |
 
 ## License
 
