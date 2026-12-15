@@ -97,11 +97,12 @@ mapping.
   ADS stack. They run as part of `go test ./...` and skip when no .NET SDK
   is installed.
 * [`examples/`](examples/): three runnable programs — router, server and
-  client — plus the single-process root demo described above.
+  client — plus the AdsUtil route manager (CLI and GUI) and the
+  single-process root demo described above.
 * [`adsutility/`](adsutility/README.md): AdsUtil — a Linux-native AMS route
   manager (scriptable CLI + immediate-mode GUI), the equivalent of the
-  TwinCAT XAE **Add Route** dialog; wireframe done, implementation planned
-  (see [`roadmap.md`](roadmap.md)).
+  TwinCAT XAE **Add Route** dialog; CLI and GUI app shipped (see
+  [`roadmap.md`](roadmap.md)).
 * Per-package READMEs: [`client/`](client/README.md),
   [`server/`](server/README.md), [`router/`](router/README.md).
 
@@ -169,7 +170,8 @@ Contributions are welcome and appreciated — especially since this is an experi
   (`ADSIGRP_SYM_DT_UPLOAD`), but values still come back as raw bytes and RPC
   method invocation works at the raw-byte level — see Known limitations
 - Harden the experimental Linux/standalone AMS router toward production use
-- Implement the AdsUtil route manager (wireframe done, see `adsutility/`)
+- Implement the AdsUtil Secure ADS route configuration (CLI and GUI app
+  shipped, see `adsutility/`)
 - Extend client-side tooling for testing
 - Validate interop against TwinCAT XAE and the official C# stack, and add
   wire-level tests for anything new the validation uncovers

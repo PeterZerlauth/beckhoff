@@ -12,15 +12,16 @@ Two frontends share one core:
   `discover`, `list`, `add`, `edit`, `remove` and `probe` over the shared
   core (route files, AMS/UDP discovery, TCP probes). Scriptable: plain
   tab-separated output, exit codes, flags before positional arguments.
-* **GUI** — the immediate-mode toolkit core is shipped in [`gui/`](gui/),
-  in the spirit of the [RAD Debugger](https://github.com/EpicGames/raddebugger)
-  (hand-rolled draw/UI/font layers, dark theme, panel layout, typeset in
+* **GUI** — shipped as [`examples/adsutilgui/`](../examples/adsutilgui/) on
+  the immediate-mode toolkit in [`gui/`](gui/), in the spirit of the
+  [RAD Debugger](https://github.com/EpicGames/raddebugger) (hand-rolled
+  draw/UI/font layers, dark theme, panel layout, typeset in
   [JetBrains Mono](https://www.jetbrains.com/lp/mono/), SIL Open Font
   License — bundled). **Minimal dependencies** are a hard requirement,
   matching the RAD Debugger footprint: no cgo-heavy framework, no webview —
-  one pure-Go font dependency and Xlib via cgo. The route-manager app
-  itself (state layer, route form, wiring to the core) is the open work;
-  the layout is specified in [WIREFRAME.md](WIREFRAME.md).
+  one pure-Go font dependency and Xlib via cgo. The app renders the layout
+  of [WIREFRAME.md](WIREFRAME.md): target list with broadcast/single-host
+  search and status refresh, route add/edit form, advanced settings.
 
 ## Core (`adsutility` package)
 
@@ -59,10 +60,11 @@ OFL license text included).
 ## Placement
 
 Core and GUI toolkit live in `adsutility/`; the CLI builds as
-`examples/adsutil`. No new library surface beyond the package itself.
+`examples/adsutil` and the GUI app as `examples/adsutilgui`. No new library
+surface beyond the package itself.
 
 ## Status
 
-CLI shipped; GUI toolkit core shipped; the GUI app (state layer + route
-form per WIREFRAME.md) is open work. Tracked in the repository
+CLI and GUI app shipped; Secure ADS route configuration in the route editor
+is the open work. Tracked in the repository
 [roadmap](../roadmap.md).

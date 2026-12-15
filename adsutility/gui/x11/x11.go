@@ -12,6 +12,7 @@ package x11
 #include <X11/keysym.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 
 // cgo represents C unions as opaque byte arrays, so every XEvent field read
 // goes through these accessors.
@@ -43,6 +44,21 @@ static void adsutil_set_title(Display *dpy, Window win, const char *title) {
 	XChangeProperty(dpy, win, netWmName, utf8, 8, PropModeReplace,
 		(const unsigned char *)title, (int)strlen(title));
 }
+
+static int adsutil_events_pending(Display *dpy) { return XPending(dpy); }
+
+// adsutil_wait_event waits up to timeoutMs milliseconds for an event;
+// it returns the select() result (0 on timeout).
+static int adsutil_wait_event(Display *dpy, int timeoutMs) {
+	fd_set readfds;
+	FD_ZERO(&readfds);
+	int fd = ConnectionNumber(dpy);
+	FD_SET(fd, &readfds);
+	struct timeval timeout;
+	timeout.tv_sec = timeoutMs / 1000;
+	timeout.tv_usec = (timeoutMs % 1000) * 1000;
+	return select(fd + 1, &readfds, NULL, NULL, &timeout);
+}
 */
 import "C"
 
@@ -56,7 +72,11 @@ import (
 // Run opens a window of the given size, renders the UI through draw for
 // every frame and feeds input until the window closes. The pixel buffer is
 // copied into C memory each frame (XImage keeps the pointer past the call).
-func Run(title string, width, height int, draw func(*gui.Frame)) error {
+// draw returns false when the UI asks to quit (the app's Close button).
+// When ticking is non-nil and returns true, the backend redraws about 30
+// times per second — while a background operation runs — instead of
+// waiting for input events.
+func Run(title string, width, height int, draw func(*gui.Frame) bool, ticking func() bool) error {
 	display := C.XOpenDisplay(nil)
 	if display == nil {
 		return errors.New("x11: cannot open display")
@@ -138,38 +158,40 @@ func Run(title string, width, height int, draw func(*gui.Frame)) error {
 	var input gui.Input
 	mouseDown := false
 	dirty := true
-	for {
-		var event C.XEvent
-		C.XNextEvent(display, &event)
-		switch int(C.adsutil_event_type(&event)) {
+	var runErr error
+
+	// handle processes one event; it reports whether the app should quit.
+	handle := func(event *C.XEvent) bool {
+		switch int(C.adsutil_event_type(event)) {
 		case C.Expose:
 			dirty = true
 		case C.ConfigureNotify:
-			newWidth := int(C.adsutil_configure_width(&event))
-			newHeight := int(C.adsutil_configure_height(&event))
+			newWidth := int(C.adsutil_configure_width(event))
+			newHeight := int(C.adsutil_configure_height(event))
 			if newWidth > 0 && newHeight > 0 && (newWidth != width || newHeight != height) {
 				width, height = newWidth, newHeight
 				// XDestroyImage frees the old pixel buffer with the image.
 				C.adsutil_destroy_image(ximg)
 				ximg, err = newImage(width, height)
 				if err != nil {
-					return err
+					runErr = err
+					return true
 				}
 				frame = gui.NewFrame(width, height, font, gui.DarkTheme())
 				dirty = true
 			}
 		case C.ClientMessage:
-			if C.adsutil_client_message_type(&event) == C.ulong(deleteAtom) &&
-				C.adsutil_client_data0(&event) == C.long(deleteAtom) {
-				return nil
+			if C.adsutil_client_message_type(event) == C.ulong(deleteAtom) &&
+				C.adsutil_client_data0(event) == C.long(deleteAtom) {
+				return true
 			}
 		case C.KeyPress:
-			if key, ok := translateKey(&event); ok {
+			if key, ok := translateKey(event); ok {
 				input.Keys = append(input.Keys, key)
 				dirty = true
 			}
 		case C.ButtonPress:
-			switch C.adsutil_button(&event) {
+			switch C.adsutil_button(event) {
 			case 1:
 				mouseDown = true
 				input.MousePressed = true
@@ -181,7 +203,7 @@ func Run(title string, width, height int, draw func(*gui.Frame)) error {
 			input.MouseDown = mouseDown
 			dirty = true
 		case C.ButtonRelease:
-			if C.adsutil_button(&event) == 1 {
+			if C.adsutil_button(event) == 1 {
 				mouseDown = false
 				input.MouseReleased = true
 			}
@@ -189,20 +211,54 @@ func Run(title string, width, height int, draw func(*gui.Frame)) error {
 			dirty = true
 		case C.MotionNotify:
 			input.Mouse = gui.Point{
-				X: int(C.adsutil_motion_x(&event)),
-				Y: int(C.adsutil_motion_y(&event)),
+				X: int(C.adsutil_motion_x(event)),
+				Y: int(C.adsutil_motion_y(event)),
 			}
 			dirty = true
 		case C.DestroyNotify:
-			return nil
+			return true
 		}
+		return false
+	}
 
+	for {
+		if C.adsutil_events_pending(display) > 0 {
+			var event C.XEvent
+			C.XNextEvent(display, &event)
+			if handle(&event) {
+				return runErr
+			}
+			continue
+		}
+		if ticking != nil && ticking() {
+			// An operation runs: wait for input or redraw on the tick.
+			if C.adsutil_wait_event(display, 33) == 0 {
+				dirty = true
+			} else {
+				var event C.XEvent
+				C.XNextEvent(display, &event)
+				if handle(&event) {
+					return runErr
+				}
+				dirty = true
+			}
+		} else {
+			// Idle: block until the next event.
+			var event C.XEvent
+			C.XNextEvent(display, &event)
+			if handle(&event) {
+				return runErr
+			}
+			dirty = true
+		}
 		if !dirty {
 			continue
 		}
 		dirty = false
 		frame.BeginFrame(input)
-		draw(frame)
+		if !draw(frame) {
+			return nil
+		}
 		copy(unsafe.Slice((*uint32)(buffer), width*height), frame.Pixels())
 		C.XPutImage(display, window, gc, ximg, 0, 0, 0, 0, C.uint(width), C.uint(height))
 		input.MousePressed = false

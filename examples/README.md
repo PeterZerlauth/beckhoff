@@ -1,7 +1,8 @@
 # Examples
 
 Three runnable programs, one per stack component, plus the AdsUtil route
-manager. Start the first three in this order, each in its own terminal:
+manager (command line and GUI). Start the first three in this order, each in
+its own terminal:
 
 1. **router** — the AMS router, from the bundled `settings.json`:
 
@@ -47,6 +48,18 @@ manager. Start the first three in this order, each in its own terminal:
 
    Flags precede positional arguments; every command writes tab-separated
    lines and exits non-zero on failure, so it composes in scripts.
+
+5. **adsutilgui** — the graphical face of AdsUtil (Linux, X11): a dark,
+   immediate-mode window over the same core — broadcast search, single-host
+   search, status refresh, the route table and a route form with advanced
+   settings, written to the router's `settings.json`:
+
+   ```sh
+   go run ./examples/adsutilgui -file settings.json
+   ```
+
+   Built on the hand-rolled UI layer in [adsutility/gui](../adsutility/gui/)
+   (no toolkit, JetBrains Mono); needs X11 headers to build.
 
 The repository root additionally ships a single-process demo that runs
 router + server together (`go run .`). See the [repository

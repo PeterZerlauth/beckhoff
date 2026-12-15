@@ -13,19 +13,17 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 ### P2 — features
 
 1. **Client feature gaps** (see below).
-2. **AdsUtil GUI app** (see below) — wire the shipped immediate-mode GUI
-   core to the route/discovery core; the CLI face already ships.
 
 ### P3 — hardening & cleanup
 
-3. **Simultaneous-dial convergence race** (see below) — production fix for
+2. **Simultaneous-dial convergence race** (see below) — production fix for
    the documented test workaround.
-4. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
+3. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
    B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
    when a feature batch lands.
-5. **pkg.go.dev readiness** (see below) — valid semver tags, package
+4. **pkg.go.dev readiness** (see below) — valid semver tags, package
    comments, stability story, README badge.
-6. **Coverage hardening** — `go test -cover` across the library packages
+5. **Coverage hardening** — `go test -cover` across the library packages
    (measured 2026-12-15, after the data-type batch): client 98.6%, server
    98.6%, symbol 87.8%, sum 98.4%, ams 97.8%, ads 97.3%, logger 100%,
    router 91.5%, adsutility 84.8%. The data type codec moved symbol down
@@ -138,22 +136,23 @@ audited against the repo (2026-12-15):
 * **Badge** — optional: add the pkg.go.dev badge to the README once the
   module resolves on the proxy (depends on the semver tags above).
 
-## AdsUtil — Linux route-manager tool (GUI app)
+## AdsUtil — Linux route-manager tool (Secure ADS route setup)
 
-**Status: CLI shipped (`examples/adsutil/`); GUI toolkit core shipped
+**Status: CLI shipped (`examples/adsutil/`); GUI toolkit shipped
 (`adsutility/gui/` — hand-rolled immediate-mode layer in the spirit of the
 RAD Debugger: framebuffer + primitives, widget set, JetBrains Mono font
-atlas, dark theme, raw X11 backend, minimal dependencies); the GUI app
-itself is not built yet.** Remaining:
+atlas, dark theme, raw X11 backend, minimal dependencies); GUI app shipped
+(`examples/adsutilgui/` — target list with broadcast/single-host search and
+status refresh, route add/edit form with advanced settings, written to the
+router's `settings.json`; built on the toolkit core, tested headless).**
+Remaining:
 
-* **GUI app** — wire the toolkit core to the shared route/discovery/probe
-  core per [`adsutility/WIREFRAME.md`](adsutility/WIREFRAME.md) (see also
-  [`adsutility/README.md`](adsutility/README.md)): target list with
-  Broadcast Search, route add/edit form, advanced settings, status
-  refresh; binary `adsutil`.
 * **Secure ADS route setup** — certificate / PSK route configuration in
   the route editor (the router's TLS support is documented in
   router/README.md); PSK is deferred.
+* **Login credentials** — the wireframe's post-Add-Route user/password
+  dialog has no counterpart in the official TcpRouter schema (the router
+  keeps credentials outside the route file); deferred with it.
 * Deferred from the wireframe (no counterpart in the official TcpRouter
   schema): route kinds (project / static / temporary) and virtual AmsNetId
   (NAT).
