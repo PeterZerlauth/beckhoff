@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/logger"
 	"github.com/PeterZerlauth/beckhoff/server"
+	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
 // BenchmarkHandlePacketRead measures the server-side read hot path in
@@ -345,5 +347,39 @@ func BenchmarkStateNotifyPush(b *testing.B) {
 			ds = 1
 		}
 		srv.SetDeviceState(ds)
+	}
+}
+
+// BenchmarkSymbolDataTypeUpload measures the data type upload path: a CmdRead
+// on ADSIGRP_SYM_DT_UPLOAD, which builds the type stream from the registered
+// entries and copies a slice of it out.
+func BenchmarkSymbolDataTypeUpload(b *testing.B) {
+	logger.GetLogger(b.TempDir(), 7)
+	ss := server.NewSymbolicServer(25000, "BenchDT")
+	for i := range 20 {
+		ss.AddDataType(&symbol.DataTypeEntry{
+			EntryName:  fmt.Sprintf("ST_TYPE%02d", i),
+			TypeName:   fmt.Sprintf("ST_TYPE%02d", i),
+			BaseTypeID: ads.DtBigType, Size: 16, Flags: symbol.DataTypeFlagDataType,
+			SubItems: []*symbol.DataTypeEntry{
+				{EntryName: "A", TypeName: "INT", BaseTypeID: ads.DtInt16, Size: 2, Offset: 0},
+				{EntryName: "B", TypeName: "DINT", BaseTypeID: ads.DtInt32, Size: 4, Offset: 16},
+			},
+		})
+	}
+
+	payload := make([]byte, 12)
+	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymDtUpload)
+	binary.LittleEndian.PutUint32(payload[4:8], 0)
+	binary.LittleEndian.PutUint32(payload[8:12], ams.MaxPacketSize)
+	req := buildReq(ads.CmdRead, 8, payload)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		resp, err := ss.HandlePacket(req)
+		if err != nil {
+			b.Fatal(err)
+		}
+		ams.PutBuffer(resp)
 	}
 }

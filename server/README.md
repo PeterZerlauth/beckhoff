@@ -270,14 +270,49 @@ Write **and Read/Write**, plus AddDeviceNotification — the subscription
 official clients register for symbol paths), `ADSIGRP_SYM_RELEASEHND` (which
 tears down notifications registered on the handle), `ADSIGRP_SYM_UPLOADINFO`,
 `ADSIGRP_SYM_UPLOAD` (the symbol-table upload official tooling uses to browse
-a server), `ADSIGRP_SYM_DOWNLOAD` (the reverse: a client writes a table —
-the upload format mirrored back — and the server fills its symbol table with
-it, a Go-stack convention for migrating tables between Go servers),
-`ADSIGRP_SYM_INFOBYNAMEEX` and `ADSIGRP_SYM_VERSION`. The symbol
+a server), `ADSIGRP_SYM_UPLOADINFO2` and `ADSIGRP_SYM_DT_UPLOAD` (the data
+type table — see below), `ADSIGRP_SYM_DOWNLOAD` (the reverse: a client writes
+a table — the upload format mirrored back — and the server fills its symbol
+table with it, a Go-stack convention for migrating tables between Go
+servers), `ADSIGRP_SYM_INFOBYNAMEEX` and `ADSIGRP_SYM_VERSION`. The symbol
 version is a one-byte counter bumped by every symbol-table change
 (`AddSymbol`/`RemoveSymbol`/`ClearSymbols`); the on-change notification
 official clients register on it at connect (their
 `RegisterSymbolVersionChanged`) fires with the new value.
+
+Alternatively, attach the value to the symbol record itself — no callbacks
+needed: reads on the symbol handle are served from `Symbol.Value`, and
+writes land in place (the slice aliases the backing array, so a caller
+holding it sees every write; a read longer than the value is zero-padded, a
+write larger than it fails):
+
+```go
+srv.AddSymbol(server.Symbol{
+    Name: "MAIN.nValue", Size: 2, DataType: ads.DtInt16, Type: "INT",
+    Value: []byte{42, 0}, // handle-based reads serve the value from here
+})
+```
+
+Symbol callbacks (`OnReadSymbol`/`OnWriteSymbol`/`OnReadWriteSymbol`) still
+take precedence; the attached value beats the `OnRead`/`OnWrite` at the
+symbol's address. Device notifications registered on a symbol handle sample
+the attached value when no symbol callback is set.
+
+Data types — the struct/array/enum descriptions typed clients browse — are
+registered with `AddDataType` and served over `ADSIGRP_SYM_DT_UPLOAD`,
+advertised through the version-3 upload info record (`UploadDataTypes` on
+the client reads them):
+
+```go
+srv.AddDataType(&symbol.DataTypeEntry{
+    EntryName: "ST_POINT", TypeName: "ST_POINT", BaseTypeID: ads.DtBigType,
+    Size: 8, Flags: symbol.DataTypeFlagDataType,
+    SubItems: []*symbol.DataTypeEntry{
+        {EntryName: "X", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4},
+        {EntryName: "Y", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 32},
+    },
+})
+```
 
 Symbol names are matched exactly (case-sensitive). A plain `Server` does not
 serve symbol commands; use `SymbolicServer` when you need name-based access.

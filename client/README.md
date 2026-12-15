@@ -207,6 +207,15 @@ symbols, err := c.UploadSymbols()          // []SymbolInfo for every symbol
 // format mirrored back; same-name entries are replaced).
 err = c.DownloadSymbols(symbols)
 
+// Download the server's data type table (ADSIGRP_SYM_DT_UPLOAD) — struct,
+// array and enum descriptions, chunked with the official entry-resume
+// offsets for blocks too large for one read — and the loader-style cache:
+// after an upload, Symbols()/DataTypes() serve the lists without another
+// round trip (the symbol-loader pattern).
+dataTypes, err := c.UploadDataTypes() // []*symbol.DataTypeEntry
+symbols = c.Symbols()                 // cached from UploadSymbols
+dataTypes = c.DataTypes()             // cached from UploadDataTypes
+
 // Resolve metadata.
 info, err := c.SymbolInfoByName("MAIN.nCounter")
 

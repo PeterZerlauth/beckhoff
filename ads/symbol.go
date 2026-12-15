@@ -64,3 +64,11 @@ const (
 // precedes the NUL-terminated name, type and comment strings (record layout
 // in specs/README.md §5).
 const SymbolEntryHeaderSize = 30
+
+// Flag bits of the version-3 ADSIGRP_SYM_UPLOADINFO2 (0xF00F) record — the
+// official SymbolUploadFlags.
+const (
+	UploadInfoFlagIs64BitPlatform   uint32 = 1
+	UploadInfoFlagIncludesBaseTypes uint32 = 2
+	UploadInfoFlagUtf8StringData    uint32 = 4
+)

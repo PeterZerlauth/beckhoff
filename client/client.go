@@ -84,6 +84,13 @@ type Client struct {
 	// AccessCapabilities); guarded by mu.
 	accessCaps AccessCapabilities
 
+	// cachedSymbols and cachedDataTypes hold the results of the last
+	// UploadSymbols/UploadDataTypes call (the symbol-loader pattern):
+	// Symbols()/DataTypes() return them without another round trip.
+	// Guarded by mu.
+	cachedSymbols   []SymbolInfo
+	cachedDataTypes []*symbol.DataTypeEntry
+
 	// inflightMu guards the single in-flight request; the reader goroutine
 	// routes responses to it.
 	inflightMu sync.Mutex
@@ -458,6 +465,14 @@ func (c *Client) ClientAddress() ams.Address {
 
 // Read reads len(buf) bytes from the device at indexGroup/indexOffset.
 func (c *Client) Read(indexGroup, indexOffset uint32, buf []byte) error {
+	_, err := c.readInto(indexGroup, indexOffset, buf)
+	return err
+}
+
+// readInto reads indexGroup/indexOffset into buf and returns the number of
+// data bytes the response carried; buf is filled with the response, short
+// reads leave the tail untouched.
+func (c *Client) readInto(indexGroup, indexOffset uint32, buf []byte) (int, error) {
 	payload := make([]byte, 12)
 	binary.LittleEndian.PutUint32(payload[0:4], indexGroup)
 	binary.LittleEndian.PutUint32(payload[4:8], indexOffset)
@@ -465,19 +480,19 @@ func (c *Client) Read(indexGroup, indexOffset uint32, buf []byte) error {
 
 	resp, err := c.do("read", ads.CmdRead, payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := statusFrom("read", resp); err != nil {
-		return err
+		return 0, err
 	}
 
 	// Response body: err(4) + length(4) + data.
 	n, err := dataFrom("read", resp, len(buf))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	copy(buf, resp[8:8+n])
-	return nil
+	return n, nil
 }
 
 // Write writes data to the device at indexGroup/indexOffset.

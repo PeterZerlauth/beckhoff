@@ -1,6 +1,8 @@
 // Package symbol contains the shared building blocks of ADS named-symbol
-// access: the symbol metadata record, the AdsSymbolEntry wire codec, and the
-// symbol-name wire encoding. The client and server packages are built on it.
+// access: the symbol metadata record, the AdsSymbolEntry wire codec, the
+// symbol-name wire encoding, the primitive data type table and the
+// ADSIGRP_SYM_DT_UPLOAD data type codec. The client and server packages are
+// built on it.
 package symbol
 
 import (

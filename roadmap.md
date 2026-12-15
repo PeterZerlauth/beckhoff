@@ -46,17 +46,24 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### Data-type upload / type system
 
-**Status: missing (tracked as B5 in the ads repo).** `ReadDataType` and
-`ADSIGRP_SYM_DT_UPLOAD` (`0xF00E`, constant present in `ads`, unused) return
-struct/array/enum type descriptions. Go symbols are flat name→address records
-today; values come back as raw bytes. Prerequisite for meaningful typed
-access and bulk subscriptions.
+**Data-type upload: done.** The server serves struct/array/enum type
+descriptions via `ADSIGRP_SYM_DT_UPLOAD` (`0xF00E`) and advertises them
+through the version-3 `ADSIGRP_SYM_UPLOADINFO2` (`0xF00F`) record; the client
+downloads them with `UploadDataTypes`, chunked with the official
+entry-resume offsets for blocks too large for one read. The loader-style
+accessors `Symbols()`/`DataTypes()` serve the cached lists after an upload —
+the symbol-loader pattern (upload once, browse without round trips).
+
+**Type system: missing (tracked as B5 in the ads repo).** Typed marshalling
+from the uploaded type descriptions is not built yet: Go symbols are flat
+name→address records today; values come back as raw bytes. Prerequisite for
+meaningful typed access and bulk subscriptions.
 
 ### Typed value read/write
 
 **Status: missing.** Official `ReadValue<T>` / `WriteValue<T>` marshal to and
 from .NET types. Go `ReadValue` returns raw `any` (bytes); there is no typed
-codec. Depends on the data-type upload above.
+codec. Depends on the type system above (the data-type upload is done).
 
 ### Router state and router notifications
 
@@ -70,7 +77,8 @@ subscribe to router notifications.
 **Status: missing.** Official `SymbolServer` (`ISymbolServer`) gives a client
 a view of the target's symbol server (symbol upload, data types, device
 info). The Go client has individual upload calls (`UploadSymbols`,
-`UploadInfo`) but no `SymbolServer` abstraction.
+`UploadDataTypes`, `SymbolUploadInfo`) and the cached `Symbols()`/
+`DataTypes()` lists, but no `SymbolServer` abstraction.
 
 ### Typed device notifications
 

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/binary"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,10 @@ type SymbolicServer struct {
 	symbols          map[string]*Symbol
 	symHandles       map[uint32]*Symbol
 	nextSymbolHandle uint32
+
+	// dataTypes is the data type table served by
+	// ADSIGRP_SYM_DT_UPLOAD (0xF00E); guarded by symMu.
+	dataTypes []*symbol.DataTypeEntry
 
 	// rpcHandlers maps an RPC-method symbol to its handler, registered by
 	// AddRpcMethod under the "instance#method" name. rpcMu is a leaf lock:
@@ -167,11 +172,17 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 				// ADSIGRP_SYM_UPLOADINFO: symbol-table summary.
 				return ss.handleSymbolUploadInfo(header), true
 			case ads.IgrpSymUploadInfo2:
-				// ADSIGRP_SYM_UPLOADINFO2: not implemented. Reject with
-				// DeviceServiceNotSupported — the code official clients'
-				// ReadWithFallback treats as "fall back to version 1".
-				// Any other code would abort CreateVariableHandle.
-				return buildReadResponse(header, ads.DeviceServiceNotSupported, nil), true
+				// ADSIGRP_SYM_UPLOADINFO2: the version-3 symbol/data
+				// type upload summary.
+				return ss.handleSymbolUploadInfo2(header), true
+			case ads.IgrpSymDtUpload:
+				// ADSIGRP_SYM_DT_UPLOAD: the data type blob;
+				// indexOffset is a byte offset into it, and the
+				// 0x80000000 bit switches to entry resume (the
+				// chunked upload path).
+				return ss.handleSymbolDataTypeUpload(header,
+					binary.LittleEndian.Uint32(req[4:8]),
+					binary.LittleEndian.Uint32(req[8:12])), true
 			case ads.IgrpSymUpload:
 				// ADSIGRP_SYM_UPLOAD: symbol-table blob; indexOffset is a
 				// byte offset into it, so clients may read in chunks.
@@ -338,6 +349,71 @@ func (ss *SymbolicServer) handleSymbolUpload(header *ams.Header, offset, length 
 		end = uint64(len(blob))
 	}
 	return buildReadResponse(header, ads.NoError, blob[int(offset):int(end)])
+}
+
+// handleSymbolUploadInfo2 implements ADSIGRP_SYM_UPLOADINFO2 (0xF00F): the
+// version-3 AdsSymbolUploadInfo record — the symbol and data type counts with
+// their blob sizes, the dynamic-symbol counters (all zero: this server has
+// none), the string encoding and the upload flags. Official clients detect
+// the record version from the response length (64 bytes = version 3) and
+// read the data type blob it advertises.
+func (ss *SymbolicServer) handleSymbolUploadInfo2(header *ams.Header) []byte {
+	syms := ss.Symbols()
+	symBlob := symbol.BuildEntries(syms)
+	dataTypes := ss.DataTypes()
+	dtBlob := symbol.BuildDataTypeEntries(dataTypes)
+
+	var data [64]byte
+	binary.LittleEndian.PutUint32(data[0:4], uint32(len(syms)))
+	binary.LittleEndian.PutUint32(data[4:8], uint32(len(symBlob)))
+	binary.LittleEndian.PutUint32(data[8:12], uint32(len(dataTypes)))
+	binary.LittleEndian.PutUint32(data[12:16], uint32(len(dtBlob)))
+	// Offsets 16..28 stay zero: no dynamic symbols.
+	// Offset 28: the encoding code page — 0, the symbol names are UTF-8
+	// (advertised in the flags below).
+	// Offset 32: the upload flags.
+	flags := uint32(ads.UploadInfoFlagUtf8StringData)
+	if strconv.IntSize == 64 {
+		flags |= ads.UploadInfoFlagIs64BitPlatform
+	}
+	binary.LittleEndian.PutUint32(data[32:36], flags)
+	// Offsets 36..64: the reserved words stay zero.
+	return buildReadResponse(header, ads.NoError, data[:])
+}
+
+// handleSymbolDataTypeUpload implements ADSIGRP_SYM_DT_UPLOAD (0xF00E): the
+// data type stream — the encoded entries of the registered data types.
+// indexOffset is a byte offset into the blob; a read past the end returns the
+// remaining bytes (short read). The 0x80000000 bit switches the offset to an
+// entry count — the resume point of the chunked upload: the read starts after
+// that many entries, how official clients walk a blob too large for one
+// packet.
+func (ss *SymbolicServer) handleSymbolDataTypeUpload(header *ams.Header, offset, length uint32) []byte {
+	if length > ams.MaxPacketSize {
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
+	}
+
+	blob := symbol.BuildDataTypeEntries(ss.DataTypes())
+
+	var start int
+	if offset&0x80000000 != 0 {
+		// Entry resume: skip the entries already delivered.
+		off, ok := symbol.StreamOffsetAfterEntries(blob, offset&0x7FFFFFFF)
+		if !ok {
+			return buildReadResponse(header, ads.DeviceInvalidOffset, nil)
+		}
+		start = off
+	} else if uint64(offset) > uint64(len(blob)) {
+		return buildReadResponse(header, ads.DeviceInvalidOffset, nil)
+	} else {
+		start = int(offset)
+	}
+
+	end := start + int(length)
+	if end > len(blob) || end < start {
+		end = len(blob)
+	}
+	return buildReadResponse(header, ads.NoError, blob[start:end])
 }
 
 // handleSymbolDownload implements ADSIGRP_SYM_DOWNLOAD (0xF00A): it fills
@@ -669,6 +745,36 @@ func (ss *SymbolicServer) AddSymbol(sym Symbol) {
 	ss.symMu.Unlock()
 
 	ss.bumpSymbolVersion()
+}
+
+// DataTypes returns a snapshot of the registered data types, in registration
+// order.
+func (ss *SymbolicServer) DataTypes() []*symbol.DataTypeEntry {
+	ss.symMu.Lock()
+	defer ss.symMu.Unlock()
+
+	return append([]*symbol.DataTypeEntry(nil), ss.dataTypes...)
+}
+
+// AddDataType registers a data type entry, served by
+// ADSIGRP_SYM_DT_UPLOAD (0xF00E) and advertised by
+// ADSIGRP_SYM_UPLOADINFO2 (0xF00F). Registering an entry replaces an earlier
+// one with the same name, so re-uploading the same table stays idempotent.
+func (ss *SymbolicServer) AddDataType(entry *symbol.DataTypeEntry) {
+	if entry == nil {
+		return
+	}
+
+	ss.symMu.Lock()
+	for i, existing := range ss.dataTypes {
+		if existing.EntryName == entry.EntryName {
+			ss.dataTypes[i] = entry
+			ss.symMu.Unlock()
+			return
+		}
+	}
+	ss.dataTypes = append(ss.dataTypes, entry)
+	ss.symMu.Unlock()
 }
 
 // RpcMethodHandler serves an RPC (PLC method) call, addressed by its access

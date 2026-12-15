@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"net"
@@ -864,20 +865,162 @@ func TestSymbolicServerSymbolUpload(t *testing.T) {
 	}
 }
 
-// TestSymbolicServerUploadInfo2Rejected verifies the rejection path for the
-// 2nd-version symbol upload info (ADSIGRP_SYM_UPLOADINFO2, 0xF00F). This server
-// does not implement it. It must answer DeviceServiceNotSupported, the code
-// official clients' ReadWithFallback treats as "fall back to version 1".
-// Answering with any other error would abort the official clients'
-// CreateVariableHandle instead of letting it fall back to 0xF00C.
-func TestSymbolicServerUploadInfo2Rejected(t *testing.T) {
+// TestSymbolicServerUploadInfo2 verifies the version-3 symbol/data type
+// upload info record (ADSIGRP_SYM_UPLOADINFO2, 0xF00F): counts and blob
+// sizes of the symbol and data type tables, zero dynamic-symbol counters and
+// the UTF-8/64-bit flags. Official clients detect the record version from
+// the response length.
+func TestSymbolicServerUploadInfo2(t *testing.T) {
 	ss := newTestSymbolicServer(t, "Test")
+	ss.AddSymbol(server.Symbol{
+		Name: "MAIN.value", IndexGroup: 1000, IndexOffset: 1,
+		Size: 2, DataType: ads.DtInt16, Type: "INT",
+	})
+	ss.AddDataType(&symbol.DataTypeEntry{
+		EntryName: "ST_POINT", TypeName: "ST_POINT", BaseTypeID: ads.DtBigType,
+		Size: 8, Flags: symbol.DataTypeFlagDataType,
+	})
 
 	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
-		rPayload(ads.IgrpSymUploadInfo2, 0, 12)))
-	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceServiceNotSupported {
-		t.Errorf("uploadinfo2 result = 0x%04X, want DeviceServiceNotSupported", uint32(code))
+		rPayload(ads.IgrpSymUploadInfo2, 0, 64)))
+	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+		t.Fatalf("uploadinfo2 result = 0x%04X, want NoError", uint32(code))
 	}
+	data := body[8:]
+	if len(data) != 64 {
+		t.Fatalf("record length = %d, want 64 (version 3)", len(data))
+	}
+	le32 := func(off int) uint32 { return binary.LittleEndian.Uint32(data[off : off+4]) }
+	if got := le32(0); got != 1 {
+		t.Errorf("symbol count = %d, want 1", got)
+	}
+	if got := le32(4); got == 0 {
+		t.Error("symbol block size = 0, want the built blob size")
+	}
+	if got := le32(8); got != 1 {
+		t.Errorf("data type count = %d, want 1", got)
+	}
+	if got := le32(12); got == 0 {
+		t.Error("data type block size = 0, want the built blob size")
+	}
+	for _, off := range []int{16, 20, 24} {
+		if got := le32(off); got != 0 {
+			t.Errorf("dynamic counter at %d = %d, want 0", off, got)
+		}
+	}
+	if got := le32(32); got&ads.UploadInfoFlagUtf8StringData == 0 {
+		t.Errorf("flags = %#08X, want the UTF-8 flag", got)
+	}
+	if got := le32(32); got&ads.UploadInfoFlagIncludesBaseTypes != 0 {
+		t.Errorf("flags = %#08X, want no base-types flag", got)
+	}
+}
+
+// TestSymbolicServerDataTypeUpload verifies the data type stream (0xF00E):
+// a full read, a short read past the end, an oversized length, the entry
+// resume offset of the chunked path and the empty table.
+func TestSymbolicServerDataTypeUpload(t *testing.T) {
+	ss := newTestSymbolicServer(t, "Test")
+	first := &symbol.DataTypeEntry{
+		EntryName: "ST_POINT", TypeName: "ST_POINT", BaseTypeID: ads.DtBigType,
+		Size: 8, Flags: symbol.DataTypeFlagDataType,
+	}
+	second := &symbol.DataTypeEntry{
+		EntryName: "INT", TypeName: "INT", BaseTypeID: ads.DtInt16,
+		Size: 2, Flags: symbol.DataTypeFlagDataType,
+	}
+	ss.AddDataType(first)
+	ss.AddDataType(second)
+
+	blob := symbol.BuildDataTypeEntries([]*symbol.DataTypeEntry{first, second})
+
+	t.Run("FullRead", func(t *testing.T) {
+		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 1,
+			rPayload(ads.IgrpSymDtUpload, 0, ams.MaxPacketSize)))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+			t.Fatalf("result = 0x%04X, want NoError", uint32(code))
+		}
+		if got := body[8:]; !bytes.Equal(got, blob) {
+			t.Errorf("blob = %d bytes, want %d", len(got), len(blob))
+		}
+	})
+
+	t.Run("ShortReadPastEnd", func(t *testing.T) {
+		// A read starting inside the blob returns the remaining bytes.
+		mid := len(blob) - 4
+		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 2,
+			rPayload(ads.IgrpSymDtUpload, uint32(mid), 100)))
+		if got := body[8:]; !bytes.Equal(got, blob[mid:]) {
+			t.Errorf("tail = %d bytes, want %d", len(got), len(blob)-mid)
+		}
+	})
+
+	t.Run("OversizedLength", func(t *testing.T) {
+		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 3,
+			rPayload(ads.IgrpSymDtUpload, 0, ams.MaxPacketSize+1)))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
+			t.Errorf("result = 0x%04X, want DeviceInvalidSize", uint32(code))
+		}
+	})
+
+	t.Run("EntryResume", func(t *testing.T) {
+		// The chunked path: resume after the first entry delivers the
+		// rest of the blob.
+		firstLen := int(binary.LittleEndian.Uint32(blob[0:4]))
+		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 4,
+			rPayload(ads.IgrpSymDtUpload, 0x80000000|1, ams.MaxPacketSize)))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+			t.Fatalf("result = 0x%04X, want NoError", uint32(code))
+		}
+		if got := body[8:]; !bytes.Equal(got, blob[firstLen:]) {
+			t.Errorf("resume tail = %d bytes, want %d", len(got), len(blob)-firstLen)
+		}
+	})
+
+	t.Run("ResumeBeyondTable", func(t *testing.T) {
+		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 5,
+			rPayload(ads.IgrpSymDtUpload, 0x80000000|99, ams.MaxPacketSize)))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidOffset {
+			t.Errorf("result = 0x%04X, want DeviceInvalidOffset", uint32(code))
+		}
+	})
+
+	t.Run("OffsetPastEnd", func(t *testing.T) {
+		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 6,
+			rPayload(ads.IgrpSymDtUpload, uint32(len(blob))+1, 10)))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidOffset {
+			t.Errorf("result = 0x%04X, want DeviceInvalidOffset", uint32(code))
+		}
+	})
+
+	t.Run("EmptyTable", func(t *testing.T) {
+		empty := newTestSymbolicServer(t, "Empty")
+		_, body := handleSym(t, empty, buildReq(ads.CmdRead, 7,
+			rPayload(ads.IgrpSymDtUpload, 0, ams.MaxPacketSize)))
+		if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
+			t.Fatalf("result = 0x%04X, want NoError", uint32(code))
+		}
+		if len(body[8:]) != 0 {
+			t.Errorf("blob = %d bytes, want 0", len(body[8:]))
+		}
+	})
+
+	t.Run("ReplaceByName", func(t *testing.T) {
+		// Registering an entry under an existing name replaces it.
+		ss2 := newTestSymbolicServer(t, "Replace")
+		ss2.AddDataType(&symbol.DataTypeEntry{
+			EntryName: "INT", TypeName: "INT", BaseTypeID: ads.DtInt16,
+			Size: 2, Flags: symbol.DataTypeFlagDataType,
+		})
+		ss2.AddDataType(&symbol.DataTypeEntry{
+			EntryName: "INT", TypeName: "INT2", BaseTypeID: ads.DtInt16,
+			Size: 2, Flags: symbol.DataTypeFlagDataType,
+		})
+		types := ss2.DataTypes()
+		if len(types) != 1 || types[0].TypeName != "INT2" {
+			t.Errorf("data types = %+v, want the replaced entry", types)
+		}
+	})
 }
 
 func TestSymbolicServerSymbolUploadEmpty(t *testing.T) {

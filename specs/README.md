@@ -338,8 +338,8 @@ against the Go server.
 | SymUpload | 0xF00B | upload the table |
 | SymUploadInfo | 0xF00C | upload info |
 | SymDownload2 | 0xF00D | download v2 |
-| SymDtUpload | 0xF00E | data type upload (not implemented — no type system) |
-| SymUploadInfo2 | 0xF00F | upload info v2 |
+| SymDtUpload | 0xF00E | data type upload (see below) |
+| SymUploadInfo2 | 0xF00F | upload info v3 (see below) |
 | SymNote | 0xF010 | symbol note |
 
 ### Symbol entry record (upload/download)
@@ -363,6 +363,49 @@ uint16 commentLength;  // excluding the NUL terminator
 Flags include `Persistent`, `BitValue`, `ReferenceTo`, `TypeGUID`,
 `TcComIfacePtr`, `ReadOnly`.
 
+### Upload info v3 record (0xF00F) **[live]**
+
+The version-3 `ADSIGRP_SYM_UPLOADINFO2` record is 64 bytes:
+
+```
+uint32 symbolCount;
+uint32 symbolsBlockSize;      // bytes of the 0xF00B blob
+uint32 dataTypeCount;
+uint32 dataTypesBlockSize;    // bytes of the 0xF00E blob
+uint32 maxDynamicSymbolCount; // 0: no dynamic symbols
+uint32 usedDynamicSymbolCount;
+uint32 invalidDynamicSymbolCount;
+uint32 encodingCodePage;      // 0: the names are UTF-8
+uint32 flags;                 // Is64BitPlatform=1, IncludesBaseTypes=2,
+                              // Utf8EncodedStringData=4
+uint32 reserved[7];
+```
+
+Official clients detect the record version from the response length (8 = v1
+over 0xF00C, 24 = v2, 64 = v3) and fall back to 0xF00C on
+`DeviceServiceNotSupported`/`DeviceSymbolNotFound`.
+
+### Data type upload (0xF00E) **[live]**
+
+The data type stream is a sequence of self-delimiting entries — each carries
+its total length in the first `uint32`, followed by a 42-byte header
+(version, hash values, size, offset, base type id, flags, string lengths,
+array dimension and sub-item count), the NUL-terminated name/type/comment
+strings, the array dimensions, the sub items (struct members, recursive
+entries) and the optional sections the flags gate (type GUID, copy mask,
+enum values, extended flags; the remaining official sections are consumed
+but not modeled). A malformed entry is skipped on its declared length, the
+way the official reader resyncs.
+
+A block too large for one read is walked chunk by chunk: the read offset
+`0x80000000 | entryCount` resumes after that many entries, so an entry split
+across reads is re-read whole from its start.
+
+The client's `UploadDataTypes` parses the stream into type records; the
+loader-style accessors `Symbols()`/`DataTypes()` serve the cached lists
+after an upload (the symbol-loader pattern). Typed marshalling from the type
+descriptions is not built yet — values still come back as raw bytes.
+
 ### Official by-name convenience flow
 
 The official client's by-name operations (`CreateVariableHandle` → read →
@@ -375,8 +418,8 @@ repeated by-name read costs one round trip.
 `ADSIGRP_SYM_DOWNLOAD` fills a table from records in the upload format
 mirrored back. The official stack exposes **no download API** — the flow
 migrates tables between Go servers, not with TwinCAT tooling. Data *type*
-definitions (`ADSIGRP_SYM_DT_UPLOAD`) are not exchanged by either stack:
-there is no ADS type system in this library.
+definitions travel over the official `ADSIGRP_SYM_DT_UPLOAD` (0xF00E) — see
+above — but neither stack marshals typed values from them yet.
 
 ### RPC invocation **[live]**
 

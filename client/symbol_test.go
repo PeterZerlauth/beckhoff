@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -1720,6 +1721,19 @@ func TestAddDeviceNotificationByNameZeroSize(t *testing.T) {
 	}
 }
 
+// v3UploadInfo assembles the version-3 upload-info record (64 bytes): symbol
+// and data type counts with their blob sizes, zero dynamic-symbol counters
+// and the UTF-8 flag.
+func v3UploadInfo(symbolCount, symbolSize, dataTypeCount, dataTypeSize uint32) []byte {
+	info := make([]byte, 64)
+	binary.LittleEndian.PutUint32(info[0:4], symbolCount)
+	binary.LittleEndian.PutUint32(info[4:8], symbolSize)
+	binary.LittleEndian.PutUint32(info[8:12], dataTypeCount)
+	binary.LittleEndian.PutUint32(info[12:16], dataTypeSize)
+	binary.LittleEndian.PutUint32(info[32:36], ads.UploadInfoFlagUtf8StringData)
+	return info
+}
+
 func TestSymbolUploadFlow(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
@@ -1739,17 +1753,17 @@ func TestSymbolUploadFlow(t *testing.T) {
 		resCh <- result{symbols: symbols, err: err}
 	}()
 
-	// Step 1: UPLOADINFO -> count and blob size (the version-1 record).
+	// Step 1: UPLOADINFO2 -> the version-3 record with counts and blob
+	// sizes (official clients read it first and detect the version from the
+	// response length).
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo {
-		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO", got)
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo2 {
+		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
 	}
-	infoBody := make([]byte, 8)
-	binary.LittleEndian.PutUint32(infoBody[0:4], 2)
-	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
-	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+8), readBody(0, infoBody))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+		readBody(0, v3UploadInfo(2, uint32(len(blob)), 0, 0)))
 
 	// Step 2: UPLOAD at offset 0 -> the whole blob.
 	body = readRequestFrame(t, peer)
@@ -1779,6 +1793,10 @@ func TestSymbolUploadFlow(t *testing.T) {
 	if res.symbols[1].Name != "MAIN.sGreeting" || res.symbols[1].Size != 8 || res.symbols[1].DataType != ads.DtString {
 		t.Errorf("second symbol = %+v, want the MAIN.sGreeting record", res.symbols[1])
 	}
+	// The upload feeds the symbol-loader cache.
+	if got := c.Symbols(); len(got) != 2 || got[0].Name != "MAIN.nCounter" {
+		t.Errorf("Symbols() cache = %+v, want the uploaded table", got)
+	}
 }
 
 func TestSymbolUploadChunked(t *testing.T) {
@@ -1806,18 +1824,20 @@ func TestSymbolUploadChunked(t *testing.T) {
 		resCh <- result{symbols: symbols, err: err}
 	}()
 
-	// Step 1: UPLOADINFO.
+	// Step 1: UPLOADINFO2 -> the version-3 record.
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	infoBody := make([]byte, 8)
-	binary.LittleEndian.PutUint32(infoBody[0:4], 2)
-	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
-	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+8), readBody(0, infoBody))
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo2 {
+		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+		readBody(0, v3UploadInfo(2, uint32(len(blob)), 0, 0)))
 
 	// Step 2: first chunk at offset 0.
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	req := body[ams.HeaderSize:]
+	req = body[ams.HeaderSize:]
 	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUpload {
 		t.Fatalf("step 2 group = 0x%04X, want UPLOAD", got)
 	}
@@ -1850,24 +1870,57 @@ func TestSymbolUploadChunked(t *testing.T) {
 }
 
 func TestSymbolUploadInfoError(t *testing.T) {
-	// A server error on the UPLOADINFO read propagates before any upload.
-	c, peer := newPipeClient(t)
-	startReader(c)
+	t.Run("NoFallbackOnError", func(t *testing.T) {
+		// An error outside the fallback pair propagates before any upload.
+		c, peer := newPipeClient(t)
+		startReader(c)
 
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := c.UploadSymbols()
-		errCh <- err
-	}()
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := c.UploadSymbols()
+			errCh <- err
+		}()
 
-	body := readRequestFrame(t, peer)
-	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
-		readBody(uint32(ads.DeviceSymbolNotFound), nil))
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
+			readBody(uint32(ads.DeviceInvalidSize), nil))
 
-	if err := <-errCh; err == nil {
-		t.Fatal("UploadSymbols err = nil, want error")
-	}
+		if err := <-errCh; err == nil {
+			t.Fatal("UploadSymbols err = nil, want error")
+		}
+	})
+
+	t.Run("FallbackFailsToo", func(t *testing.T) {
+		// DeviceServiceNotSupported on UPLOADINFO2 falls back to
+		// UPLOADINFO; when that fails too, the error propagates.
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := c.UploadSymbols()
+			errCh <- err
+		}()
+
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
+			readBody(uint32(ads.DeviceServiceNotSupported), nil))
+
+		body = readRequestFrame(t, peer)
+		hdr, _ = ams.Decode(body[:ams.HeaderSize])
+		req := body[ams.HeaderSize:]
+		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo {
+			t.Errorf("fallback group = 0x%04X, want UPLOADINFO", got)
+		}
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
+			readBody(uint32(ads.DeviceSymbolNotFound), nil))
+
+		if err := <-errCh; err == nil {
+			t.Fatal("UploadSymbols err = nil, want error")
+		}
+	})
 }
 
 // TestSymbolInfoByNameErrors covers the response-validation failures of the
@@ -1991,14 +2044,12 @@ func TestUploadSymbolsErrors(t *testing.T) {
 		{Name: "MAIN.a", IndexGroup: 1, IndexOffset: 0, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
 	})
 
-	// answerInfo responds to the UPLOADINFO read with the given blob size.
+	// answerInfo responds to the UPLOADINFO2 read with the given blob size.
 	answerInfo := func(t *testing.T, peer net.Conn, size uint32) *ams.Header {
 		body := readRequestFrame(t, peer)
 		hdr, _ := ams.Decode(body[:ams.HeaderSize])
-		infoBody := make([]byte, 8)
-		binary.LittleEndian.PutUint32(infoBody[0:4], 1) // symbol count
-		binary.LittleEndian.PutUint32(infoBody[4:8], size)
-		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+8), readBody(0, infoBody))
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+			readBody(0, v3UploadInfo(1, size, 0, 0)))
 		return hdr
 	}
 
@@ -2045,6 +2096,339 @@ func TestUploadSymbolsErrors(t *testing.T) {
 			t.Errorf("err = %v, want it wrapped with the symbolupload op", err)
 		}
 	})
+}
+
+// TestSymbolUploadInfoVersions verifies the upload-info record version
+// detection: the version comes from the response length (8 = v1, 24 = v2,
+// 64 = v3); a version-1 server answers DeviceServiceNotSupported on
+// UPLOADINFO2 and the short record on UPLOADINFO.
+func TestSymbolUploadInfoVersions(t *testing.T) {
+	t.Run("Version3", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() {
+			info, err := c.SymbolUploadInfo()
+			if err == nil && (info.DataTypeCount != 2 || info.DataTypesBlockSize != 500 ||
+				info.Flags != ads.UploadInfoFlagUtf8StringData) {
+				errCh <- fmt.Errorf("info = %+v, want the v3 fields", info)
+				return
+			}
+			errCh <- err
+		}()
+
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		info := v3UploadInfo(10, 900, 2, 500)
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64), readBody(0, info))
+
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("Version2", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() {
+			info, err := c.SymbolUploadInfo()
+			if err == nil && (info.DataTypeCount != 3 || info.MaxDynamicSymbols != 7 ||
+				info.UsedDynamicSymbols != 5 || info.EncodingCodePage != 0) {
+				errCh <- fmt.Errorf("info = %+v, want the v2 fields", info)
+				return
+			}
+			errCh <- err
+		}()
+
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		rec := make([]byte, 24)
+		binary.LittleEndian.PutUint32(rec[0:4], 10)
+		binary.LittleEndian.PutUint32(rec[4:8], 900)
+		binary.LittleEndian.PutUint32(rec[8:12], 3)
+		binary.LittleEndian.PutUint32(rec[12:16], 500)
+		binary.LittleEndian.PutUint32(rec[16:20], 7)
+		binary.LittleEndian.PutUint32(rec[20:24], 5)
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+24), readBody(0, rec))
+
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("Version1Fallback", func(t *testing.T) {
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() {
+			info, err := c.SymbolUploadInfo()
+			if err == nil && (info.SymbolCount != 4 || info.SymbolSize != 100 || info.DataTypeCount != 0) {
+				errCh <- fmt.Errorf("info = %+v, want the v1 fields", info)
+				return
+			}
+			errCh <- err
+		}()
+
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
+			readBody(uint32(ads.DeviceServiceNotSupported), nil))
+
+		body = readRequestFrame(t, peer)
+		hdr, _ = ams.Decode(body[:ams.HeaderSize])
+		rec := make([]byte, 8)
+		binary.LittleEndian.PutUint32(rec[0:4], 4)
+		binary.LittleEndian.PutUint32(rec[4:8], 100)
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+8), readBody(0, rec))
+
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("UnexpectedRecordSize", func(t *testing.T) {
+		// A record of another length carries no known version.
+		c, peer := newPipeClient(t)
+		startReader(c)
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := c.SymbolUploadInfo()
+			errCh <- err
+		}()
+
+		body := readRequestFrame(t, peer)
+		hdr, _ := ams.Decode(body[:ams.HeaderSize])
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+12), readBody(0, make([]byte, 12)))
+
+		err := <-errCh
+		if err == nil || !strings.Contains(err.Error(), "unexpected record size") {
+			t.Errorf("err = %v, want unexpected record size", err)
+		}
+	})
+}
+
+// TestUploadDataTypesFlow verifies the single-read data type upload: the
+// upload-info record advertises the blob, one read at offset 0 carries it and
+// the result feeds the DataTypes() cache.
+func TestUploadDataTypesFlow(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	entries := []*symbol.DataTypeEntry{
+		{EntryName: "ST_POINT", TypeName: "ST_POINT", BaseTypeID: ads.DtBigType,
+			Size: 8, Flags: symbol.DataTypeFlagDataType},
+		{EntryName: "E_COLOR", TypeName: "E_COLOR", BaseTypeID: ads.DtInt16,
+			Size: 2, Flags: symbol.DataTypeFlagDataType | symbol.DataTypeFlagEnumInfos,
+			Enums: []symbol.EnumInfo{{Name: "Red", Value: []byte{0, 0}}}},
+	}
+	blob := symbol.BuildDataTypeEntries(entries)
+
+	type result struct {
+		types []*symbol.DataTypeEntry
+		err   error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		types, err := c.UploadDataTypes()
+		resCh <- result{types: types, err: err}
+	}()
+
+	// Step 1: UPLOADINFO2 -> the version-3 record with the data type block.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymUploadInfo2 {
+		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+		readBody(0, v3UploadInfo(0, 0, uint32(len(entries)), uint32(len(blob)))))
+
+	// Step 2: DT upload at offset 0 -> the whole blob in one read.
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	req := body[ams.HeaderSize:]
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymDtUpload {
+		t.Fatalf("step 2 group = 0x%04X, want DT_UPLOAD", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
+		t.Errorf("step 2 offset = %d, want 0", got)
+	}
+	if got := binary.LittleEndian.Uint32(req[8:12]); got != uint32(len(blob)) {
+		t.Errorf("step 2 length = %d, want %d", got, len(blob))
+	}
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(blob)), readBody(0, blob))
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("UploadDataTypes: %v", res.err)
+	}
+	if len(res.types) != 2 {
+		t.Fatalf("uploaded %d data types, want 2", len(res.types))
+	}
+	if res.types[0].EntryName != "ST_POINT" || res.types[0].BaseTypeID != ads.DtBigType {
+		t.Errorf("first type = %+v, want ST_POINT", res.types[0])
+	}
+	if len(res.types[1].Enums) != 1 || res.types[1].Enums[0].Name != "Red" {
+		t.Errorf("second type = %+v, want E_COLOR with the Red enumerator", res.types[1])
+	}
+	if got := c.DataTypes(); len(got) != 2 || got[0].EntryName != "ST_POINT" {
+		t.Errorf("DataTypes() cache = %+v, want the uploaded table", got)
+	}
+}
+
+// TestUploadDataTypesChunked verifies the chunked walk: a blob too large for
+// one read is delivered entry-by-entry — each read resumes at the
+// 0x80000000 entry offset after the entries parsed so far, and an entry split
+// across chunks is re-read whole from its start.
+func TestUploadDataTypesChunked(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	// Many small entries: the blob stays above the 65536-byte chunking
+	// threshold while every entry stays far below one chunk.
+	var entries []*symbol.DataTypeEntry
+	for i := range 2000 {
+		entries = append(entries, &symbol.DataTypeEntry{
+			EntryName: fmt.Sprintf("T%04d", i), TypeName: "INT", BaseTypeID: ads.DtInt16,
+			Size: 2, Flags: symbol.DataTypeFlagDataType,
+		})
+	}
+	blob := symbol.BuildDataTypeEntries(entries)
+	if len(blob) < 65536 {
+		t.Fatalf("blob = %d bytes, want at least 65536 (the chunking threshold)", len(blob))
+	}
+
+	old := dataTypeUploadChunkSize
+	dataTypeUploadChunkSize = 65536
+	defer func() { dataTypeUploadChunkSize = old }()
+
+	type result struct {
+		types []*symbol.DataTypeEntry
+		err   error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		types, err := c.UploadDataTypes()
+		resCh <- result{types: types, err: err}
+	}()
+
+	// Step 1: UPLOADINFO2 -> the version-3 record.
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+		readBody(0, v3UploadInfo(0, 0, uint32(len(entries)), uint32(len(blob)))))
+
+	// The walk: chunk by chunk, resuming at the entry offset. The fake
+	// server mirrors the real one — the response may split an entry; the
+	// client re-reads it from its start.
+	for count := uint32(0); count < uint32(len(entries)); {
+		body := readRequestFrame(t, peer)
+		hdr, _ = ams.Decode(body[:ams.HeaderSize])
+		req := body[ams.HeaderSize:]
+		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymDtUpload {
+			t.Fatalf("group = 0x%04X, want DT_UPLOAD", got)
+		}
+		offset := binary.LittleEndian.Uint32(req[4:8])
+		if offset&0x80000000 == 0 || offset&0x7FFFFFFF != count {
+			t.Fatalf("resume offset = 0x%08X, want 0x8000%08X", offset, count)
+		}
+		// The server returns the blob from the resume entry on, capped at
+		// one chunk (possibly splitting an entry).
+		start, ok := symbol.StreamOffsetAfterEntries(blob, count)
+		if !ok {
+			t.Fatalf("stream walk failed at entry %d", count)
+		}
+		end := start + int(dataTypeUploadChunkSize)
+		if end > len(blob) {
+			end = len(blob)
+		}
+		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+(end-start)),
+			readBody(0, blob[start:end]))
+
+		parsed, _ := symbol.ParseDataTypeEntriesPrefix(blob[start:end])
+		if len(parsed) == 0 {
+			t.Fatalf("chunk at entry %d parsed no complete entry", count)
+		}
+		count += uint32(len(parsed))
+	}
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("UploadDataTypes(chunked): %v", res.err)
+	}
+	if len(res.types) != len(entries) {
+		t.Fatalf("uploaded %d data types, want %d", len(res.types), len(entries))
+	}
+	for i := range res.types {
+		if res.types[i].EntryName != fmt.Sprintf("T%04d", i) {
+			t.Fatalf("type %d = %q, want T%04d", i, res.types[i].EntryName, i)
+		}
+	}
+}
+
+// TestUploadDataTypesEmpty verifies that an empty data type table yields nil
+// without touching the DT upload index group.
+func TestUploadDataTypesEmpty(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		types, err := c.UploadDataTypes()
+		if err == nil && types != nil {
+			errCh <- fmt.Errorf("types = %+v, want nil", types)
+			return
+		}
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+		readBody(0, v3UploadInfo(0, 0, 0, 0)))
+
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
+	// No DT upload request may follow the empty record.
+	_ = peer.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Error("unexpected DT upload request on the wire")
+	}
+}
+
+// TestUploadDataTypesStall verifies the walk's stall guard: a chunk that
+// carries no complete entry stops the upload with an error instead of
+// spinning.
+func TestUploadDataTypesStall(t *testing.T) {
+	c, peer := newPipeClient(t)
+	startReader(c)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.UploadDataTypes()
+		errCh <- err
+	}()
+
+	body := readRequestFrame(t, peer)
+	hdr, _ := ams.Decode(body[:ams.HeaderSize])
+	// Advertise a chunked block, then answer the first DT read with bytes
+	// that complete no entry.
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+		readBody(0, v3UploadInfo(0, 0, 10, 200000)))
+
+	body = readRequestFrame(t, peer)
+	hdr, _ = ams.Decode(body[:ams.HeaderSize])
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+10), readBody(0, make([]byte, 10)))
+
+	err := <-errCh
+	if err == nil || !strings.Contains(err.Error(), "stalled") {
+		t.Errorf("err = %v, want the stall error", err)
+	}
 }
 
 // TestSymbolWriteStringNonStringType verifies that writing a Go string to a
@@ -2489,16 +2873,14 @@ func TestSubscribeAllRequest(t *testing.T) {
 		resCh <- result{handles, err}
 	}()
 
-	// Step 1: UPLOADINFO.
+	// Step 1: UPLOADINFO2 -> the version-3 record.
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize:][:4]); got != ads.IgrpSymUploadInfo {
-		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO", got)
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize:][:4]); got != ads.IgrpSymUploadInfo2 {
+		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
 	}
-	infoBody := make([]byte, 8)
-	binary.LittleEndian.PutUint32(infoBody[0:4], 3)
-	binary.LittleEndian.PutUint32(infoBody[4:8], uint32(len(blob)))
-	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 16), readBody(0, infoBody))
+	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
+		readBody(0, v3UploadInfo(3, uint32(len(blob)), 0, 0)))
 
 	// Step 2: UPLOAD.
 	body = readRequestFrame(t, peer)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/PeterZerlauth/beckhoff/ads"
 	"github.com/PeterZerlauth/beckhoff/ams"
+	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
 // newPipeClientBench is newPipeClient for benchmarks: b.Cleanup instead of
@@ -325,6 +326,60 @@ func BenchmarkSumReadIndividualFallback(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if _, err := c.SumRead(symbols...); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkClientUploadDataTypes measures the data type upload flow: the
+// upload-info round trip plus the single-read DT upload of a small type
+// table, end to end through the pipe transport.
+func BenchmarkClientUploadDataTypes(b *testing.B) {
+	c, peer := newPipeClientBench(b)
+	startReader(c)
+
+	blob := symbol.BuildDataTypeEntries([]*symbol.DataTypeEntry{
+		{EntryName: "ST_BENCH", TypeName: "ST_BENCH", BaseTypeID: ads.DtBigType,
+			Size: 8, Flags: symbol.DataTypeFlagDataType,
+			SubItems: []*symbol.DataTypeEntry{
+				{EntryName: "X", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 0},
+				{EntryName: "Y", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 32},
+			},
+		},
+		{EntryName: "E_BENCH", TypeName: "E_BENCH", BaseTypeID: ads.DtInt16,
+			Size: 2, Flags: symbol.DataTypeFlagDataType | symbol.DataTypeFlagEnumInfos,
+			Enums: []symbol.EnumInfo{{Name: "On", Value: []byte{1, 0}}}},
+	})
+	info := v3UploadInfo(0, 0, 2, uint32(len(blob)))
+
+	go func() {
+		for {
+			body, ok := readBenchFrame(b, peer)
+			if !ok {
+				return
+			}
+			hdr, err := ams.Decode(body[:ams.HeaderSize])
+			if err != nil {
+				continue
+			}
+			req := body[ams.HeaderSize:]
+			if hdr.CommandID != ads.CmdRead || len(req) < 12 {
+				continue
+			}
+			switch binary.LittleEndian.Uint32(req[0:4]) {
+			case ads.IgrpSymUploadInfo2:
+				writeBenchResponse(b, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(info)),
+					readBody(0, info))
+			case ads.IgrpSymDtUpload:
+				writeBenchResponse(b, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(blob)),
+					readBody(0, blob))
+			}
+		}
+	}()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.UploadDataTypes(); err != nil {
 			b.Fatal(err)
 		}
 	}
