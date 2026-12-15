@@ -151,10 +151,10 @@ func TestHandleRegisterGetLocalIdRequest(t *testing.T) {
 
 		// The official client queries the router's NetId first:
 		// [cmd=0x1002][len=4][4 reserved bytes].
-		var req [10]byte
-		binary.LittleEndian.PutUint16(req[0:2], ams.AmsTcpCmdGetLocalId)
-		binary.LittleEndian.PutUint32(req[2:6], 4)
-		if _, err := clientConn.Write(req[:]); err != nil {
+		var idReq [10]byte
+		binary.LittleEndian.PutUint16(idReq[0:2], ams.AmsTcpCmdGetLocalId)
+		binary.LittleEndian.PutUint32(idReq[2:6], 4)
+		if _, err := clientConn.Write(idReq[:]); err != nil {
 			t.Errorf("write request: %v", err)
 			return
 		}
@@ -230,10 +230,10 @@ func TestHandleRegisterRequestOnlyConnection(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		var req [10]byte
-		binary.LittleEndian.PutUint16(req[0:2], ams.AmsTcpCmdGetLocalId)
-		binary.LittleEndian.PutUint32(req[2:6], 4)
-		if _, err := clientConn.Write(req[:]); err != nil {
+		var idReq [10]byte
+		binary.LittleEndian.PutUint16(idReq[0:2], ams.AmsTcpCmdGetLocalId)
+		binary.LittleEndian.PutUint32(idReq[2:6], 4)
+		if _, err := clientConn.Write(idReq[:]); err != nil {
 			t.Errorf("write request: %v", err)
 			return
 		}
