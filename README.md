@@ -74,7 +74,9 @@ mapping.
 
 * [`specs/README.md`](specs/README.md): hidden and de facto AMS/ADS protocol
   details — framing, the reserved router command space, notification wire
-  format, official-stack quirks and the security model — gathered while building this stack and checked against the official stack through cross-stack testing.
+  format, official-stack quirks and the security model — gathered while
+  building this stack and checked against the official stack through
+  cross-stack testing.
 * [`interop/`](interop/): cross-stack tests against the official Beckhoff C#
   ADS stack. They run as part of `go test ./...` and skip when no .NET SDK
   is installed.
