@@ -265,8 +265,12 @@ raises `AdsNotificationsInvalidated` for them.
 ### Sum notifications (batch registration)
 
 The official client supports `SumAddNotifications` / `SumDeleteNotifications`
-— batch (de)registration of many notifications in one command. The Go stack
-does not implement SUM commands.
+— batch (de)registration of many notifications in one command
+(`ADSIGRP_SUMUP_ADD_NOTIFICATION` / `..._DEL_NOTIFICATION`, 0xF085/0xF086).
+The Go stack does not implement the notification batches; its servers answer
+those groups with `DeviceServiceNotSupported`, so official clients fall back
+to discrete registrations. The SumRead/SumWrite batch commands are
+implemented — see §6.
 
 ### Typed notifications (AdsNotificationEx)
 
@@ -364,6 +368,28 @@ with a Read/Write command on the method's value handle (the official
 `AdsClient.InvokeRpcMethod` flow, `TcRpcEnable`). Properties follow the
 official `__get` / `__set` convention (case-insensitive prefix stripped). The
 parameter layout is application-defined until a type system lands.
+
+### Sum commands (batch read/write) **[live]**
+
+The official stack bundles many memory accesses into a single Read/Write
+request to the reserved index groups `ADSIGRP_SUMUP_READ` (`0xF080`) or
+`ADSIGRP_SUMUP_WRITE` (`0xF081`): `indexOffset` is the entry count and the
+write data the entry header list — 12 bytes per entry,
+`[indexGroup u32][indexOffset u32][length i32]` — followed, for writes, by
+the concatenated entry data blocks in entry order. An entry with index group
+`ADSIGRP_SYM_VALBYHND` (`0xF005`) addresses a symbol by handle; any other
+index group addresses raw memory.
+
+A sum read answers with the per-entry result codes (4 bytes each) followed by
+every entry's data block — failed entries keep their slot — and a sum write
+answers with the result codes only. The response error field stays `NoError`;
+per-entry failures travel in the payload. The Go stack implements both groups
+server-side and a client batch API with fallback to discrete operations when
+the server answers `UnknownAmsCommand` (0x0B), `DeviceServiceNotSupported`
+(0x0701) or `DeviceInvalidGroup` (0x0702) — the codes the official client
+falls back on. The remaining sum groups (`0xF082`…`0xF086`: read/write
+batches, extended reads, notification batches) are answered with
+`0x0701`, so official clients fall back to discrete sub-commands.
 
 ## 7. Official-stack quirks (verified)
 

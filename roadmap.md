@@ -12,83 +12,28 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### P2 — features
 
-1. **Sum Commands — batch symbol read/write** (see below) — independent.
-2. **Client feature gaps** (see below) — mostly independent; typed access
+1. **Client feature gaps** (see below) — mostly independent; typed access
    needs the data-type upload first.
-3. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
+2. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
    on the landed AMS/UDP discovery (`ams/udisco`); Secure ADS route keys are
    available (TLS landed).
 
 ### P3 — hardening & cleanup
 
-4. **Simultaneous-dial convergence race** (see below) — production fix for
+3. **Simultaneous-dial convergence race** (see below) — production fix for
    the documented test workaround.
-5. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
+4. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
    B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
    when a feature batch lands.
-6. **pkg.go.dev readiness** (see below) — valid semver tags, package
+5. **pkg.go.dev readiness** (see below) — valid semver tags, package
    comments, stability story, README badge.
-7. **Coverage hardening** — `go test -cover` across the library packages
+6. **Coverage hardening** — `go test -cover` across the library packages
    (measured 2026-12-15, after the TLS batch): client 98.5%, symbol 98.6%,
    ams 97.8%, server 97.7%, ads 97.3%, logger 100%, router 92.3%. The
    router is the weakest package; sub-80% functions: `adoptRemoteByIP`
    (73.7% — address-parsing and non-TCPAddr paths), `tlsDialConfig` (72.7%
    — handshake-closure error branches) and `loadOrGenerateTlsCert` (77.3%
    — file I/O error paths); add branch tests where cheap.
-
-## Sum Commands — batch symbol read/write
-
-**Status: not implemented, not tested.**
-
-The official stack bundles several symbol accesses into a single ADS request
-("sum commands"): `SumSymbolRead` / `SumSymbolWrite` (symbolic, path-based)
-and `SumHandleRead` / `SumHandleWrite` (handle-based) accept a collection of
-symbols and read or write them all in one round trip
-([Infosys](https://infosys.beckhoff.com/english.php?content=../content/1033/tcadsnetref/7313713291.html&id=)).
-Today the Go client only offers single-symbol operations
-(`Read` / `Write` / `ReadByName` / `ReadByHandle` / `Symbol.ReadWrite`), so
-reading *k* symbols costs *k* request/response cycles.
-
-### Wire format (from `TwinCAT.Ads` 7.0.453)
-
-A sum command is a single `ReadWrite` to a **reserved index group**:
-
-| Mode | Index group |
-|---|---|
-| Sum read | `0xF080` |
-| other sum modes | `0xF081` … `0xF086` |
-
-with `indexOffset` = number of entries and a marshalled per-entry header list
-in the payload — each entry `[indexGroup u32][indexOffset u32][length …]`
-followed by its data — so the server can walk the sub-operations. The
-TwinCAT runtime server implements these groups; an official client that is
-rejected **falls back to discrete sub-commands** (`OnFallbackAsync`). The Go
-stack would need the same two halves:
-
-* **client** — build the `0xF080` batch and fall back to per-symbol ops when
-  the server rejects the index group;
-* **server** — recognise `0xF080` (and siblings), execute the sub-entries
-  against local symbols, and marshal the combined response.
-
-### Proposed Go shape — a list of Symbols
-
-The client already resolves a cached `*Symbol` (handle + `SymbolInfo`). The
-natural API takes a list of them:
-
-```go
-// SumRead reads the values of the given symbols in a single batch request,
-// falling back to individual reads when the server rejects the sum command.
-values, err := c.SumRead(symA, symB, symC) // values[i] <-> syms[i]
-
-// SumWrite writes each symbol's data in one batch request.
-err := c.SumWrite(symA, symB, symC)
-```
-
-Under the hood each `*Symbol` contributes a handle-based sub-entry; the batch
-is one `ReadWrite` to `0xF080`. A lower-level `SumReadEntries([]SumEntry)`
-(explicit index group/offset pairs) can follow for callers that do not want a
-resolved `*Symbol`. Typed (de)marshalling of the returned bytes still depends
-on the type system below.
 
 ## Client feature gaps
 

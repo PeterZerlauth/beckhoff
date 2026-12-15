@@ -315,3 +315,15 @@ srv.AddRpcMethod("fb", "Setpoint", func(readBuf, writeData []byte) ads.ErrorCode
     return ads.NoError
 })
 ```
+
+## Sum commands (batch symbol access)
+
+`SymbolicServer` serves the official sum commands — batch read/write requests
+to the reserved index groups ADSIGRP_SUMUP_READ (0xF080) and
+ADSIGRP_SUMUP_WRITE (0xF081) — so clients can read or write many symbols in a
+single round trip. Entries address symbols by handle (ADSIGRP_SYM_VALBYHND) or
+raw memory; every entry gets its own result code and one failing entry does
+not abort the batch. The remaining sum groups (read/write batches, extended
+reads, notification batches) are answered with `DeviceServiceNotSupported`,
+which makes official clients fall back to discrete sub-commands. Wire format
+and client side: [specs/README.md](../specs/README.md) §6.

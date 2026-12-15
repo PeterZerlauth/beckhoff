@@ -291,3 +291,40 @@ value, err := c.InvokeRpcMethod("fb", "__getSetpoint", readBuf, nil)
 // Write the property (the handler may read the new value back).
 err = c.InvokeRpcMethod("fb", "__setSetpoint", readBuf, valueBytes)
 ```
+
+## Sum commands (batch symbol access)
+
+`SumRead` / `SumWrite` bundle symbol accesses into single batch requests
+(official sum commands, ADSIGRP_SUMUP_READ/WRITE): reading *k* symbols costs
+one round trip instead of *k*.
+
+```go
+// Resolve the symbols once (cached handles — see Named symbols).
+symA, err := c.NewSymbol("MAIN.nValue")
+symB, err := c.NewSymbol("MAIN.nCounter")
+
+// Batch read: values[i] <-> syms[i]. A failed entry's slot is nil and its
+// result code lands in res.Errors[i]; res.Result is the first entry error
+// (NoError when every entry succeeded).
+res, err := c.SumRead(symA, symB)
+
+// Batch write: values[i] is written to syms[i].
+res, err = c.SumWrite([]*client.Symbol{symA, symB}, [][]byte{vA, vB})
+```
+
+When the server rejects the sum command, the client falls back to individual
+reads/writes automatically; per-entry failures are reported in the result
+instead of as an error. Batches larger than one ADS packet travel as several
+sum requests. Wire format and server side:
+[specs/README.md](../specs/README.md) §6.
+
+Symbols held in a map work too — `SumReadMap` / `SumWriteMap` batch by
+sorted key and return the per-symbol results keyed by the same keys:
+
+```go
+res, err := c.SumReadMap(map[string]*client.Symbol{
+    "value":   symValue,
+    "counter": symCounter,
+})
+// res["value"].Err / res["value"].Data — keyed by the map keys.
+```

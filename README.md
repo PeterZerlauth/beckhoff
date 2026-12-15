@@ -31,6 +31,8 @@ reach the Go server.
   * RPC method calls (`AddRpcMethod`): PLC methods (`TcRpcEnable`) addressed
     by the official `instance#method` access path, served through the
     symbol machinery
+  * Sum commands (`ADSIGRP_SUMUP_READ`/`WRITE`): batch symbol read/write in
+    a single request, one result code per entry
   * Structured logging — quiet by default (WARN+ to stderr, nothing on disk);
     set `BECKHOFF_ADS_LOG_DIR` / `BECKHOFF_ADS_LOG_LEVEL` to enable file
     logging and change the level
@@ -43,6 +45,8 @@ reach the Go server.
   * RPC method invocation (`InvokeRpcMethod`): the official
     `AdsClient.InvokeRpcMethod` flow — `instance#method` access path,
     Read/Write command on the method's value handle
+  * Sum commands (`SumRead`/`SumWrite`): batch symbol access in a single
+    request, with automatic fallback when the server rejects the batch
 * Router ([details](router/README.md)):
   * Configuration via the official `appsettings.json` schema — the same file
     works with the official Beckhoff router and this one

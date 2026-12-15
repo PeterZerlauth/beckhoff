@@ -235,6 +235,22 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 					// ADSIGRP_SYM_DOWNLOAD via Read/Write: the write data
 					// carries the payload; the read response is empty.
 					return ss.handleSymbolDownload(header, writeData, true), true
+				case ads.IgrpSumRead:
+					// ADSIGRP_SUMUP_READ: batch read, indexOffset = entry
+					// count, write data = the entry header list.
+					return ss.handleSumRead(header, binary.LittleEndian.Uint32(req[4:8]), writeData), true
+				case ads.IgrpSumWrite:
+					// ADSIGRP_SUMUP_WRITE: batch write, indexOffset =
+					// entry count, write data = entry headers followed by
+					// the concatenated entry data blocks.
+					return ss.handleSumWrite(header, binary.LittleEndian.Uint32(req[4:8]), writeData), true
+				case ads.IgrpSumReadWrite, ads.IgrpSumReadEx, ads.IgrpSumReadEx2,
+					ads.IgrpSumAddNotification, ads.IgrpSumDelNotification:
+					// Sum groups the Go stack does not implement (read/write
+					// batches, extended reads, notification batches):
+					// answering 0x0701 makes official clients fall back to
+					// discrete sub-commands.
+					return buildReadWriteResponse(header, ads.DeviceServiceNotSupported, nil), true
 				}
 			}
 		}
