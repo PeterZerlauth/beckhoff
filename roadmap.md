@@ -12,72 +12,37 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### P0 — official-stack compatibility
 
-1. **Inbound IP-match adoption** (see below) — **done**: official-router →
-   Go-router links are adopted by source IP; unit + end-to-end tests cover
-   match, no-match and first-wins.
-2. **Official-router compatibility scenarios** (see below) — the
-   compatibility path is **proven empirically** against the official 7.0.453
-   router (bidirectional data flow over an ip-match-adopted link); the
-   official-peer hello-less mode (`OfficialPeer`) is implemented. Remaining
-   work: codify the scenarios into `interop/`. Depends on 1.
+1. **Codify official-router compatibility scenarios into `interop/`** (see
+   below) — the compatibility path is proven against the official 7.0.453
+   router (bidirectional data flow over an ip-match-adopted link) and the
+   hello-less `OfficialPeer` mode is implemented; the remaining work is
+   turning the proven topology into interop tests.
 
 ### P1 — security
 
-3. **TLS transport on router-to-router links** (see below) — completes the
+2. **TLS transport on router-to-router links** (see below) — completes the
    secure-remote-connections batch; independent of P0.
 
 ### P2 — features
 
-4. **AMS/UDP broadcast discovery** (see below) — independent.
-5. **Sum Commands — batch symbol read/write** (see below) — independent.
-6. **Client feature gaps** (see below) — mostly independent; typed access
+3. **AMS/UDP broadcast discovery** (see below) — independent.
+4. **Sum Commands — batch symbol read/write** (see below) — independent.
+5. **Client feature gaps** (see below) — mostly independent; typed access
    needs the data-type upload first.
-7. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
-   on 4 (broadcast search) and 3 (Secure ADS keys).
+6. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
+   on 3 (broadcast search) and 2 (Secure ADS keys).
 
 ### P3 — hardening & cleanup
 
 7. **Simultaneous-dial convergence race** (see below) — production fix for
    the documented test workaround.
-8. ~~**TestCustomRouterPort bind flake**~~ — fixed (bind retry,
-   `TestStartRetriesBindOnAddressInUse`).
-9. ~~**README benchmark table**~~ — done (`BenchmarkRouterForward`,
-   ~750 ns/op).
-10. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
-    B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
-    when a feature batch lands.
-11. **pkg.go.dev readiness** (see below) — valid semver tags, package
-    comments, stability story, README badge.
+8. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
+   B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
+   when a feature batch lands.
+9. **pkg.go.dev readiness** (see below) — valid semver tags, package
+   comments, stability story, README badge.
 
 ## Official-stack compatibility
-
-### Inbound IP-match adoption
-
-**Status: implemented.** The official router identifies remote router
-links **by source IP, with no handshake**: the first data frame on an inbound
-connection is answered with `CanCommunicate(sourceIP, …)`, which matches the
-IP against the configured route list and adopts the connection as that
-route's NetId. The Go router currently only adopts inbound links via the
-`0x1005` router hello (a Go extension the official stack never sends), so an
-official-router-initiated link fails: the first AMS data frame hits the
-"expected PortConnect" rejection and the connection is closed.
-
-**Fix:** in `handleRegister`, when the first frame is an AMS data frame
-(command `0x0000`), match the connection's source IP against the configured
-`RemoteConnections`; on a match, adopt the link under that remote's NetId
-and process the frame as normal traffic (it is addressed to a local device
-or is a router query). No match → reject as today. Loopback sources keep the
-existing local-registration path; IP-match adoption applies to non-local
-first frames only. Trust model: source-IP trust, same as the official
-router — the hello path remains the stricter Go↔Go option.
-
-**Tests:** unit tests for IP-match adoption (match, no-match, first-wins
-against an existing hello-adopted route, loopback unaffected), plus an
-end-to-end case with two Go routers where the link is established by
-inbound data frame rather than hello. *(Shipped: the three unit tests above
-plus a first-frame routing check; the two-router variant is covered by the
-interoperability scenarios below — and the adoption was proven live against
-the official 7.0.453 router in the compatibility experiment.)*
 
 ### Official-router compatibility scenarios
 
@@ -122,18 +87,8 @@ IP only, Go on a loopback alias):
 * Codify the working topology into `interop/` as scenarios (official client
   ↔ official router ↔ Go server; Go client ↔ Go router ↔ official router),
   with the test-only same-machine constraint commented in the test.
-* ~~Add an official-peer (hello-less) mode~~ — **implemented** as
-  `OfficialPeer` on `RemoteConnections`: the design was confirmed at the
-  source level (the official frame parser throws on every command outside
-  its fixed set — AMS data, port connect/close, router note, GetLocalNetId,
-  GetRuntimeType — and closes the connection), and the official route schema
-  (`StaticRoutes.xml`: Name/Address/NetId/Type) carries no peer-type field,
-  so a Go-stack config flag is the only shape. Official peers are dialed
-  hello-less; the hello stays the default for Go↔Go links. Covered by
-  `TestDialRemoteOfficialPeerSuppressesHello` and the config-parse test.
-* Document the secure-vs-official limitation in `router/README.md`: the
-  official TcpRouter package has no TLS endpoint, so only plain-compat can
-  be verified there; Go↔Go secure links remain covered by the Go test suite.
+  **In progress:** the official-router C# host is staged under
+  `interop/csharp/OfficialRouter/`; the Go test driver comes next.
 
 ## Secure remote connections (TLS)
 
@@ -282,13 +237,6 @@ transitions); worth aligning if the disconnect hook grows.
 
 ## Known test issues
 
-### TestCustomRouterPort bind flake (EADDRINUSE)
-
-**Status: fixed.** The router's listener bind now retries for a short
-window while the port is held — an orphaned process from a previous run or
-a socket lingering in TIME_WAIT no longer fails the start outright
-(`listenRetry`, covered by `TestStartRetriesBindOnAddressInUse`).
-
 ### Router-to-router simultaneous-dial convergence race
 
 `TestTwoRouterEndToEnd` (router/remote_test.go) failed intermittently: when
@@ -310,10 +258,6 @@ until one hello/adopt decisively wins, or shorten the post-failure re-check.
 Best practices surfaced by [pkg.go.dev/about#best-practices](https://pkg.go.dev/about#best-practices),
 audited against the repo (2026-12-15):
 
-* **Has `go.mod` file** — **done.** `github.com/PeterZerlauth/beckhoff`,
-  Go floor 1.24, zero dependencies.
-* **Redistributable license** — **done.** GPL-3.0 (`LICENSE.md`), an
-  OSI-approved redistributable license per the pkg.go.dev license policy.
 * **Tagged version** — **gap.** The only tag, `0.0.0.0`, is not a valid Go
   module version: module tags must carry a `v` prefix and be semver
   (`vX.Y.Z`). `go get` therefore cannot resolve a tagged version — the ads
@@ -346,7 +290,9 @@ frontends sharing one core:
 * **CLI** — scriptable: search, list, add/edit routes, dump the router's
   effective route table.
 * **GUI** — immediate-mode, dark, raddebugger-style (native, panel/tree
-  layout). **Minimal dependencies** are a hard requirement, matching the
+  layout), typeset in [JetBrains Mono](https://www.jetbrains.com/lp/mono/)
+  (SIL Open Font License — bundleable, fits the minimal-deps requirement).
+  **Minimal dependencies** are a hard requirement, matching the
   [RAD Debugger](https://github.com/EpicGames/raddebugger) footprint: no
   cgo-heavy framework, no webview. Candidate approaches, lightest first:
   1. a tiny hand-rolled immediate-mode layer over X11/OpenGL + a font
@@ -373,8 +319,6 @@ importing the `router`/`client`/`ams` packages — no new library surface.
 
 ## Housekeeping
 
-* ~~README benchmark table: add the router-forward reference number~~ —
-  done (`BenchmarkRouterForward`, ~750 ns/op).
 * ads sample repo: refresh `IMPROVEMENTS.md` (the beckhoff pin moved with
   the preview-history rewrite); B3 needs XAE tooling, B5 the type system,
   B6 nested instance paths.
