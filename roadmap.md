@@ -6,6 +6,101 @@ the git history and, for the sample repo, in its `IMPROVEMENTS.md`; this file
 tracks what is **not** implemented yet. Gaps were established by comparing
 the Go packages against the official 7.0.453 C# stack.
 
+## Priorities
+
+Work proceeds low-hanging-fruit first; each item lists its dependency notes.
+
+### P0 — official-stack compatibility
+
+1. **Inbound IP-match adoption** (see below) — unblocks official-router →
+   Go-router links. Small code change, unit-testable; do first.
+2. **Official-router compatibility scenarios** (see below) — proves the link
+   end-to-end in `interop/`; depends on 1.
+
+### P1 — security
+
+3. **TLS transport on router-to-router links** (see below) — completes the
+   secure-remote-connections batch; independent of P0.
+
+### P2 — features
+
+4. **AMS/UDP broadcast discovery** (see below) — independent.
+5. **Sum Commands — batch symbol read/write** (see below) — independent.
+6. **Client feature gaps** (see below) — mostly independent; typed access
+   needs the data-type upload first.
+
+### P3 — hardening & cleanup
+
+7. **Simultaneous-dial convergence race** (see below) — production fix for
+   the documented test workaround.
+8. **TestCustomRouterPort bind flake** (see below) — retry-on-bind.
+9. **README benchmark table** — add the router-forward reference number.
+10. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
+    B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
+    when a feature batch lands.
+
+## Official-stack compatibility
+
+### Inbound IP-match adoption
+
+**Status: not implemented.** The official router identifies remote router
+links **by source IP, with no handshake**: the first data frame on an inbound
+connection is answered with `CanCommunicate(sourceIP, …)`, which matches the
+IP against the configured route list and adopts the connection as that
+route's NetId. The Go router currently only adopts inbound links via the
+`0x1005` router hello (a Go extension the official stack never sends), so an
+official-router-initiated link fails: the first AMS data frame hits the
+"expected PortConnect" rejection and the connection is closed.
+
+**Fix:** in `handleRegister`, when the first frame is an AMS data frame
+(command `0x0000`), match the connection's source IP against the configured
+`RemoteConnections`; on a match, adopt the link under that remote's NetId
+and process the frame as normal traffic (it is addressed to a local device
+or is a router query). No match → reject as today. Loopback sources keep the
+existing local-registration path; IP-match adoption applies to non-local
+first frames only. Trust model: source-IP trust, same as the official
+router — the hello path remains the stricter Go↔Go option.
+
+**Tests:** unit tests for IP-match adoption (match, no-match, first-wins
+against an existing hello-adopted route, loopback unaffected), plus an
+end-to-end case with two Go routers where the link is established by
+inbound data frame rather than hello.
+
+### Official-router compatibility scenarios
+
+**Status: not implemented.** Extend the `interop/` harness with scenarios
+that put the official router in the middle:
+
+* official client → official router → Go server (link via IP-match adoption
+  on the Go side);
+* Go client → Go router → official router → official server (verifies the
+  official router's behavior toward an unsolicited `0x1005` hello — if it
+  rejects the connection, gate the hello per-connection in config);
+* Go router ↔ official router link establishment and data flow both ways.
+
+Secure-vs-official stays out of scope: the official TcpRouter package has no
+TLS support, so only plain-compat can be verified there; Go↔Go secure links
+remain covered by the Go test suite. Document this limitation in
+`router/README.md`.
+
+## Secure remote connections (TLS)
+
+**Status: designed, not implemented** (batch 2, commit 2). Fingerprint-pinned
+TLS on router-to-router links: port 8016, ECDSA P-256 self-signed
+certificates, `router-tls.known` TOFU store, fingerprint verified after the
+handshake, no plaintext fallback. Go↔Go only (the official stack has no TLS
+endpoint to interoperate with). See `router/README.md` and
+`specs/README.md` for the design.
+
+## AMS/UDP broadcast discovery
+
+**Status: wire format decoded, not implemented.** Broadcast discovery on
+UDP port 48899 with cookie `0x71146603`; services ServerInfo, AddRoute,
+DeleteRoute, ReadRoutes; 256-tag cap per message. Planned pieces: an
+`ams/udisco` package for the message codec, a router responder, a client
+`DiscoverRouters` helper, and interop checks against the official
+marshaler.
+
 ## Sum Commands — batch symbol read/write
 
 **Status: not implemented, not tested.**
@@ -135,6 +230,13 @@ transitions); worth aligning if the disconnect hook grows.
 
 ## Known test issues
 
+### TestCustomRouterPort bind flake (EADDRINUSE)
+
+`TestCustomRouterPort` (client/lifecycle_test.go, port 48998) fails
+intermittently with EADDRINUSE when a previous run's socket is still in
+TIME_WAIT. Fix: retry the bind for a short window (or set SO_REUSEADDR
+semantics) before giving up. Low priority — the test passes on retry.
+
 ### Router-to-router simultaneous-dial convergence race
 
 `TestTwoRouterEndToEnd` (router/remote_test.go) failed intermittently: when
@@ -151,10 +253,20 @@ a simultaneous-dial pair can lose both links and stay dark until the health
 interval expires. Worth fixing — e.g. keep both candidate connections alive
 until one hello/adopt decisively wins, or shorten the post-failure re-check.
 
+## Housekeeping
+
+* README benchmark table: add the router-forward reference number
+  (`BenchmarkRouterForward`, ~750 ns/op) alongside the existing client and
+  server tables.
+* ads sample repo: refresh `IMPROVEMENTS.md` (the beckhoff pin moved with
+  the preview-history rewrite); B3 needs XAE tooling, B5 the type system,
+  B6 nested instance paths.
+* The pre-rewrite backup bundle in the scratch dir can be deleted once the
+  rewritten history is confirmed stable on the remote.
+
 ## See also
 
-* Secure remote connections (fingerprint-pinned TLS on router-to-router
-  links) and AMS/UDP broadcast discovery are designed and in progress — see
+* The design documents for the TLS transport and AMS/UDP discovery live in
   `router/README.md` and `specs/README.md`.
 * The broader C#↔Go parity checklist (nested instance paths, XAE
   symbol-upload validation, sample-repo hygiene, …) is tracked in the ads
