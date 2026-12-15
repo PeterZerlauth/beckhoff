@@ -80,17 +80,67 @@ func main() {
 
 When a registered client disconnects, the router announces it to every local
 endpoint that client had forwarded packets to: an AMS/TCP frame with command
-`AmsTcpCmdRouterNote` (0x1001) carrying a peer-closed note (note type 1, the
-endpoint's AMS NetId and port — see `ams.BuildRouterNotePeerClosed`). Servers
-use this to reap the disconnecting client's device notifications and fire
-lifecycle hooks (see `Server.OnClientDisconnect` in
-[server/README.md](../server/README.md)).
+`AmsTcpCmdPeerClosedNote` (0x1004) carrying a peer-closed note (note type 1,
+the endpoint's AMS NetId and port — see `ams.BuildRouterNotePeerClosed`).
+Servers use this to reap the disconnecting client's device notifications and
+fire lifecycle hooks (see `Server.OnClientDisconnect` in
+[server/README.md](../server/README.md)). The note deliberately avoids
+command 0x1001 (Router Notification): official stacks parse a 0x1001 body as
+a fixed 4-byte state, so a longer payload there desynchronises their frame
+stream; 0x1004 is an unassigned slot in the reserved router-note space that
+official stacks consume and ignore.
 
 Notes are a **Go-stack extension**: the official router never sends them,
 and Go endpoints treat them as optional (clients drop them). The announcement
 is best effort — a peer that is gone or unreachable is skipped — and only
 registered clients (those that completed the PortConnect handshake) announce;
 remote-router connections manage their own clients.
+
+## Secure remote connections (planned)
+
+Remote connections currently trust the network: the router dials the
+configured `Address` and assumes the peer is the configured `NetId`, so a
+network attacker can impersonate the remote router and any peer can spoof any
+NetId. The official stack solves this at the transport layer, not the
+application layer — the official C# client/server libraries carry no
+authentication of their own: **Secure ADS** (TwinCAT 3.1 Build 4024+) wraps
+the router-to-router channel in TLSv1.2 on a separate port (8016), with three
+key models:
+
+- **Self-signed certificates** — generated on first start; trust is
+  established by checking the **fingerprint** of the peer certificate.
+- **Pre-shared keys (PSK)** — stored per route, authorising incoming routes.
+- **Customer CA** — devices trusting a common CA connect without per-pair
+  configuration.
+
+The planned Go implementation mirrors that model as a **Go↔Go secure link**
+(the official router's TLS details are not publicly documented, so
+interoperability with it is best effort):
+
+```json
+{
+  "Name": "RemoteSystem1",
+  "Address": "192.168.1.21",
+  "NetId": "192.168.1.21.1.1",
+  "Type": "TCP_IP",
+  "Tls": {
+    "Fingerprint": "sha256:1f2e3d..."
+  }
+}
+```
+
+- **Self-signed model (default)**: the router generates its certificate on
+  first start (config directory, mode 0600) and verifies the peer
+  certificate against the configured `Fingerprint`; a mismatch refuses the
+  connection — no silent fallback. An optional `TrustOnFirstUse` bootstraps
+  the fingerprint SSH-style.
+- **CA model**: verify the peer certificate against a configured CA file.
+- Fingerprints are not secret and live in `settings.json`; the private key
+  stays on the host (0600). PSK is deferred: Go's `crypto/tls` has no public
+  TLS-PSK configuration.
+
+Like every ADS route, a secure link carries full-access AMS traffic — it
+protects the channel between routers, not the endpoints behind them.
 
 ## Limitations
 

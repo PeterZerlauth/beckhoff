@@ -28,9 +28,8 @@ func (c *Client) SymbolInfoByName(name string) (*SymbolInfo, error) {
 
 	nameBytes := symbol.TerminatedName(name)
 
-	// Read strategy of the official client: start with a 4 KiB buffer; on
-	// DeviceInvalidSize (0x0705) grow ×15 and retry, three attempts at
-	// most. Official servers reject a zero read length with 0x0705.
+	// Official read-size strategy (specs/README.md §6): start at 4 KiB,
+	// grow on DeviceInvalidSize, capped at three attempts.
 	readLen := uint32(4096)
 	for attempt := 0; ; attempt++ {
 		payload := make([]byte, 16+len(nameBytes))

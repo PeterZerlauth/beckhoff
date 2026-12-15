@@ -61,15 +61,6 @@ const (
 )
 
 // SymbolEntryHeaderSize is the size of the fixed AdsSymbolEntry header that
-// precedes the NUL-terminated name, type and comment strings:
-//
-//	uint32 entryLength;    // total length of the complete entry
-//	uint32 indexGroup;
-//	uint32 indexOffset;
-//	uint32 size;           // in bytes (0 = bit)
-//	uint32 dataType;       // AdsDataTypeId
-//	uint32 flags;          // ADSSYMBOLFLAG_*
-//	uint16 nameLength;     // excluding the NUL terminator
-//	uint16 typeLength;     // excluding the NUL terminator
-//	uint16 commentLength;  // excluding the NUL terminator
+// precedes the NUL-terminated name, type and comment strings (record layout
+// in specs/README.md §5).
 const SymbolEntryHeaderSize = 30

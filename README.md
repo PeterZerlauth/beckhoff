@@ -47,13 +47,13 @@ reach the Go server.
   * Configuration via the official `appsettings.json` schema — the same file
     works with the official Beckhoff router and this one
 
-## Demo
+## Example
 
-The repository root contains a runnable demo (`main.go`): an ADS router plus
-a `SymbolicServer` exposing UDINT/REAL/BOOL/STRING/WSTRING symbols, with a
+The repository's runnable example is the root `main.go`: an ADS router plus a
+`SymbolicServer` exposing UDINT/REAL/BOOL/STRING/WSTRING symbols, with a
 background task that mutates the data once a second and pushes on-change
-notifications. Run it from the repository root (the router reads
-`settings.json` from the working directory):
+notifications — server, symbols and notifications in one process. Run it from
+the repository root (the router reads `settings.json` from the working directory):
 
 ```batch
 go run .

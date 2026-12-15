@@ -18,22 +18,9 @@ type NotificationSample struct {
 	Data []byte
 }
 
-// BuildNotificationStream packs samples into the official
-// AdsNotificationStream wire format (the command 0x0008 push):
-//
-//	Length      4 bytes   size of everything after this field
-//	Stamps      4 bytes   number of stamp entries
-//	per stamp:
-//	  TimeStamp 8 bytes   Windows FILETIME
-//	  Samples   4 bytes   number of samples
-//	  per sample:
-//	    Handle  4 bytes   notification handle
-//	    Size    4 bytes   sample size
-//	    Data    n bytes   sample payload
-//
-// All samples share the single stamp; this stack pushes one sample per
-// event. The format also allows batched stamped samples, which
-// ParseNotificationStream accepts.
+// BuildNotificationStream packs samples into the official command 0x0008
+// push format (the wire layout is documented in specs/README.md §4). All
+// samples share the single stamp; this stack pushes one sample per event.
 func BuildNotificationStream(timestamp uint64, samples ...NotificationSample) []byte {
 	size := 8 + 12 // stream header + one stamp header
 	for i := range samples {
