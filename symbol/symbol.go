@@ -38,6 +38,16 @@ type Symbol struct {
 
 	// Flags holds ADSSYMBOLFLAG_* bits (ads.SymbolFlag*).
 	Flags uint32
+
+	// Value attaches the symbol's value to the record. A SymbolicServer
+	// serves handle-based reads from it and writes into it, so an in-memory
+	// symbol needs no read/write callbacks. The slice aliases the caller's
+	// memory: writes through the server are visible in the backing array,
+	// which the caller must keep. It is runtime state, not part of the
+	// symbol upload wire format — uploads yield nil values and symbol-table
+	// migration (download) drops them. Reads longer than the value are
+	// zero-padded; writes longer than the value are rejected.
+	Value []byte
 }
 
 /* ===================== ENTRY CODEC ===================== */

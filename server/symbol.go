@@ -100,11 +100,16 @@ func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 	inner.symRead = ss.handleSymbolVersionRead
 
 	// Serve symbol-handle notification samples through OnReadSymbol, so a
-	// server that only provides symbol callbacks still pushes; without it
-	// the raw OnRead serves the sample.
+	// server that only provides symbol callbacks still pushes; the attached
+	// value serves the sample when no callback is set; without either the
+	// raw OnRead serves the sample.
 	inner.symNotifRead = func(sym Symbol, buf []byte) (ads.ErrorCode, bool) {
 		if ss.OnReadSymbol != nil {
 			return ss.OnReadSymbol(sym, buf), true
+		}
+		if sym.Value != nil {
+			copy(buf, sym.Value)
+			return ads.NoError, true
 		}
 		return ads.DeviceInvalidOffset, false
 	}
@@ -412,6 +417,11 @@ func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, le
 		err = rpc(data, nil)
 	case ss.OnReadSymbol != nil:
 		err = ss.OnReadSymbol(*sym, data)
+	case sym.Value != nil:
+		// The attached value serves the read; a request longer than the
+		// value is zero-padded (the frame builder cleared the buffer).
+		copy(data, sym.Value)
+		err = ads.NoError
 	case ss.OnRead != nil:
 		err = ss.OnRead(sym.IndexGroup, sym.IndexOffset, data)
 	default:
@@ -442,6 +452,16 @@ func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle ui
 		err = rpc(nil, data)
 	case ss.OnWriteSymbol != nil:
 		err = ss.OnWriteSymbol(*sym, data)
+	case sym.Value != nil:
+		// The write lands in the attached value's backing array — visible
+		// to whoever owns it. A write larger than the value has nowhere to
+		// go and is rejected.
+		if len(data) > len(sym.Value) {
+			err = ads.DeviceInvalidData
+		} else {
+			copy(sym.Value, data)
+			err = ads.NoError
+		}
 	case ss.OnWrite != nil:
 		err = ss.OnWrite(sym.IndexGroup, sym.IndexOffset, data)
 	default:
@@ -491,6 +511,13 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 			switch {
 			case ss.OnWriteSymbol != nil:
 				err = ss.OnWriteSymbol(*sym, writeData)
+			case sym.Value != nil:
+				if len(writeData) > len(sym.Value) {
+					err = ads.DeviceInvalidData
+				} else {
+					copy(sym.Value, writeData)
+					err = ads.NoError
+				}
 			case ss.OnWrite != nil:
 				err = ss.OnWrite(sym.IndexGroup, sym.IndexOffset, writeData)
 			default:
@@ -501,6 +528,9 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 			switch {
 			case ss.OnReadSymbol != nil:
 				err = ss.OnReadSymbol(*sym, readBuf)
+			case sym.Value != nil:
+				copy(readBuf, sym.Value)
+				err = ads.NoError
 			case ss.OnRead != nil:
 				err = ss.OnRead(sym.IndexGroup, sym.IndexOffset, readBuf)
 			default:

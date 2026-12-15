@@ -20,7 +20,7 @@ func TestBuildParseRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseEntry(BuildEntry): %v", err)
 	}
-	if *got != want {
+	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("round trip = %+v, want %+v", *got, want)
 	}
 
@@ -30,7 +30,7 @@ func TestBuildParseRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseEntry(BuildEntry): %v", err)
 	}
-	if *got != want {
+	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("round trip = %+v, want %+v", *got, want)
 	}
 }
@@ -252,7 +252,7 @@ func TestBuildParseEntriesRoundTrip(t *testing.T) {
 		t.Fatalf("parsed %d symbols, want %d", len(got), len(syms))
 	}
 	for i := range syms {
-		if got[i] != syms[i] {
+		if !reflect.DeepEqual(got[i], syms[i]) {
 			t.Errorf("symbol %d = %+v, want %+v", i, got[i], syms[i])
 		}
 	}
@@ -346,7 +346,7 @@ func TestBuildParseDownloadPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseEntries(blob): %v", err)
 	}
-	if len(gotBlob) != 2 || gotBlob[0] != syms[0] || gotBlob[1] != syms[1] {
+	if len(gotBlob) != 2 || !reflect.DeepEqual(gotBlob[0], syms[0]) || !reflect.DeepEqual(gotBlob[1], syms[1]) {
 		t.Errorf("blob entries = %+v, want %+v", gotBlob, syms)
 	}
 
@@ -359,7 +359,7 @@ func TestBuildParseDownloadPayload(t *testing.T) {
 		t.Fatalf("parsed %d symbols, want %d", len(got), len(syms))
 	}
 	for i := range syms {
-		if got[i] != syms[i] {
+		if !reflect.DeepEqual(got[i], syms[i]) {
 			t.Errorf("symbol %d = %+v, want %+v", i, got[i], syms[i])
 		}
 	}
