@@ -1,10 +1,7 @@
 // Package integration contains end-to-end tests that run the full stack —
-// router, server and client — together over real TCP connections.
-//
-// The router is started from a real settings.json (official TcpRouter schema)
-// on a non-default TcpPort, so these tests also cover the config-driven port
-// path end to end. The port must not be the standard 48898: go test runs
-// package binaries in parallel and the client package's tests bind that port.
+// router, server and client — together over real TCP connections, the router
+// started from a real settings.json on a non-default TcpPort (48898 is off
+// limits: the client package's tests bind it).
 package integration
 
 import (

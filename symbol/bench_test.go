@@ -8,8 +8,8 @@ import (
 	"github.com/PeterZerlauth/beckhoff/ads"
 )
 
-// BenchmarkEncodeString measures the ANSI string encode path for a typical
-// STRING(255) symbol with an 80-character value.
+// BenchmarkEncodeString measures the ANSI string encode path: STRING(255)
+// with an 80-character value.
 func BenchmarkEncodeString(b *testing.B) {
 	value := strings.Repeat("x", 80)
 	b.ResetTimer()
@@ -20,9 +20,8 @@ func BenchmarkEncodeString(b *testing.B) {
 	}
 }
 
-// BenchmarkEncodeWString measures the UTF-16LE encode path for a typical
-// WSTRING(80) symbol — the 162-byte wire size (2*80+2) — with an
-// 80-character value; the A9 any-string write path.
+// BenchmarkEncodeWString measures the UTF-16LE encode path: WSTRING(80),
+// 162 bytes on the wire.
 func BenchmarkEncodeWString(b *testing.B) {
 	value := strings.Repeat("x", 80)
 	b.ResetTimer()
@@ -34,7 +33,7 @@ func BenchmarkEncodeWString(b *testing.B) {
 }
 
 // BenchmarkDecodeWString measures the UTF-16LE decode path for a full
-// WSTRING(80) buffer (80 code units, no early NUL).
+// WSTRING(80) buffer.
 func BenchmarkDecodeWString(b *testing.B) {
 	buf := make([]byte, 162)
 	for i := 0; i+1 < len(buf); i += 2 {
@@ -49,7 +48,7 @@ func BenchmarkDecodeWString(b *testing.B) {
 }
 
 // benchSymbols builds a realistic symbol table of n symbols with mixed data
-// types — the shape a PLC program's GVL/PRG variables come in.
+// types, the shape a PLC program's GVL/PRG variables come in.
 func benchSymbols(n int) []Symbol {
 	types := []struct {
 		dt   ads.DataType
@@ -78,8 +77,8 @@ func benchSymbols(n int) []Symbol {
 	return syms
 }
 
-// BenchmarkBuildEntries measures the symbol-table upload blob construction
-// for a 100-symbol table.
+// BenchmarkBuildEntries measures upload blob construction for a 100-symbol
+// table.
 func BenchmarkBuildEntries(b *testing.B) {
 	syms := benchSymbols(100)
 	b.ResetTimer()
@@ -88,8 +87,8 @@ func BenchmarkBuildEntries(b *testing.B) {
 	}
 }
 
-// BenchmarkParseEntries measures the symbol-table upload blob parse for a
-// 100-symbol table — the client-side symbol discovery path.
+// BenchmarkParseEntries measures upload blob parse for a 100-symbol table,
+// the client-side symbol discovery path.
 func BenchmarkParseEntries(b *testing.B) {
 	blob := BuildEntries(benchSymbols(100))
 	b.ResetTimer()

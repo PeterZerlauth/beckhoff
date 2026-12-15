@@ -10,10 +10,7 @@ import (
 )
 
 // BenchmarkRouterForward measures the per-packet forwarding hot path: route
-// lookup plus hand-off to the destination connection. The destination is a
-// registered local device whose connection is drained continuously, so the
-// measurement isolates the Forward machinery (goroutine/channel/timer per
-// packet in the baseline) from real network behaviour.
+// lookup plus hand-off to a drained local destination.
 func BenchmarkRouterForward(b *testing.B) {
 	logger.GetLogger(b.TempDir(), 7)
 	r := NewRouter()

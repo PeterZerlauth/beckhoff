@@ -35,9 +35,8 @@ func newPipeClient(t *testing.T) (*Client, net.Conn) {
 }
 
 // startReader wires the connection reader that routes responses to in-flight
-// requests. Tests that call do() directly need it, as Connect does in
-// production; register tests must NOT start it, because register() reads its
-// handshake response synchronously on the same connection.
+// requests. Tests that call do() directly need it; register tests must NOT
+// start it, because register() reads its handshake response synchronously.
 func startReader(c *Client) {
 	go c.readLoop(c.conn)
 }

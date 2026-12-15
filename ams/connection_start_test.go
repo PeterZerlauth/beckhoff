@@ -9,9 +9,8 @@ import (
 	"time"
 )
 
-// TestConnectionStart drives the full client-side startup: dial the router,
-// complete the PortConnect handshake, then run packets through the loop and
-// worker goroutines and shut down cleanly via Close.
+// TestConnectionStart drives the full client-side startup: dial, PortConnect
+// handshake, packet processing, clean shutdown.
 func TestConnectionStart(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -48,10 +47,8 @@ func TestConnectionStart(t *testing.T) {
 		}
 		connCh <- conn
 
-		// The test writes the request frame from this side (like a router
-		// forwarding a packet); the worker's response comes back here. The
-		// request itself travels in the other direction, so it is never read
-		// on this side.
+		// The test writes the request frame from this side (like a router);
+		// the worker's response comes back here.
 		respLen := <-respLenCh
 		resp := make([]byte, respLen)
 		if _, err := io.ReadFull(conn, resp); err != nil {
@@ -84,8 +81,8 @@ func TestConnectionStart(t *testing.T) {
 		t.Fatal("router side did not complete the handshake")
 	}
 
-	// A packet written from the router side must reach the handler, and the
-	// handler response must come back over the same connection.
+	// A packet from the router side reaches the handler; its response comes
+	// back over the same connection.
 	body := []byte("hello")
 	hdr := &Header{CommandID: 0x0002, DataLength: uint32(len(body))}
 	frame := binary.LittleEndian.AppendUint16(nil, AmsTcpCmdPacket)
@@ -93,8 +90,8 @@ func TestConnectionStart(t *testing.T) {
 	frame = append(frame, hdr.Encode()...)
 	frame = append(frame, body...)
 
-	// The handler echoes the packet with a 2-byte prefix; the worker strips
-	// nothing, so the response is 2 + (frame minus its TCP header).
+	// The handler echoes the packet with a 2-byte prefix; the response is
+	// that echo, unchanged.
 	respLenCh <- 2 + len(frame) - TcpHeaderSize
 	routerConn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if _, err := routerConn.Write(frame); err != nil {
@@ -251,8 +248,8 @@ func TestConnectionLoopStopBranches(t *testing.T) {
 		done := make(chan struct{})
 		go func() { c.loop(); close(done) }()
 
-		// Stop first, then let the read fail: the loop must exit through the
-		// isClosing branch instead of treating the failure as a peer gone.
+		// Stop first, then fail the read: the loop must exit via the
+		// isClosing branch, not treat it as a peer gone.
 		close(c.stop)
 		peer.Close()
 		waitDone(t, done, "loop on stop+EOF")
@@ -280,8 +277,8 @@ func TestConnectionLoopStopBranches(t *testing.T) {
 			t.Fatalf("write packet: %v", err)
 		}
 
-		// The loop blocks handing the packet to a worker; closing stop must
-		// unblock it.
+		// Closing stop must unblock the loop while it hands the packet to
+		// a worker.
 		close(c.stop)
 		waitDone(t, done, "loop blocked on jobs")
 	})

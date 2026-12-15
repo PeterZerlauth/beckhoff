@@ -25,9 +25,8 @@ const (
 func setup(t *testing.T) *client.Client {
 	t.Helper()
 
-	// Point the global logger at a temp dir so test runs do not drop daily
-	// log files into the source tree. Must run before the router/server are
-	// created, since they initialise the logger singleton on first use.
+	// Point the global logger at a temp dir so test runs do not drop log
+	// files into the source tree.
 	logger.GetLogger(t.TempDir(), 7)
 
 	r := router.NewRouter()

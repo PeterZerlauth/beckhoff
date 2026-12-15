@@ -11,8 +11,7 @@ import (
 )
 
 // newTestServer returns a server with the logger redirected to a temp dir.
-// The server is not started, so HandlePacket can be exercised without a
-// router or any network access.
+// It is not started: HandlePacket is exercised without a router.
 func newTestServer(t *testing.T, name string) *server.Server {
 	t.Helper()
 	logger.GetLogger(t.TempDir(), 7)
@@ -92,8 +91,7 @@ func TestHandlePacketTooSmall(t *testing.T) {
 func TestHandlePacketUnknownCommand(t *testing.T) {
 	srv := newTestServer(t, "Test")
 
-	// 0x000A/0x000B are undefined ADS commands (the notification commands
-	// 0x0006-0x0008 are implemented and tested separately).
+	// 0x000A/0x000B are undefined ADS commands.
 	for _, cmd := range []uint16{ads.CmdInvalid, 0x000A, 0x000B, 0xFFFF} {
 		resp, err := srv.HandlePacket(buildReq(cmd, 1, nil))
 		if resp != nil || err != nil {
@@ -103,10 +101,9 @@ func TestHandlePacketUnknownCommand(t *testing.T) {
 }
 
 // notifReq assembles an AddDeviceNotification request with the official
-// layout: index group (4) + index offset (4) + length (4) + transmission
-// mode (4) + max delay (4) + cycle time (4) + 16 reserved zero bytes. Max
-// delay and cycle time go in as milliseconds and are encoded as 100ns ticks
-// on the wire, like the official client.
+// layout: group (4) + offset (4) + length (4) + mode (4) + max delay (4) +
+// cycle time (4) + 16 reserved bytes. Delays go in as milliseconds and are
+// encoded as 100ns ticks, like the official client.
 func notifReq(group, offset, length uint32, mode ads.AdsTransMode, maxDelayMS, cycleTimeMS uint32) []byte {
 	payload := make([]byte, 40)
 	binary.LittleEndian.PutUint32(payload[0:4], group)
@@ -418,9 +415,8 @@ func TestHandlePacketRead(t *testing.T) {
 	})
 
 	t.Run("OversizedLength", func(t *testing.T) {
-		// A read larger than a packet can never be answered — the server
-		// must reject it with DeviceInvalidSize instead of allocating an
-		// unbounded buffer from the bogus length field.
+		// A read larger than a packet can never be answered: reject with
+		// DeviceInvalidSize instead of allocating.
 		srv := newTestServer(t, "Test")
 		srv.OnRead = func(group, offset uint32, buf []byte) ads.ErrorCode {
 			t.Error("OnRead must not be called for an oversized length")

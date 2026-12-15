@@ -13,8 +13,7 @@ import (
 )
 
 // BenchmarkHandlePacketRead measures the server-side read hot path in
-// isolation (no networking): HandlePacket dispatch, the OnRead callback and
-// response framing.
+// isolation (no networking).
 func BenchmarkHandlePacketRead(b *testing.B) {
 	logger.GetLogger(b.TempDir(), 7)
 
@@ -36,18 +35,14 @@ func BenchmarkHandlePacketRead(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		// Recycle the response frame, as the ams connection worker does
-		// after sending it — this keeps the packet buffer pool warm and
-		// the benchmark allocation-free in steady state.
+		// Recycle the response frame, as the connection worker does:
+		// keeps the pool warm and the benchmark allocation-free.
 		ams.PutBuffer(resp)
 	}
 }
 
 // BenchmarkHandlePacketConcurrent hammers the read and write hot paths from
-// many goroutines (b.RunParallel spreads over GOMAXPROCS), the way a server
-// with several client connections does. It is the pprof target for the
-// server hot path: pool and lock behaviour under concurrency does not show
-// up in the single-goroutine benchmarks.
+// many goroutines, the way a server with several client connections does.
 func BenchmarkHandlePacketConcurrent(b *testing.B) {
 	logger.GetLogger(b.TempDir(), 7)
 
@@ -70,8 +65,8 @@ func BenchmarkHandlePacketConcurrent(b *testing.B) {
 	b.Cleanup(srv.Stop)
 
 	// HandlePacket treats the request as read-only, so the goroutines can
-	// share the frames; every response is a pooled buffer the calling
-	// goroutine recycles, exactly as the connection worker does.
+	// share the frames; each response is a pooled buffer the calling
+	// goroutine recycles.
 	readReq := buildReq(ads.CmdRead, 1, rPayload(1, 7, 2))
 	writeReq := buildReq(ads.CmdWrite, 2, writePayload(1, 7, make([]byte, 2)))
 
@@ -95,8 +90,8 @@ func BenchmarkHandlePacketConcurrent(b *testing.B) {
 }
 
 // acquireBenchSymbolHandle resolves a symbol name to its handle the way an
-// official client does: a Read/Write on ADSIGRP_SYM_HNDBYNAME carrying the
-// NUL-terminated name, answered with the handle in the response body.
+// official client does: Read/Write on ADSIGRP_SYM_HNDBYNAME with the
+// NUL-terminated name.
 func acquireBenchSymbolHandle(b *testing.B, ss *server.SymbolicServer, name string) uint32 {
 	b.Helper()
 
@@ -112,8 +107,7 @@ func acquireBenchSymbolHandle(b *testing.B, ss *server.SymbolicServer, name stri
 	if err != nil {
 		b.Fatalf("HNDBYNAME: %v", err)
 	}
-	// Response payload: [result][handle]; the frame carries a 6-byte TCP
-	// header and a 32-byte AMS header in front of it.
+	// Response payload: [result][handle].
 	h := binary.LittleEndian.Uint32(resp[ams.TcpHeaderSize+ams.HeaderSize+4:])
 	ams.PutBuffer(resp)
 	if h == 0 {
@@ -123,8 +117,7 @@ func acquireBenchSymbolHandle(b *testing.B, ss *server.SymbolicServer, name stri
 }
 
 // newBenchSymbolicServer builds a SymbolicServer exposing a uint16 at (1,7)
-// behind the symbol BENCH.sym, without starting it (the benchmark drives
-// HandlePacket directly, like BenchmarkHandlePacketRead).
+// behind BENCH.sym, without starting it.
 func newBenchSymbolicServer(b *testing.B) *server.SymbolicServer {
 	b.Helper()
 
@@ -149,9 +142,8 @@ func newBenchSymbolicServer(b *testing.B) *server.SymbolicServer {
 	return ss
 }
 
-// BenchmarkSymbolValueRead measures the symbol handle read path: a CmdRead
-// on ADSIGRP_SYM_VALBYHND, the request official clients send for every
-// symbol access.
+// BenchmarkSymbolValueRead measures the symbol handle read path: CmdRead on
+// ADSIGRP_SYM_VALBYHND.
 func BenchmarkSymbolValueRead(b *testing.B) {
 	logger.GetLogger(b.TempDir(), 7)
 	ss := newBenchSymbolicServer(b)
@@ -173,9 +165,8 @@ func BenchmarkSymbolValueRead(b *testing.B) {
 	}
 }
 
-// BenchmarkSymbolValueWrite measures the symbol handle write path: a CmdWrite
-// on ADSIGRP_SYM_VALBYHND without a registered notification, the plain
-// control-write case.
+// BenchmarkSymbolValueWrite measures the symbol handle write path: CmdWrite
+// on ADSIGRP_SYM_VALBYHND without a registered notification.
 func BenchmarkSymbolValueWrite(b *testing.B) {
 	logger.GetLogger(b.TempDir(), 7)
 	ss := newBenchSymbolicServer(b)
@@ -200,8 +191,7 @@ func BenchmarkSymbolValueWrite(b *testing.B) {
 }
 
 // BenchmarkSymbolValueReadWrite measures the Read/Write command on
-// ADSIGRP_SYM_VALBYHND — the wire command the official C# client's
-// ReadWrite(variableHandle, ...) and PLC method calls send.
+// ADSIGRP_SYM_VALBYHND — what the official client's ReadWrite sends.
 func BenchmarkSymbolValueReadWrite(b *testing.B) {
 	logger.GetLogger(b.TempDir(), 7)
 	ss := newBenchSymbolicServer(b)

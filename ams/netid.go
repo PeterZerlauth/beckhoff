@@ -6,18 +6,19 @@ import (
 	"strings"
 )
 
-// NetID to String
+// FromBytes copies the six bytes of netId into n.
 func (n *NetId) FromBytes(netId []byte) {
 	*n = NetId(netId)
 }
 
-// NetID to String
+// String formats the NetId as six decimal bytes separated by dots,
+// like "192.168.1.1.1.1".
 func (n NetId) String() string {
 	return fmt.Sprintf("%d.%d.%d.%d.%d.%d",
 		n[0], n[1], n[2], n[3], n[4], n[5])
 }
 
-// Parse NetId
+// ParseNetId parses a dotted string like "1.2.3.4.5.6" into a NetId.
 func ParseNetId(s string) (NetId, error) {
 	var n NetId
 

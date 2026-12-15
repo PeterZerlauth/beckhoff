@@ -18,24 +18,23 @@ import (
 )
 
 // fakeNetId / fakePort are the AMS address the fake router answers with
-// during the PortConnect handshake; they become the server's source address
-// in every frame it pushes.
+// during PortConnect; they become the server's source address in pushes.
 var (
 	fakeNetId = ams.NetId{192, 168, 1, 20, 1, 1}
 	fakePort  = uint16(25000)
 )
 
 // clientNetId / clientPort are the AMS source address of the request that
-// registers a notification (see buildReq): samples for that notification are
-// pushed back to this address.
+// registers a notification; that notification's samples are pushed back to
+// this address.
 var (
 	clientNetId = ams.NetId{192, 168, 1, 30, 1, 1}
 	clientPort  = uint16(40000)
 )
 
 // fakeRouter is a minimal stand-in for the AMS router in server unit tests:
-// it accepts the server's connection, completes the official PortConnect
-// handshake and then collects every AMS/TCP frame the server writes to it.
+// it handshakes the server's connection and collects every frame the server
+// writes to it.
 type fakeRouter struct {
 	ln net.Listener
 
@@ -127,9 +126,8 @@ func (fr *fakeRouter) handshake(conn net.Conn) error {
 	return err
 }
 
-// closeConn kills the server's connection with a reset, so the next push by
-// the server fails. Callers should give the reset a moment to arrive before
-// triggering a push.
+// closeConn kills the server's connection with a reset, so the next push
+// fails. Give the reset a moment to arrive before triggering a push.
 func (fr *fakeRouter) closeConn() {
 	fr.mu.Lock()
 	conn := fr.conn
@@ -143,10 +141,8 @@ func (fr *fakeRouter) closeConn() {
 	_ = conn.Close()
 }
 
-// sendNote writes a router note frame (AmsTcpCmdRouterNote) to the server's
-// router connection, the way the Go router announces a peer disconnect
-// (ams.RouterNotePeerClosed). The server's note handler picks it up on its
-// reader goroutine.
+// sendNote writes a router note frame the way the Go router announces a peer
+// disconnect (ams.RouterNotePeerClosed).
 func (fr *fakeRouter) sendNote(t *testing.T, payload []byte) {
 	t.Helper()
 	fr.mu.Lock()
@@ -217,9 +213,9 @@ func writePayload(group, offset uint32, data []byte) []byte {
 	return append(req, data...)
 }
 
-// startNotifServer starts a server against the fake router. It exposes a
-// uint16 at (1,1) (cycle source), plus readable/writable uint16s at (1,5)
-// and (1,7) (on-change source). The server is stopped when the test ends.
+// startNotifServer starts a server against the fake router: a uint16 at
+// (1,1) (cycle source) plus readable/writable uint16s at (1,5) and (1,7)
+// (on-change source). The server stops when the test ends.
 func startNotifServer(t *testing.T, fr *fakeRouter) *server.Server {
 	t.Helper()
 	logger.GetLogger(t.TempDir(), 7)
@@ -412,7 +408,7 @@ drain:
 
 // startInternalChangeServer starts a server that keeps its own uint16 at
 // (1,7). The test mutates it through the returned setter (OnRead reads it
-// under the same lock), simulating a server-internal data change — the
+// under the same lock). This simulates a server-internal data change, the
 // scenario NotifyChange exists for.
 func startInternalChangeServer(t *testing.T, fr *fakeRouter) (*server.Server, func(uint16)) {
 	t.Helper()
@@ -551,11 +547,11 @@ func symbolHandle(t *testing.T, ss *server.SymbolicServer, name string) uint32 {
 }
 
 // TestNotificationBySymbolHandle verifies the official symbol-path
-// subscription flow: the client resolves the symbol to a variable handle and
+// subscription flow. The client resolves the symbol to a variable handle, then
 // registers the notification on ADSIGRP_SYM_VALBYHND (IG 0xF005) with the
-// handle as indexOffset — the server translates it to the symbol's raw
-// address, pushes samples when the variable changes, and tears the
-// notification down when the handle is released.
+// handle as indexOffset. The server translates it to the symbol's raw address.
+// It pushes samples when the variable changes, and tears the notification down
+// when the handle is released.
 func TestNotificationBySymbolHandle(t *testing.T) {
 	fr := newFakeRouter(t)
 	ss := startNotifSymbolicServer(t, fr)
@@ -683,12 +679,12 @@ func startSymbolNotifServerWith(t *testing.T, fr *fakeRouter, cb symNotifCallbac
 }
 
 // TestNotificationBySymbolHandleSymbolCallbacksOnly covers the symbol
-// callbacks only configuration: a server that provides OnReadSymbol /
-// OnWriteSymbol but no raw OnRead / OnWrite still pushes samples for
-// notifications registered on a symbol handle — the flow official clients
-// use to subscribe by symbol path. It also proves the registration baseline
-// is read through the symbol callback: writing the baseline value back does
-// not push (a failed baseline would push on the first write instead).
+// callbacks only configuration: a server with OnReadSymbol / OnWriteSymbol but
+// no raw OnRead / OnWrite. It still pushes samples for notifications registered
+// on a symbol handle, the flow official clients use to subscribe by symbol
+// path. It also proves the registration baseline is read through the symbol
+// callback. Writing the baseline value back then does not push; a failed
+// baseline would push on the first write instead.
 func TestNotificationBySymbolHandleSymbolCallbacksOnly(t *testing.T) {
 	fr := newFakeRouter(t)
 
@@ -1043,11 +1039,11 @@ func TestNotificationReadErrorSkipsPush(t *testing.T) {
 }
 
 // TestOnClientDisconnectNote covers the Go router's disconnect announcement
-// (ams.RouterNotePeerClosed): the server's note handler fires the
-// OnClientDisconnect hook with the peer's AMS identity and reaps the device
-// notifications registered by that endpoint — without them they would push
-// samples to a dead address forever. The reap runs before the hook, so when
-// the hook fires the orphaned registrations are already gone.
+// (ams.RouterNotePeerClosed). The server's note handler fires the
+// OnClientDisconnect hook with the peer's AMS identity. It also reaps the
+// device notifications registered by that endpoint; without them they would
+// push samples to a dead address forever. The reap runs before the hook, so
+// when the hook fires the orphaned registrations are already gone.
 func TestOnClientDisconnectNote(t *testing.T) {
 	fr := newFakeRouter(t)
 	srv := startNotifServer(t, fr)

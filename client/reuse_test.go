@@ -12,13 +12,9 @@ import (
 	"github.com/PeterZerlauth/beckhoff/ams"
 )
 
-// This file verifies improvement-list item A3 (connection reuse): after a
+// This file verifies connection reuse (improvement-list item A3): after a
 // single Connect, every request mode must reuse the one registered router
-// connection — no operation may dial a new TCP connection. The audit found
-// the guarantee structural (the package has a single net.DialTimeout in
-// ConnectAddress and every request funnels through do(), which writes to
-// c.conn); the test below pins it empirically so a future per-op dial cannot
-// slip in unnoticed.
+// connection — no operation may dial a new TCP connection.
 
 // countingListener wraps a net.Listener and counts accepted TCP connections.
 type countingListener struct {
@@ -35,10 +31,8 @@ func (l *countingListener) Accept() (net.Conn, error) {
 }
 
 // startReuseResponder runs a minimal AMS/TCP endpoint on the listener: it
-// completes the PortConnect registration handshake and then answers
-// read/write/readWrite and notification requests with valid responses, so
-// every client request mode completes normally. It only ever answers on a
-// connection the client opened — it never dials.
+// completes the PortConnect handshake and then answers read/write/readWrite
+// and notification requests. It never dials.
 func startReuseResponder(t *testing.T, ln *countingListener) {
 	t.Helper()
 	go func() {
@@ -152,10 +146,8 @@ func reuseRespond(req *ams.Header, payload []byte) (hdr *ams.Header, body []byte
 	return nil, nil, false
 }
 
-// TestConnectionReuseAcrossRequestModes verifies that a single Connect yields
-// a single TCP connection that every request mode reuses. A counting listener
-// records accepted TCP connections; a steady read/write workload plus the
-// handle-based symbol flow and a notification add/delete must keep it at 1.
+// TestConnectionReuseAcrossRequestModes verifies that a single Connect
+// yields a single TCP connection that every request mode reuses.
 func TestConnectionReuseAcrossRequestModes(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

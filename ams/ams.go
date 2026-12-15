@@ -10,14 +10,13 @@ const (
 	MaxPacketSize = 10 * 1024 * 1024
 
 	// RouterTcpPort is the standard AMS/TCP router port (0xBF02 = 48898).
-	// The official Beckhoff TcpRouter listens on it unless the configuration
-	// overrides it with a non-default "TcpPort".
+	// The official TcpRouter listens on it unless configured otherwise.
 	RouterTcpPort = 0xBF02
 )
 
 // AMS/TCP command words: the first 2 bytes of the 6-byte AMS/TCP header.
 // Command 0 carries a normal AMS packet; the others are router control
-// messages and have a small body instead of an AMS header.
+// messages with a small body instead of an AMS header.
 const (
 	AmsTcpCmdPacket      uint16 = 0x0000 // Carries an AMS packet
 	AmsTcpCmdPortClose   uint16 = 0x0001 // Deregisters a registered AMS port
@@ -28,11 +27,10 @@ const (
 
 // Router notes: payloads of AmsTcpCmdRouterNote (0x1001) frames. The
 // official router's note format is not publicly documented; this stack
-// defines one note — a peer-closed announcement the Go router sends to the
-// endpoints a disconnecting client talked to — so servers can clean up
-// per-client state (orphaned device notifications, lifecycle hooks).
-// Real TwinCAT routers never send these notes, and Go servers treat them
-// as optional: everything works without them.
+// defines one note: a peer-closed announcement. The Go router sends it to
+// the endpoints a disconnecting client talked to, so servers can clean up
+// per-client state. Official routers never send it; Go treats it as
+// optional.
 const (
 	RouterNotePeerClosed uint16 = 1 // a peer AMS endpoint disconnected
 )
@@ -41,8 +39,7 @@ const (
 // note type (2) + AMS NetId (6) + AMS port (2).
 const RouterNotePeerClosedSize = 10
 
-// BuildRouterNotePeerClosed builds the payload of a peer-closed note for
-// the endpoint identified by netId and port.
+// BuildRouterNotePeerClosed builds a peer-closed note payload for netId:port.
 func BuildRouterNotePeerClosed(netId NetId, port uint16) []byte {
 	payload := make([]byte, RouterNotePeerClosedSize)
 	binary.LittleEndian.PutUint16(payload[0:2], RouterNotePeerClosed)
@@ -51,9 +48,8 @@ func BuildRouterNotePeerClosed(netId NetId, port uint16) []byte {
 	return payload
 }
 
-// ParseRouterNotePeerClosed decodes a peer-closed note payload and reports
-// the endpoint it announces; ok is false when the payload is too short or
-// carries a different note type.
+// ParseRouterNotePeerClosed decodes a peer-closed note payload. ok is false
+// when the payload is too short or carries a different note type.
 func ParseRouterNotePeerClosed(payload []byte) (netId NetId, port uint16, ok bool) {
 	if len(payload) < RouterNotePeerClosedSize {
 		return NetId{}, 0, false
@@ -65,8 +61,8 @@ func ParseRouterNotePeerClosed(payload []byte) (netId NetId, port uint16, ok boo
 	return netId, binary.LittleEndian.Uint16(payload[8:10]), true
 }
 
-// AMS header state flags. Bit 2 (0x0004) marks an ADS command; bit 0
-// (0x0001) distinguishes a response (1) from a request (0).
+// AMS header state flags: bit 2 marks an ADS command; bit 0 tells a
+// response from a request.
 const (
 	AmsStateRequest  uint16 = 0x0004 // ADS command request
 	AmsStateResponse uint16 = 0x0005 // ADS command response
@@ -74,13 +70,11 @@ const (
 
 // AMS port values and ranges, from the Beckhoff AmsPort enumeration.
 const (
-	// AmsPortUnfixed (UNFIXEDPORT) is sent by ADS clients that want the
-	// router to assign them a dynamic port during PortConnect.
+	// AmsPortUnfixed (UNFIXEDPORT): the client asks the router to assign a
+	// dynamic port during PortConnect.
 	AmsPortUnfixed uint16 = 0
 
-	// Dynamic port range reserved for ADS clients. The router assigns free
-	// ports from this range when a client registers with AmsPortUnfixed;
-	// 65535 is reserved (USEDEFAULT) and therefore excluded.
+	// Dynamic port range for ADS clients; 65535 is reserved (USEDEFAULT).
 	AmsPortClientFirst uint16 = 32768 // 0x8000
 	AmsPortClientLast  uint16 = 65534 // 0xFFFE
 )

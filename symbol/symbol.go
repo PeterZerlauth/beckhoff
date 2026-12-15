@@ -1,8 +1,6 @@
 // Package symbol contains the shared building blocks of ADS named-symbol
-// access: the symbol metadata record, the AdsSymbolEntry wire codec and the
-// symbol-name wire encoding. The ADS client (name-based access and value
-// marshalling, see the client package) and the ADS server (symbol table and
-// symbol entry responses, see the server package) are both built on it.
+// access: the symbol metadata record, the AdsSymbolEntry wire codec, and the
+// symbol-name wire encoding. The client and server packages are built on it.
 package symbol
 
 import (
@@ -16,16 +14,13 @@ import (
 )
 
 // Symbol is the metadata record of a named symbol, shared by client and
-// server. On the client it is the record resolved by SymbolInfoByName (the
-// Go counterpart of the C# VariableInfo); on the server it is one entry of
-// the symbol table.
+// server.
 type Symbol struct {
 	// Name is the symbol name as registered on the server.
 	Name string
 
 	// IndexGroup and IndexOffset are the raw addresses of the symbol in the
-	// server's data space; they can be passed to Read/Write/ReadWrite
-	// directly as an alternative to name-based access.
+	// server's data space.
 	IndexGroup  uint32
 	IndexOffset uint32
 
@@ -47,10 +42,9 @@ type Symbol struct {
 
 /* ===================== ENTRY CODEC ===================== */
 
-// BuildEntry encodes a Symbol as an AdsSymbolEntry: the fixed
-// ads.SymbolEntryHeaderSize-byte header followed by the NUL-terminated name,
-// type and comment strings. This is the wire format of the symbol entries
-// returned by ADSIGRP_SYM_INFOBYNAMEEX.
+// BuildEntry encodes a Symbol as an AdsSymbolEntry: the fixed header
+// followed by the NUL-terminated name, type and comment strings (the wire
+// format of ADSIGRP_SYM_INFOBYNAMEEX responses).
 func BuildEntry(sym *Symbol) []byte {
 	name := []byte(sym.Name)
 	typ := []byte(sym.Type)
@@ -80,10 +74,8 @@ func BuildEntry(sym *Symbol) []byte {
 	return buf
 }
 
-// ParseEntry decodes an AdsSymbolEntry: the fixed header followed by the
-// NUL-terminated name, type and comment strings. The string lengths from the
-// header are authoritative, so trailing separators are skipped rather than
-// relied upon.
+// ParseEntry decodes an AdsSymbolEntry. The string lengths in the header are
+// authoritative; the parser follows them and skips the trailing separators.
 func ParseEntry(entry []byte) (*Symbol, error) {
 	if len(entry) < ads.SymbolEntryHeaderSize {
 		return nil, fmt.Errorf("ads symbol entry: too short (%d bytes)", len(entry))
@@ -115,8 +107,8 @@ func ParseEntry(entry []byte) (*Symbol, error) {
 	return info, nil
 }
 
-// readNString reads a string of the given length at off, skips the following
-// NUL terminator, and returns the new offset.
+// readNString reads the string of the given length at off, skips its NUL
+// terminator, and returns the new offset.
 func readNString(entry []byte, off, length int) (string, int, error) {
 	if length < 0 || off+length+1 > len(entry) {
 		return "", off, fmt.Errorf("ads symbol entry: truncated string (length %d)", length)
@@ -128,9 +120,8 @@ func readNString(entry []byte, off, length int) (string, int, error) {
 /* ===================== SYMBOL UPLOAD ===================== */
 
 // BuildEntries encodes the symbols as a blob of consecutive AdsSymbolEntry
-// records — the wire format of ADSIGRP_SYM_UPLOAD (0xF00B). Each record is
-// exactly a BuildEntry, so a reader can walk the blob entry by entry using
-// the entryLength field.
+// records (the ADSIGRP_SYM_UPLOAD, 0xF00B, wire format), walkable entry by
+// entry via the entryLength field.
 func BuildEntries(syms []Symbol) []byte {
 	size := 0
 	for _, sym := range syms {
@@ -144,9 +135,8 @@ func BuildEntries(syms []Symbol) []byte {
 	return blob
 }
 
-// ParseEntries decodes a blob of consecutive AdsSymbolEntry records, as
-// returned by ADSIGRP_SYM_UPLOAD. A truncated or inconsistent blob is
-// reported as an error.
+// ParseEntries decodes a blob of AdsSymbolEntry records, as returned by
+// ADSIGRP_SYM_UPLOAD. Truncated or inconsistent blobs are errors.
 func ParseEntries(blob []byte) ([]Symbol, error) {
 	var out []Symbol
 	for off := 0; off < len(blob); {
@@ -169,18 +159,14 @@ func ParseEntries(blob []byte) ([]Symbol, error) {
 
 // BuildDownloadPayload encodes symbols as an ADSIGRP_SYM_DOWNLOAD (0xF00A)
 // write payload: the version-1 upload-info record (symbol count + blob size,
-// the 8 bytes ADSIGRP_SYM_UPLOADINFO returns) followed by the blob of
-// AdsSymbolEntry records that ADSIGRP_SYM_UPLOAD returns — the download is
-// the upload's wire format mirrored back into the server, which makes
-// "upload a table from one server, download it into another" a two-call
-// migration.
+// the 8 bytes ADSIGRP_SYM_UPLOADINFO returns) followed by the symbol blob —
+// the upload's wire format mirrored back into the server, so "upload a table
+// from one server, download it into another" is a two-call migration. An
+// empty table yields the 8-byte header alone.
 //
 // The payload layout is a Go-stack convention, not an official one: the
-// official stack exposes no symbol-download API (the C# client has none, the
-// C# server implements none, and the download payload XAE sends is not
-// publicly documented), so this format is self-consistent between the Go
-// client and the Go server instead of interoperable with TwinCAT tooling.
-// An empty table yields the 8-byte header alone.
+// official stack has no symbol-download API. The format is self-consistent
+// between the Go client and server, not interoperable with TwinCAT tooling.
 func BuildDownloadPayload(syms []Symbol) []byte {
 	blob := BuildEntries(syms)
 
@@ -192,9 +178,8 @@ func BuildDownloadPayload(syms []Symbol) []byte {
 
 // ParseDownloadPayload decodes an ADSIGRP_SYM_DOWNLOAD payload built by
 // BuildDownloadPayload and returns its symbol records. It validates the
-// upload-info header against the blob (declared count and size must match
-// what the entries add up to), so a truncated or inconsistent payload is
-// reported as an error.
+// upload-info header against the blob; truncated or inconsistent payloads are
+// errors.
 func ParseDownloadPayload(payload []byte) ([]Symbol, error) {
 	if len(payload) < 8 {
 		return nil, fmt.Errorf("ads symbol download: payload too short (%d bytes)", len(payload))
@@ -216,9 +201,8 @@ func ParseDownloadPayload(payload []byte) ([]Symbol, error) {
 }
 
 // Hash returns the FNV-1a hash of a symbol blob, reported as the hash field
-// of ADSIGRP_SYM_UPLOADINFO (0xF00C). Clients use it to detect symbol-table
-// changes; the algorithm itself is not fixed by the protocol, any consistent
-// hash works — this implementation just has to be stable for a given table.
+// of ADSIGRP_SYM_UPLOADINFO (0xF00C). The protocol does not fix the
+// algorithm; this one only has to be stable for a given table.
 func Hash(blob []byte) uint32 {
 	const (
 		offset32 = 2166136261
@@ -242,8 +226,8 @@ func TerminatedName(name string) []byte {
 	return append(b, 0)
 }
 
-// NameFromRequest extracts the NUL-terminated symbol name from a symbol
-// request's write data, trimming any trailing NUL padding.
+// NameFromRequest extracts the NUL-terminated symbol name from a request's
+// write data, trimming any trailing NUL padding.
 func NameFromRequest(data []byte) string {
 	if i := bytes.IndexByte(data, 0); i >= 0 {
 		data = data[:i]
@@ -253,10 +237,9 @@ func NameFromRequest(data []byte) string {
 
 /* ===================== VALUE MARSHALLING ===================== */
 
-// DecodeValue marshals raw symbol bytes to an appropriate Go value according
-// to the ADS data type, mirroring the C# ReadValue marshalling. Data types
-// without a direct Go mapping — or values too short for the declared type —
-// are returned as raw bytes.
+// DecodeValue converts raw symbol bytes to a Go value, following the ADS
+// data type (mirrors the C# ReadValue marshalling). Unmappable types and
+// values too short for the declared type come back as raw bytes.
 func DecodeValue(dt ads.DataType, buf []byte) any {
 	switch dt {
 	case ads.DtInt8:
@@ -312,9 +295,8 @@ func DecodeValue(dt ads.DataType, buf []byte) any {
 	return buf
 }
 
-// DecodeWString decodes a UTF-16LE string terminated at the first NUL code
-// unit, mirroring the C# WSTRING marshalling — the read-side counterpart of
-// EncodeWString.
+// DecodeWString decodes a UTF-16LE string, stopping at the first NUL code
+// unit (mirrors the C# WSTRING marshalling).
 func DecodeWString(buf []byte) string {
 	units := make([]uint16, 0, len(buf)/2)
 	for i := 0; i+1 < len(buf); i += 2 {
@@ -329,12 +311,10 @@ func DecodeWString(buf []byte) string {
 
 /* ===================== STRING ENCODING ===================== */
 
-// EncodeString encodes s for writing to a symbol of the given data type,
-// honoring the symbol's buffer size (the write-side counterpart of
-// DecodeValue): ADST_STRING becomes the raw bytes of s plus a NUL terminator,
-// ADST_WSTRING becomes UTF-16LE plus a NUL code unit (see EncodeWString).
-// Strings longer than the buffer are truncated so the terminator always
-// fits. Any other data type is an error.
+// EncodeString encodes s for a symbol of the given data type, honoring its
+// buffer size: ADST_STRING becomes raw bytes plus a NUL, ADST_WSTRING UTF-16LE
+// plus a NUL code unit. Overlong strings are truncated so the terminator
+// always fits; other data types are errors.
 func EncodeString(dt ads.DataType, s string, sizeBytes uint32) ([]byte, error) {
 	switch dt {
 	case ads.DtString:
@@ -353,12 +333,10 @@ func EncodeString(dt ads.DataType, s string, sizeBytes uint32) ([]byte, error) {
 	}
 }
 
-// EncodeWString encodes s as a UTF-16LE string terminated with a NUL code
-// unit, the official wire format for ADST_WSTRING (WSTRING(n) symbols carry
-// 2*n+2 bytes). Strings too long for the buffer are truncated at a code unit
-// boundary — never splitting a surrogate pair — so the terminator always
-// fits. Symbols smaller than 2 bytes cannot hold a terminated string and are
-// an error.
+// EncodeWString encodes s as a UTF-16LE string with a NUL code unit — the
+// official ADST_WSTRING wire format; a WSTRING(n) symbol carries 2*n+2 bytes.
+// Overlong strings are truncated at a code unit boundary, never splitting a
+// surrogate pair. Buffers smaller than 2 bytes are an error.
 func EncodeWString(s string, sizeBytes uint32) ([]byte, error) {
 	if sizeBytes < 2 {
 		return nil, fmt.Errorf("ads wstring: symbol size %d too small for a terminated string", sizeBytes)
@@ -370,7 +348,7 @@ func EncodeWString(s string, sizeBytes uint32) ([]byte, error) {
 	if len(units) > maxUnits {
 		units = units[:maxUnits]
 		// Truncation must not end on a lone high surrogate (D800–DBFF).
-		// maxUnits may be 0 (WSTRING(0)): nothing is left to check then.
+		// maxUnits can be 0 for WSTRING(0), leaving no units to check.
 		if len(units) > 0 {
 			if last := rune(units[len(units)-1]); last >= 0xD800 && last <= 0xDBFF {
 				units = units[:len(units)-1]

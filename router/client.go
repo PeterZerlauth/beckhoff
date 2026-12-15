@@ -11,7 +11,6 @@ import (
 	"github.com/PeterZerlauth/beckhoff/ams"
 )
 
-// client
 type Client struct {
 	conn   net.Conn
 	router *Router
@@ -19,19 +18,15 @@ type Client struct {
 	port   uint16
 	mu     sync.Mutex
 
-	// registered marks a client that completed the PortConnect handshake
-	// (a local device, server or client alike). Only registered clients
-	// get peer tracking and announce their disconnect: remote router
-	// connections manage their own clients and must not emit notes into
-	// the local network.
+	// registered is true once the client finished the PortConnect handshake:
+	// a local device. Only registered clients track peers and announce
+	// their disconnect; remote router connections manage their own clients
+	// and must not emit notes into the local network.
 	registered bool
 
-	// peers records the local routes this client forwarded packets to, so
-	// its disconnect can be announced to them (ams.RouterNotePeerClosed
-	// — the server uses it to reap the client's orphaned device
-	// notifications and fire lifecycle hooks). Only touched from this
-	// client's own goroutine (routeAMS and the deferred shutdown run
-	// sequentially), so it needs no lock.
+	// peers lists the local routes this client forwarded packets to; each
+	// gets a peer-closed note on disconnect. Only this client's goroutine
+	// touches the map, so it needs no lock.
 	peers map[routeKey]struct{}
 }
 
@@ -61,9 +56,9 @@ func (c *Client) RunWithoutRegister() {
 }
 
 // readPacket reads one AMS/TCP frame into a single pooled buffer: the
-// 6-byte header (command word + LE32 length) followed by length bytes of
-// body. It returns the command word and the whole frame, header included.
-// The caller owns frame and recycles it with ams.PutBuffer.
+// 6-byte header (command word + LE32 length) plus the body. It returns the
+// command word and the whole frame; the caller recycles it with
+// ams.PutBuffer.
 func (c *Client) readPacket() (command uint16, frame []byte, err error) {
 	var tcp [ams.TcpHeaderSize]byte
 	if _, err = io.ReadFull(c.conn, tcp[:]); err != nil {
@@ -76,8 +71,7 @@ func (c *Client) readPacket() (command uint16, frame []byte, err error) {
 		return 0, nil, fmt.Errorf("packet too large: %d", length)
 	}
 
-	// One pooled buffer for the whole frame, read directly into place: no
-	// per-packet body allocation and no reassembly copy when forwarding.
+	// One pooled buffer for the whole frame, read directly into place.
 	frame = ams.GetBuffer(ams.TcpHeaderSize + int(length))
 	copy(frame[0:ams.TcpHeaderSize], tcp[:])
 	if _, err = io.ReadFull(c.conn, frame[ams.TcpHeaderSize:]); err != nil {
@@ -105,9 +99,8 @@ func (c *Client) readLoop() {
 			continue
 
 		case ams.AmsTcpCmdPortClose:
-			// The peer releases its AMS port. Returning from readLoop
-			// triggers the deferred shutdown, which unregisters the route
-			// and closes the connection.
+			// The peer releases its AMS port; the deferred shutdown
+			// unregisters the route and closes the connection.
 			ams.PutBuffer(frame)
 			log.Printf("Port close: %v:%d\n", c.netId, c.port)
 			return
@@ -119,10 +112,8 @@ func (c *Client) readLoop() {
 	}
 }
 
-// routeAMS forwards one AMS packet (frame = TCP header + 32-byte AMS header
-// + ADS data) to the device named by the AMS target NetId and target port.
-// It takes ownership of frame and recycles it once the forward completes —
-// Forward writes the frame synchronously, so the buffer is free afterwards.
+// routeAMS forwards one AMS packet to the device named by the AMS target.
+// It takes ownership of frame and recycles it once the forward completes.
 func (c *Client) routeAMS(frame []byte) {
 	body := frame[ams.TcpHeaderSize:]
 	dest := ams.NetId(body[0:6])
@@ -130,9 +121,8 @@ func (c *Client) routeAMS(frame []byte) {
 
 	err := c.router.Forward(dest, destPort, frame)
 	if err == nil && c.registered {
-		// Record the destination so this endpoint can be told when the
-		// client disconnects (see notifyPeersClosed). The map write only
-		// happens on the first packet to each destination.
+		// Record the destination for the disconnect announcement
+		// (notifyPeersClosed); written once per destination.
 		key := routeKey{netId: dest, port: destPort}
 		if _, ok := c.peers[key]; !ok {
 			c.peers[key] = struct{}{}
@@ -144,16 +134,12 @@ func (c *Client) routeAMS(frame []byte) {
 	ams.PutBuffer(frame)
 }
 
-// handleRegister performs the router side of the official PortConnect
-// handshake: the peer sends [cmd=0x1000][len=2][port (LE16)] and the router
-// answers with [cmd=0x1000][len=8][netid (6)][port (LE16)], registering a
-// route. Local devices (servers and clients alike) share the router's NetId
-// and are told apart by their AMS port. A requested port of 0 (UNFIXEDPORT)
-// asks the router to assign a free dynamic port, as official TwinCAT clients
-// do.
-//
-// Official clients may query the router with GetLocalId (AMS/TCP 0x1002)
-// before registering — the request is answered and the handshake continues on
+// handleRegister performs the router side of the PortConnect handshake: the
+// peer sends [cmd=0x1000][len=2][port (LE16)]; the router answers
+// [cmd=0x1000][len=8][netid (6)][port (LE16)] and registers a route. Local
+// devices share the router's NetId and are told apart by their AMS port. A
+// requested port of 0 (UNFIXEDPORT) asks for a free dynamic port. Official
+// clients may query with GetLocalId (0x1002) first; the request is answered on
 // the same connection.
 func (c *Client) handleRegister() error {
 	for {
@@ -193,8 +179,7 @@ func (c *Client) handlePortConnect(body []byte) error {
 	c.netId = c.router.localNetId
 
 	// Register before answering, so the reply carries the (possibly
-	// auto-assigned) port and a failed registration never leaves the peer
-	// with a route it cannot use.
+	// auto-assigned) port.
 	port, err := c.router.Register(c.netId, requested, c)
 	if err != nil {
 		return err
@@ -217,10 +202,9 @@ func (c *Client) handlePortConnect(body []byte) error {
 	return nil
 }
 
-// writeLocalId answers the router-level GetLocalId request (AMS/TCP 0x1002)
-// with the router's local AMS NetId: [cmd=0x1002][len=6][netid (6)]. The
-// official client uses the request to discover the router's NetId and accepts
-// the reply only when the declared length is 6, so the layout is exact.
+// writeLocalId answers a GetLocalId request with
+// [cmd=0x1002][len=6][netid (6)]. The official client accepts the reply only
+// when the declared length is 6.
 func (c *Client) writeLocalId() error {
 	var res [12]byte
 	binary.LittleEndian.PutUint16(res[0:2], ams.AmsTcpCmdGetLocalId)
@@ -247,17 +231,15 @@ func (c *Client) shutdown() {
 	}
 	c.router.RemoveClient(c)
 
-	// Announce the disconnect to the local endpoints this client talked
-	// to, so they can clean up per-client state (orphaned device
-	// notifications, lifecycle hooks). Best effort: a peer that is gone
-	// or unreachable is simply skipped.
+	// Announce the disconnect to the local endpoints this client talked to,
+	// so they can clean up per-client state. Best effort.
 	c.notifyPeersClosed()
 
 	c.conn.Close()
 }
 
-// notifyPeersClosed sends every recorded peer a peer-closed note
-// (ams.BuildRouterNotePeerClosed) carrying this client's AMS identity.
+// notifyPeersClosed sends every recorded peer a peer-closed note carrying
+// this client's AMS identity.
 func (c *Client) notifyPeersClosed() {
 	if !c.registered || len(c.peers) == 0 {
 		return

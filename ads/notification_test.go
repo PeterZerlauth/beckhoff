@@ -12,7 +12,7 @@ func TestBuildParseNotificationStreamRoundTrip(t *testing.T) {
 	samples := []NotificationSample{
 		{Handle: 7, Data: []byte{0x2A, 0x00}},
 		{Handle: 8, Data: []byte{1, 2, 3, 4, 5}},
-		{Handle: 9, Data: nil}, // empty sample (e.g. the invalid-handle notice)
+		{Handle: 9, Data: nil}, // empty sample
 	}
 
 	got, err := ParseNotificationStream(BuildNotificationStream(ft, samples...))
@@ -36,8 +36,7 @@ func TestBuildParseNotificationStreamRoundTrip(t *testing.T) {
 }
 
 func TestBuildNotificationStreamLayout(t *testing.T) {
-	// The exact wire layout of one sample: verify the official
-	// AdsNotificationStream field order and the Length semantics.
+	// Exact wire layout of one sample.
 	ft := uint64(0x01CE_9C4D_0000_0000)
 	buf := BuildNotificationStream(ft, NotificationSample{Handle: 5, Data: []byte{0xAA, 0xBB}})
 
@@ -64,8 +63,7 @@ func TestBuildNotificationStreamLayout(t *testing.T) {
 }
 
 func TestParseNotificationStreamMultipleStamps(t *testing.T) {
-	// Reference clients (and the TwinCAT runtime) may batch several stamps
-	// per frame; build one by hand and verify the walk.
+	// Reference clients may batch several stamps per frame; build one by hand.
 	ft1 := uint64(1000)
 	ft2 := uint64(2000)
 	buf := []byte{
@@ -145,8 +143,7 @@ func TestParseNotificationStreamMalformed(t *testing.T) {
 			return b
 		}},
 		{"truncated sample header", func(buf []byte) []byte {
-			// Stream header (8) + stamp header (12) fits, but the sample
-			// header inside the stamp does not.
+			// Stream+stamp headers fit; the sample header does not.
 			return valid[:20]
 		}},
 	}
@@ -160,10 +157,8 @@ func TestParseNotificationStreamMalformed(t *testing.T) {
 }
 
 func TestParseNotificationStreamRejectsClassicFormat(t *testing.T) {
-	// The classic AdsNotificationHeader format ([handle][FILETIME][size]
-	// [data]) must not parse as a stream: its second field (the FILETIME's
-	// low half) is an implausible stamp count, which is what keeps the
-	// client's format detection unambiguous.
+	// The classic AdsNotificationHeader format must not parse as a stream:
+	// its FILETIME's low half reads as an implausible stamp count.
 	classic := make([]byte, 16+2)
 	binary.LittleEndian.PutUint32(classic[0:4], 7)
 	binary.LittleEndian.PutUint64(classic[4:12], 134_000_000_000_000_000)

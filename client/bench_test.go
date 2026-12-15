@@ -130,10 +130,9 @@ func BenchmarkClientRead(b *testing.B) {
 	}
 }
 
-// BenchmarkClientReadByName measures the name-based read. With the
-// name-handle cache every iteration after the first is the single-round-trip
-// VALBYHND read a held handle needs (the HNDBYNAME resolution happened once,
-// on the first call).
+// BenchmarkClientReadByName measures the name-based read: after the first
+// iteration every call is the single-round-trip VALBYHND read of the cached
+// handle.
 func BenchmarkClientReadByName(b *testing.B) {
 	c, peer := newPipeClientBench(b)
 	startReader(c)

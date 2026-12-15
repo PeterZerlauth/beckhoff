@@ -15,8 +15,7 @@ import (
 )
 
 // newTestSymbolicServer returns a SymbolicServer with the logger redirected
-// to a temp dir. Like newTestServer it is not started, so HandlePacket can be
-// exercised without a router or any network access.
+// to a temp dir. Like newTestServer it is not started.
 func newTestSymbolicServer(t *testing.T, name string) *server.SymbolicServer {
 	t.Helper()
 	logger.GetLogger(t.TempDir(), 7)
@@ -24,8 +23,7 @@ func newTestSymbolicServer(t *testing.T, name string) *server.SymbolicServer {
 }
 
 // handleSym sends req to the SymbolicServer and requires a well-formed,
-// error-free response. (The shared handle helper takes *server.Server; this
-// variant takes the SymbolicServer so its HandlePacket override is used.)
+// error-free response (uses the SymbolicServer HandlePacket override).
 func handleSym(t *testing.T, ss *server.SymbolicServer, req []byte) (*ams.Header, []byte) {
 	t.Helper()
 	resp, err := ss.HandlePacket(req)
@@ -254,9 +252,8 @@ func TestSymbolicServerValueByHandleInvalid(t *testing.T) {
 }
 
 func TestSymbolicServerValueByHandleOversizedLength(t *testing.T) {
-	// Reads larger than a packet can never be answered: both the plain read
-	// and the read-write read side must reject the bogus length with
-	// DeviceInvalidSize instead of allocating an unbounded buffer.
+	// Reads larger than a packet can never be answered: reject the bogus
+	// length with DeviceInvalidSize instead of allocating.
 	ss := newTestSymbolicServer(t, "Test")
 	ss.OnRead = func(g, o uint32, buf []byte) ads.ErrorCode {
 		t.Error("OnRead must not be called for an oversized length")
@@ -285,9 +282,8 @@ func TestSymbolicServerValueByHandleOversizedLength(t *testing.T) {
 }
 
 func TestSymbolicServerValueNoCallbacks(t *testing.T) {
-	// A symbol whose address has no data callbacks at all: reads, writes and
-	// read-write must answer DeviceInvalidOffset rather than panic or serve
-	// garbage.
+	// A symbol whose address has no data callbacks: reads, writes and
+	// read-write must answer DeviceInvalidOffset rather than panic.
 	ss := newTestSymbolicServer(t, "Test")
 	ss.AddSymbol(server.Symbol{
 		Name: "MAIN.value", IndexGroup: 1000, IndexOffset: 1,
@@ -868,11 +864,11 @@ func TestSymbolicServerSymbolUpload(t *testing.T) {
 	}
 }
 
-// TestSymbolicServerUploadInfo2Rejected verifies that the 2nd-version symbol
-// upload info (ADSIGRP_SYM_UPLOADINFO2, 0xF00F) — not implemented by this
-// server — is rejected with DeviceServiceNotSupported, the code official
-// clients' ReadWithFallback treats as "fall back to version 1". Answering
-// with any other error would abort the official clients'
+// TestSymbolicServerUploadInfo2Rejected verifies the rejection path for the
+// 2nd-version symbol upload info (ADSIGRP_SYM_UPLOADINFO2, 0xF00F). This server
+// does not implement it. It must answer DeviceServiceNotSupported, the code
+// official clients' ReadWithFallback treats as "fall back to version 1".
+// Answering with any other error would abort the official clients'
 // CreateVariableHandle instead of letting it fall back to 0xF00C.
 func TestSymbolicServerUploadInfo2Rejected(t *testing.T) {
 	ss := newTestSymbolicServer(t, "Test")
@@ -1187,10 +1183,10 @@ func TestSymbolicServerRpcProperty(t *testing.T) {
 	}
 }
 
-// TestSymbolicServerDownload covers ADSIGRP_SYM_DOWNLOAD (0xF00A): the write
-// payload (symbol.BuildDownloadPayload — the upload wire format mirrored
-// back) fills the symbol table, replacing same-name entries and releasing
-// their outstanding handles; malformed payloads are rejected with
+// TestSymbolicServerDownload covers ADSIGRP_SYM_DOWNLOAD (0xF00A). The write
+// payload (symbol.BuildDownloadPayload, the upload wire format mirrored back)
+// fills the symbol table. It replaces same-name entries and releases their
+// outstanding handles. Malformed payloads are rejected with
 // DeviceInvalidData and leave the table untouched.
 func TestSymbolicServerDownload(t *testing.T) {
 	ss := newTestSymbolicServer(t, "Test")

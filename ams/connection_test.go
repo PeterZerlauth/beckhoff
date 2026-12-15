@@ -91,8 +91,8 @@ func TestReadPacket(t *testing.T) {
 	})
 }
 
-// TestRouterNotePeerClosedCodec covers the peer-closed note payload: build
-// and parse round trip, wrong note type and short payload rejected.
+// TestRouterNotePeerClosedCodec covers the peer-closed note payload: round
+// trip, wrong note type and short payload rejected.
 func TestRouterNotePeerClosedCodec(t *testing.T) {
 	netId := NetId{192, 168, 1, 20, 1, 1}
 	payload := BuildRouterNotePeerClosed(netId, 32768)
@@ -121,9 +121,9 @@ func TestRouterNotePeerClosedCodec(t *testing.T) {
 	}
 }
 
-// TestLoopRouterNote checks the connection's router-note channel: a router
-// note frame goes to the note handler (payload included) and not to the
-// packet handler; without a note handler the frame is dropped.
+// TestLoopRouterNote checks that a router note frame goes to the note
+// handler and not to the packet handler, and is dropped without a note
+// handler.
 func TestLoopRouterNote(t *testing.T) {
 	conn, peer := net.Pipe()
 	defer peer.Close()

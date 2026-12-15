@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// AMS Header
+// Header is the 32-byte AMS packet header.
 type Header struct {
 	TargetNetId NetId
 	TargetPort  uint16
@@ -21,8 +21,8 @@ type Header struct {
 	InvokeID   uint32
 }
 
-// Encode writes the header into a fresh 32-byte buffer. Prefer EncodeTo on
-// hot paths: it writes into a caller-owned buffer and allocates nothing.
+// Encode writes the header into a fresh 32-byte buffer. Prefer EncodeTo to
+// avoid the allocation.
 func (h *Header) Encode() []byte {
 	buf := make([]byte, HeaderSize)
 	h.EncodeTo(buf)
@@ -30,7 +30,7 @@ func (h *Header) Encode() []byte {
 }
 
 // EncodeTo writes the header into dst, which must be at least HeaderSize
-// (32) bytes — the zero-allocation counterpart of Encode.
+// bytes.
 func (h *Header) EncodeTo(dst []byte) {
 	copy(dst[0:6], h.TargetNetId[:])
 	binary.LittleEndian.PutUint16(dst[6:8], h.TargetPort)
@@ -46,7 +46,7 @@ func (h *Header) EncodeTo(dst []byte) {
 }
 
 // Decode parses a 32-byte AMS header, allocating a Header. Prefer DecodeInto
-// on hot paths: it decodes into a caller-owned Header and allocates nothing.
+// to avoid the allocation.
 func Decode(data []byte) (*Header, error) {
 	h := &Header{}
 	if err := DecodeInto(data, h); err != nil {
@@ -55,8 +55,7 @@ func Decode(data []byte) (*Header, error) {
 	return h, nil
 }
 
-// DecodeInto parses a 32-byte AMS header from data into h — the
-// zero-allocation counterpart of Decode.
+// DecodeInto parses a 32-byte AMS header from data into h.
 func DecodeInto(data []byte, h *Header) error {
 	if len(data) < HeaderSize {
 		return fmt.Errorf("invalid AMS header size: %d", len(data))

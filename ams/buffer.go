@@ -5,23 +5,16 @@ import (
 	"sync"
 )
 
-// MaxPooledBufferSize is the largest packet buffer the pool recycles:
-// packets up to this size are served from reused buffers — zero allocations
-// once the pool is warm — while larger packets get a fresh allocation that
-// is not pooled.
+// MaxPooledBufferSize is the largest packet buffer the pool recycles;
+// larger packets get a fresh, unpooled allocation.
 const MaxPooledBufferSize = 1 << 20 // 1 MiB
 
-// The pool is organised in size classes, powers of two from 1 KiB to 1 MiB.
-// GetBuffer rounds a request up to its class, so a recycled buffer is never
-// smaller than asked for and the waste is bounded by 2x. PutBuffer only
-// recycles buffers whose capacity is exactly a class size, so foreign
-// buffers are dropped to the GC instead of polluting a class.
+// The pool uses size classes: powers of two from 1 KiB to 1 MiB. GetBuffer
+// rounds up, so a recycled buffer wastes at most 2x. PutBuffer keeps only
+// exact class sizes.
 //
-// The pools store *[]byte boxes rather than []byte values: boxing a 3-word
-// slice into an interface allocates the slice header on every Put, which
-// would defeat the pool. A box is a single pointer — a direct interface
-// value — and the boxes themselves are recycled through boxPool, so a
-// steady-state Get/Put cycle allocates nothing at all.
+// The pools store *[]byte boxes, not []byte values: putting a slice into an
+// interface would allocate its header on every Put.
 const (
 	minClassShift = 10 // 1 KiB
 	maxClassShift = 20 // 1 MiB
@@ -46,10 +39,9 @@ func classIndex(size int) int {
 	return i
 }
 
-// GetBuffer returns a buffer of n bytes, served from the size-class pool
-// when n is within MaxPooledBufferSize — zero allocations once the pool is
-// warm — and freshly allocated above it. The caller owns the buffer: hand it
-// to PutBuffer exactly once when done to recycle it, or drop it to the GC.
+// GetBuffer returns a buffer of n bytes, pooled when n is within
+// MaxPooledBufferSize. The caller owns it: hand it to PutBuffer exactly
+// once when done.
 func GetBuffer(n int) []byte {
 	if n < 1 {
 		n = 1
@@ -59,8 +51,7 @@ func GetBuffer(n int) []byte {
 		return make([]byte, n) // above the pooled range: not worth keeping
 	}
 	if pp, ok := bufferPools[i].Get().(*[]byte); ok {
-		// Recycle the box itself: it is no longer needed once the slice
-		// header has been read out of it.
+		// The box is no longer needed; recycle it too.
 		buf := *pp
 		boxPool.Put(pp)
 		return buf[:n]
@@ -68,10 +59,9 @@ func GetBuffer(n int) []byte {
 	return make([]byte, 1<<uint(minClassShift+i))[:n]
 }
 
-// PutBuffer recycles buf for reuse by GetBuffer. Only buffers whose capacity
-// is exactly a size class within the pooled range are kept; anything else
-// (foreign capacities, oversized buffers) is dropped to the GC. PutBuffer
-// transfers ownership: callers must call it at most once per buffer.
+// PutBuffer recycles buf for GetBuffer. Buffers whose capacity is not an
+// exact size class are dropped. Callers must call it at most once per
+// buffer.
 func PutBuffer(buf []byte) {
 	c := cap(buf)
 	if c < 1<<minClassShift || c > 1<<maxClassShift || c&(c-1) != 0 {

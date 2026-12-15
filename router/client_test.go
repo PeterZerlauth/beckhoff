@@ -180,8 +180,8 @@ func TestHandleRegisterWriteLocalIdFailure(t *testing.T) {
 	r.localNetId = ams.NetId{192, 168, 1, 20, 1, 1}
 	c := NewClient(conn, r)
 
-	// The peer asks for the router's NetId and then disappears, so answering
-	// the request fails and handleRegister surfaces the error.
+	// The peer asks for the router's NetId and disappears, so answering the
+	// request fails and handleRegister surfaces the error.
 	go func() {
 		var hdr [ams.TcpHeaderSize]byte
 		binary.LittleEndian.PutUint16(hdr[0:2], ams.AmsTcpCmdGetLocalId)

@@ -47,8 +47,7 @@ func TestGetBufferClasses(t *testing.T) {
 }
 
 func TestGetBufferSmallRequests(t *testing.T) {
-	// Zero and negative requests clamp to a 1-byte buffer in the smallest
-	// class — never a panic, never an out-of-pool allocation.
+	// Zero and negative requests clamp to a 1-byte buffer.
 	for _, size := range []int{0, -5} {
 		buf := GetBuffer(size)
 		if len(buf) != 1 {
@@ -67,12 +66,8 @@ func TestPutBufferRecycles(t *testing.T) {
 	base := &buf[0]
 	PutBuffer(buf)
 
-	// A single Put->Get round trip can miss even without a bug: the race
-	// detector deliberately drops a fraction of sync.Pool.Put calls to
-	// surface wrong recycling assumptions, and a GC may clear the pool at
-	// any time. Retry instead — each miss re-Puts the buffer just obtained,
-	// so with independent per-Put drops the miss probability decays
-	// geometrically (4^-attempts) and a GC clear is recovered from at once.
+	// Even without a bug a single Put->Get round trip can miss: the race
+	// detector drops some Put calls and the GC may clear the pool. Retry.
 	for attempt := 0; attempt < 50; attempt++ {
 		got := GetBuffer(50)
 		if len(got) != 50 {
@@ -89,9 +84,7 @@ func TestPutBufferRecycles(t *testing.T) {
 }
 
 func TestPutBufferDropsForeignCapacities(t *testing.T) {
-	// A buffer with a capacity that is not a size class must not enter a
-	// pool: a later Get of that class would otherwise hand out a buffer
-	// smaller than its class size.
+	// A buffer whose capacity is not a size class must not enter a pool.
 	foreign := make([]byte, 1500) // cap 1500, not a power of two
 	PutBuffer(foreign)
 
@@ -108,8 +101,7 @@ func TestPutBufferDropsForeignCapacities(t *testing.T) {
 }
 
 func TestGetBufferZeroAllocsSteadyState(t *testing.T) {
-	// Warm the pool, then measure: once a buffer of a size class is back in
-	// the pool, Get/Put of that size must not allocate.
+	// Warm the pool, then measure: a warmed Get/Put must not allocate.
 	PutBuffer(GetBuffer(100))
 
 	allocs := testing.AllocsPerRun(1000, func() {
@@ -122,9 +114,8 @@ func TestGetBufferZeroAllocsSteadyState(t *testing.T) {
 }
 
 func TestGetBufferConcurrent(t *testing.T) {
-	// Hammer the pool from several goroutines: every buffer handed out must
-	// be usable and every Put must keep it recyclable (no double-use panic,
-	// no corrupted capacity).
+	// Hammer the pool from several goroutines: handed-out buffers must stay
+	// usable and recyclable.
 	const goroutines, iters = 8, 500
 	done := make(chan struct{})
 	for g := 0; g < goroutines; g++ {

@@ -1,18 +1,7 @@
 package ads
 
-// ADS reserved index groups for symbol handling. These are the
-// ADSIGRP_SYM* index groups from the Beckhoff ADS specification
-// (AdsDef.h / TwinCAT.Ads IndexGroupSymbolAccess). Symbol access lets a
-// client address a variable by name instead of by raw index group/offset.
-//
-// The subset relevant to name-based access:
-//
-//   - IgrpSymHandleByName: ReadWrite, write the NUL-terminated symbol name,
-//     read back a uint32 symbol handle.
-//   - IgrpSymValueByHandle: Read/Write with indexOffset = the symbol handle.
-//   - IgrpSymReleaseHandle: Write, send the handle to release it.
-//   - IgrpSymInfoByNameEx: ReadWrite, write the name, read back an
-//     AdsSymbolEntry (header + name/type/comment strings).
+// ADS reserved index groups for symbol access (the ADSIGRP_SYM* family):
+// address a variable by name instead of by raw index group/offset.
 const (
 	IgrpSymTab           uint32 = 0xF000
 	IgrpSymName          uint32 = 0xF001
@@ -34,14 +23,13 @@ const (
 	IgrpSymNote        uint32 = 0xF010
 )
 
-// DataType is an ADS data type identifier (the AdsDataTypeId / ADST_* values
-// used in the dataType field of an AdsSymbolEntry).
+// DataType is an ADS data type identifier: the official AdsDataTypeId
+// (ADST_*) encoding carried in the AdsSymbolEntry.dataType field. Each value
+// notes the IEC 61131-3 / TwinCAT type it maps to; several IEC types share
+// one ADST value (USINT and BYTE are both ADST_UINT8) — the symbol's Type
+// string carries the exact name.
 type DataType uint32
 
-// The values are the official AdsDataTypeId (ADST_*) encoding carried in the
-// AdsSymbolEntry.dataType field. The IEC 61131-3 / TwinCAT type that maps to
-// each value is noted; several IEC types share one ADST value (e.g. USINT and
-// BYTE are both ADST_UINT8) — the symbol's Type string carries the exact name.
 const (
 	DtVoid    DataType = 0  // ADST_VOID
 	DtInt16   DataType = 2  // ADST_INT16   — INT
@@ -64,24 +52,24 @@ const (
 // Symbol flags (ADSSYMBOLFLAG_*), stored in the flags field of an
 // AdsSymbolEntry.
 const (
-	SymbolFlagPersistent    uint32 = 1 << 0 // ADSSYMBOLFLAG_PERSISTENT
-	SymbolFlagBitValue      uint32 = 1 << 1 // ADSSYMBOLFLAG_BITVALUE
-	SymbolFlagReferenceTo   uint32 = 1 << 2 // ADSSYMBOLFLAG_REFERENCETO
-	SymbolFlagTypeGUID      uint32 = 1 << 3 // ADSSYMBOLFLAG_TYPEGUID
-	SymbolFlagTcComIfacePtr uint32 = 1 << 4 // ADSSYMBOLFLAG_TCCOMIFACEPTR
-	SymbolFlagReadOnly      uint32 = 1 << 5 // ADSSYMBOLFLAG_READONLY
+	SymbolFlagPersistent    uint32 = 1 << 0
+	SymbolFlagBitValue      uint32 = 1 << 1
+	SymbolFlagReferenceTo   uint32 = 1 << 2
+	SymbolFlagTypeGUID      uint32 = 1 << 3
+	SymbolFlagTcComIfacePtr uint32 = 1 << 4
+	SymbolFlagReadOnly      uint32 = 1 << 5
 )
 
 // SymbolEntryHeaderSize is the size of the fixed AdsSymbolEntry header that
 // precedes the NUL-terminated name, type and comment strings:
 //
-//	uint32 entryLength;  // total length of the complete entry
+//	uint32 entryLength;    // total length of the complete entry
 //	uint32 indexGroup;
 //	uint32 indexOffset;
-//	uint32 size;        // in bytes (0 = bit)
-//	uint32 dataType;    // AdsDataTypeId
-//	uint32 flags;       // ADSSYMBOLFLAG_*
-//	uint16 nameLength;  // excluding the NUL terminator
-//	uint16 typeLength;  // excluding the NUL terminator
-//	uint16 commentLength; // excluding the NUL terminator
+//	uint32 size;           // in bytes (0 = bit)
+//	uint32 dataType;       // AdsDataTypeId
+//	uint32 flags;          // ADSSYMBOLFLAG_*
+//	uint16 nameLength;     // excluding the NUL terminator
+//	uint16 typeLength;     // excluding the NUL terminator
+//	uint16 commentLength;  // excluding the NUL terminator
 const SymbolEntryHeaderSize = 30

@@ -15,9 +15,8 @@ import (
 	"github.com/PeterZerlauth/beckhoff/logger"
 )
 
-// writeSettings writes a router settings.json with the given NetId and TcpPort
-// into dir and chdir's there, so Router.Start (which reads "settings.json" from
-// the working directory) picks it up.
+// writeSettings writes a router settings.json into dir and chdirs there;
+// Router.Start reads "settings.json" from the working directory.
 func writeSettings(t *testing.T, dir, netid string, tcpPort int) {
 	t.Helper()
 	content := fmt.Sprintf(
@@ -29,8 +28,7 @@ func writeSettings(t *testing.T, dir, netid string, tcpPort int) {
 	t.Chdir(dir)
 }
 
-// freePort returns a port that is free at the moment of the call, by binding
-// and immediately releasing an ephemeral listener.
+// freePort returns a port that is free at the moment of the call.
 func freePort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -42,9 +40,9 @@ func freePort(t *testing.T) int {
 	return port
 }
 
-// dialAndRegister connects to the router at port and completes the official
-// PortConnect handshake with an unfixed (auto-assigned) port. It returns the
-// connection and the port the router assigned.
+// dialAndRegister connects to the router at port and completes the PortConnect
+// handshake with an auto-assigned port; it returns the connection and the
+// assigned port.
 func dialAndRegister(t *testing.T, port int) (net.Conn, uint16) {
 	t.Helper()
 	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
@@ -77,9 +75,8 @@ func dialAndRegister(t *testing.T, port int) (net.Conn, uint16) {
 }
 
 // TestRouterStartAndHandshake drives the full server-facing path over a real
-// TCP listener: Start, acceptLoop, the PortConnect handshake (handleRegister),
-// the read loop, AMS routing (routeAMS/Forward/Send) between two registered
-// devices, and route cleanup when a device disconnects.
+// TCP listener: Start, the PortConnect handshake, AMS routing between two
+// registered devices, and route cleanup on disconnect.
 func TestRouterStartAndHandshake(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -112,8 +109,8 @@ func TestRouterStartAndHandshake(t *testing.T) {
 		t.Fatalf("both devices got port %d", portA)
 	}
 
-	// Device B sends an AMS packet addressed to device A; the router must
-	// forward it verbatim (TCP command 0x0000 carries an AMS packet).
+	// Device B sends an AMS packet to device A; the router must forward it
+	// verbatim.
 	amsHdr := &ams.Header{
 		TargetNetId: netid,
 		TargetPort:  portA,
@@ -146,8 +143,7 @@ func TestRouterStartAndHandshake(t *testing.T) {
 		t.Errorf("forwarded payload = %q, want ping", got[len(frame)-4:])
 	}
 
-	// Disconnecting device B must unregister its route (readLoop EOF ->
-	// shutdown -> Unregister/RemoveClient).
+	// Disconnecting device B must unregister its route.
 	_ = connB.Close()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -162,8 +158,8 @@ func TestRouterStartAndHandshake(t *testing.T) {
 	t.Errorf("route for device B (port %d) still registered after disconnect", portB)
 }
 
-// adsCmdRead is a stand-in AMS command ID for routing tests; the router only
-// inspects the AMS target address, not the command.
+// adsCmdRead is a stand-in AMS command ID; the router only inspects the AMS
+// target address, not the command.
 const adsCmdRead uint16 = 0x0002
 
 func TestRouterStartErrorPaths(t *testing.T) {
@@ -209,11 +205,10 @@ func TestRouterStartErrorPaths(t *testing.T) {
 	})
 }
 
-// TestConnectRemoteRegistersAndRoutes verifies connectRemote's dial-and-register
-// happy path against a fake remote router: the remote is stored under its
-// NetId, and frames arriving on it are routed onward to local devices. The
-// remoteRouterAddress seam points the dial at the fake listener instead of the
-// standard (test-suite-busy) AMS/TCP port.
+// TestConnectRemoteRegistersAndRoutes verifies connectRemote's happy path
+// against a fake remote router: the remote is stored under its NetId, and
+// frames from it are routed to local devices. The remoteRouterAddress seam
+// points the dial at the fake listener.
 func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -283,8 +278,8 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 			t.Fatalf("register local: %v", err)
 		}
 
-		// A frame arriving from the remote router must be routed to the local
-		// device (RunWithoutRegister -> readLoop -> routeAMS -> Forward).
+		// A frame from the remote router must be routed to the local
+		// device.
 		amsHdr := &ams.Header{
 			TargetNetId: localNetId, TargetPort: 25000,
 			SourceNetId: remoteNetId, SourcePort: 1234,
@@ -331,8 +326,8 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 		remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
 		t.Cleanup(func() { remoteRouterAddress = orig })
 
-		// Dial succeeds, but the NetId is invalid: connectRemote must close the
-		// dialed connection and register nothing.
+		// Dial succeeds but the NetId is invalid: connectRemote must close
+		// the connection and register nothing.
 		r.connectRemote(RemoteConnection{
 			Name: "remote", Address: "127.0.0.1",
 			NetId: "bogus", Type: "TCP_IP",
@@ -360,9 +355,9 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 }
 
 // TestStartWithRemoteConnections covers Start's remote-connection startup:
-// every RemoteConnections entry spawns a connectRemote goroutine. The
-// non-TCP_IP entry is ignored, and the TCP_IP entry dials — here pointed at a
-// closed port via the remoteRouterAddress seam, so the dial fails fast.
+// every entry spawns a connectRemote goroutine, non-TCP_IP entries are
+// ignored. The dial is pointed at a closed port via the remoteRouterAddress
+// seam, so it fails fast.
 func TestStartWithRemoteConnections(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -398,9 +393,9 @@ func TestStartWithRemoteConnections(t *testing.T) {
 	}
 }
 
-// TestRouteAMSForwardErrorLogs covers routeAMS's failure branch: a device
-// sends a frame addressed to a destination with no route, Forward fails, the
-// error is logged, and the connection stays usable.
+// TestRouteAMSForwardErrorLogs covers routeAMS's failure branch: a frame
+// addressed to a destination with no route; the error is logged and the
+// connection stays usable.
 func TestRouteAMSForwardErrorLogs(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -435,8 +430,7 @@ func TestRouteAMSForwardErrorLogs(t *testing.T) {
 		t.Fatalf("write frame to unknown destination: %v", err)
 	}
 
-	// The forward error must not kill the connection: a second frame is
-	// still accepted.
+	// The forward error must not kill the connection.
 	time.Sleep(100 * time.Millisecond)
 	if _, err := conn.Write(frame); err != nil {
 		t.Errorf("connection died after a forward error: %v", err)

@@ -12,20 +12,16 @@ func TestErrorCodeString(t *testing.T) {
 		code ErrorCode
 		want string
 	}{
-		// Global range.
 		{NoError, "NoError"},
 		{TargetPortNotFound, "TargetPortNotFound"},
 		{AccessDenied, "AccessDenied"},
-		// Router range.
 		{MailboxFull, "MailboxFull"},
 		{RouterPortToBeRemoved, "RouterPortToBeRemoved"},
-		// Device range.
 		{DeviceError, "DeviceError"},
 		{DeviceServiceNotSupported, "DeviceServiceNotSupported"},
 		{DeviceSymbolNotFound, "DeviceSymbolNotFound"},
 		{DeviceSymbolVersionInvalid, "DeviceSymbolVersionInvalid"},
 		{DeviceAccessDenied, "DeviceAccessDenied"},
-		// Client range.
 		{ClientError, "ClientError"},
 		{ClientRequestCancelled, "ClientRequestCancelled"},
 		// Unnamed codes fall back to hex, never empty.
@@ -39,9 +35,7 @@ func TestErrorCodeString(t *testing.T) {
 	}
 }
 
-// TestErrorCodeStringUnique checks that no two named constants collide on
-// the same name — the switch in String mirrors the constant block, and a
-// copy-paste slip would surface here as a duplicated string.
+// TestErrorCodeStringUnique checks that no two named constants share a name.
 func TestErrorCodeStringUnique(t *testing.T) {
 	seen := make(map[string]ErrorCode)
 	codes := []ErrorCode{

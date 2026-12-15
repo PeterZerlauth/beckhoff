@@ -19,19 +19,16 @@ type Connection struct {
 	port  uint16
 	netid NetId
 
-	// routerAddr overrides the default router endpoint ("127.0.0.1:48898")
-	// dialed by Start when non-empty.
+	// routerAddr overrides the default router endpoint dialed by Start.
 	routerAddr string
 
 	handler Handler
 	log     *slog.Logger
 
-	// noteHandler, when set, receives the payloads of router note frames
-	// (AmsTcpCmdRouterNote) instead of them going to the packet handler —
-	// the Go router announces peer disconnects this way (see
-	// BuildRouterNotePeerClosed). It runs on the connection's reader
-	// goroutine and must not block; the payload buffer is recycled right
-	// after it returns.
+	// noteHandler receives the payloads of router note frames
+	// (AmsTcpCmdRouterNote) instead of them going to the packet handler.
+	// It runs on the reader goroutine and must not block: the payload
+	// buffer is recycled right after it returns.
 	noteHandler func(payload []byte)
 
 	jobs chan []byte
@@ -41,18 +38,16 @@ type Connection struct {
 	closeOnce sync.Once
 }
 
-// SetNoteHandler sets the handler for router note frames (see noteHandler).
-// Notes are optional: without a handler they are dropped.
+// SetNoteHandler sets the handler for router note frames. Notes without a
+// handler are dropped.
 func (c *Connection) SetNoteHandler(fn func(payload []byte)) {
 	c.noteHandler = fn
 }
 
-// defaultRouterAddress is the standard local AMS router endpoint.
 const defaultRouterAddress = "127.0.0.1:48898"
 
 // SetRouterAddress overrides the AMS router endpoint (host:port) this
-// connection dials in Start. Use it when the router is configured with a
-// non-default TcpPort. Must be called before Start.
+// connection dials in Start. Must be called before Start.
 func (c *Connection) SetRouterAddress(addr string) {
 	c.routerAddr = addr
 }
@@ -183,9 +178,8 @@ func (c *Connection) loop() {
 			continue
 		}
 
-		// Router-level frame: a router note goes to the note handler,
-		// anything else is dropped (the worker's HandlePacket path only
-		// speaks the AMS packet command).
+		// Router-level frame: a note goes to the note handler, anything
+		// else is dropped.
 		if command == AmsTcpCmdRouterNote && c.noteHandler != nil {
 			c.noteHandler(p)
 		}
@@ -216,20 +210,18 @@ func (c *Connection) worker() {
 			resp, err := c.handler.HandlePacket(p)
 			if err == nil && resp != nil {
 				c.send(resp)
-				// The response frame came from the handler's buffer
-				// pool (see GetBuffer): recycle it once sent.
+				// The response came from the pool: recycle it once sent.
 				PutBuffer(resp)
 			}
 
-			// Recycle the request buffer for the next readPacket.
 			PutBuffer(p)
 		}
 	}
 }
 
 // readPacket reads one AMS/TCP frame into a pooled buffer and returns the
-// frame's command word (the first two header bytes) plus the body. The
-// caller owns buf and recycles it with PutBuffer.
+// frame's command word plus the body. The caller owns buf and recycles it
+// with PutBuffer.
 func (c *Connection) readPacket() (command uint16, buf []byte, err error) {
 	var tcp [TcpHeaderSize]byte
 
@@ -244,8 +236,7 @@ func (c *Connection) readPacket() (command uint16, buf []byte, err error) {
 		return command, nil, fmt.Errorf("packet length %d exceeds maximum %d", length, MaxPacketSize)
 	}
 
-	// Pooled buffer, zero allocations once the pool is warm; the worker
-	// recycles it with PutBuffer after the handler is done.
+	// Pooled buffer; the worker recycles it with PutBuffer.
 	buf = GetBuffer(int(length))
 
 	_, err = io.ReadFull(c.conn, buf)
@@ -264,11 +255,9 @@ func (c *Connection) send(buf []byte) {
 	c.wmu.Unlock()
 }
 
-// Push sends a complete AMS/TCP frame to the router and reports write errors
-// to the caller. Unlike the internal send (used for handler responses, whose
-// errors are only logged), Push is meant for unsolicited server-initiated
-// packets such as device notifications, where the caller needs to know about
-// failures (e.g. to drop orphaned notifications).
+// Push sends a complete AMS/TCP frame and reports write errors to the
+// caller — for unsolicited, server-initiated packets such as device
+// notifications. The internal send only logs errors.
 func (c *Connection) Push(frame []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()

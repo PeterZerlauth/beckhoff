@@ -8,7 +8,6 @@ import (
 )
 
 func TestHeaderEncodeDecode(t *testing.T) {
-	// Arrange
 	original := &Header{
 		TargetNetId: NetId{1, 2, 3, 4, 5, 6},
 		TargetPort:  851,
@@ -23,10 +22,8 @@ func TestHeaderEncodeDecode(t *testing.T) {
 		InvokeID:   99,
 	}
 
-	// Act
 	encoded := original.Encode()
 
-	// basic length check
 	if len(encoded) != 32 {
 		t.Fatalf("expected encoded length 32, got %d", len(encoded))
 	}
@@ -36,7 +33,6 @@ func TestHeaderEncodeDecode(t *testing.T) {
 		t.Fatalf("decode failed: %v", err)
 	}
 
-	// Assert
 	if !bytes.Equal(original.TargetNetId[:], decoded.TargetNetId[:]) {
 		t.Errorf("TargetNetId mismatch")
 	}
@@ -74,9 +70,8 @@ func TestDecodeTooShort(t *testing.T) {
 	}
 }
 
-// TestHeaderEncodeDecodeTo verifies the zero-allocation counterparts: the
-// caller-owned buffer variants must produce byte-identical output to the
-// allocating ones and round-trip through DecodeInto.
+// TestHeaderEncodeDecodeTo checks that EncodeTo/DecodeInto are byte-identical
+// to the allocating variants.
 func TestHeaderEncodeDecodeTo(t *testing.T) {
 	h := &Header{
 		TargetNetId: NetId{1, 2, 3, 4, 5, 6},

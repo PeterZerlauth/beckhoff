@@ -1,35 +1,8 @@
 // Package client implements an ADS client for talking to ADS servers through
-// a local AMS router.
-//
-// The API is modeled after Beckhoff's C# TcAdsClient (TwinCAT.Ads) and
-// adapted to idiomatic Go:
-//
-//   - Connect / ConnectAddress / Close / IsConnected / Address / ClientAddress
-//     mirror the C# connection members (Timeout is set via SetTimeout;
-//     SetRouterAddress overrides the local router endpoint, the Go analogue
-//     of the C# AmsConfiguration loopback settings).
-//   - Read / Write / ReadWrite / ReadState / ReadDeviceInfo / WriteControl
-//     mirror the C# data access methods. Go returns error instead of throwing,
-//     so the C# Try* variants are unnecessary; inspect a *StatusError with
-//     errors.As to obtain the ADS error code returned by the server.
-//   - ReadAny / WriteAny / ReadAnyString / WriteAnyString mirror the C# "any"
-//     access helpers (raw byte and string access without symbol type info);
-//     the string helpers take the official length/encoding parameters
-//     (StringEncoding: ANSI or UTF-16LE for WSTRING).
-//   - Symbol access mirrors the C# name-based API (see symbol.go):
-//     SymbolInfoByName / SymbolHandleByName / ReleaseSymbolHandle, the
-//     Read*/Write*/ReadWrite* by-name and by-handle helpers, the typed
-//     ReadValue / ReadValueAs / ReadValueByName / ReadValueByNameAs family,
-//     and cached symbols with a cached value handle via NewSymbol.
-//   - AddDeviceNotification / AddDeviceNotificationByName /
-//     DeleteDeviceNotification mirror the C# IAdsNotifications methods: the
-//     server pushes samples (command 0x0008) on value change or on a cycle,
-//     and the handler runs on the client's reader goroutine.
-//
-// InvokeRpcMethod implements the C# PLC method-call API: the method is
-// addressed by the official access path "symbolPath#methodName" and called
-// with a Read/Write command on ADSIGRP_SYM_VALBYHND (see the method for the
-// marshalling contract).
+// a local AMS router. The API mirrors Beckhoff's C# TcAdsClient (TwinCAT.Ads),
+// with Go errors instead of exceptions: inspect a *StatusError with errors.As
+// to obtain the ADS error code returned by the server. Symbol access is in
+// symbol.go, device notifications and PLC method calls (InvokeRpcMethod) here.
 package client
 
 import (
@@ -48,31 +21,26 @@ import (
 )
 
 const (
-	// defaultRouterAddress is the local AMS router endpoint that every
-	// client dials, unless SetRouterAddress overrides it (e.g. when the
-	// router configuration uses a non-default TcpPort).
+	// defaultRouterAddress is the standard AMS/TCP router endpoint.
 	defaultRouterAddress = "127.0.0.1:48898"
 
-	// defaultTimeout is the default per-operation timeout.
 	defaultTimeout = 5 * time.Second
 )
 
-// StateInfo mirrors the C# StateInfo: the ADS state and the device state of
-// an ADS server.
+// StateInfo is the ADS state and the device state of an ADS server.
 type StateInfo struct {
 	AdsState    ads.ADSState
 	DeviceState uint16
 }
 
-// Version describes the version of an ADS server.
+// Version is the version of an ADS server.
 type Version struct {
 	Major byte
 	Minor byte
 	Build uint16
 }
 
-// DeviceInfo mirrors the C# DeviceInfo: the identification and version
-// number of an ADS server.
+// DeviceInfo is the identification and version number of an ADS server.
 type DeviceInfo struct {
 	Name    string
 	Version Version
@@ -97,14 +65,9 @@ func (e *StatusError) Error() string {
 var ErrNotConnected = errors.New("ads client: not connected")
 
 // Client is a point-to-point ADS connection to a device behind the local AMS
-// router, modeled after the C# TcAdsClient. Create instances with NewClient;
-// the zero value is not usable.
-//
+// router, modeled after the C# TcAdsClient. Create instances with NewClient.
 // All methods are safe for concurrent use; requests are serialized on the
-// underlying connection. After Connect, a reader goroutine demultiplexes
-// incoming frames: device notifications are dispatched to the handlers
-// registered via AddDeviceNotification, everything else completes the
-// in-flight request.
+// underlying connection.
 type Client struct {
 	mu sync.Mutex
 
@@ -116,28 +79,23 @@ type Client struct {
 	timeout    time.Duration
 	invokeID   uint32
 
-	// inflightMu guards the single in-flight request. Requests are
-	// serialized on c.mu, so one slot is enough; the reader goroutine
+	// inflightMu guards the single in-flight request; the reader goroutine
 	// routes responses to it.
 	inflightMu sync.Mutex
 	inflight   *inflightRequest
 
-	// notifMu guards the notification handlers registered by this client,
-	// keyed by the handle assigned by the server, and the symbol handles
-	// held by by-name subscriptions (notification handle -> symbol handle):
-	// official servers tear handle-based notifications down when the symbol
-	// handle goes away, so those handles must outlive the registration.
+	// notifMu guards the notification handlers, keyed by the server-assigned
+	// handle, and the symbol handles held by by-name subscriptions
+	// (notification handle -> symbol handle): official servers tear
+	// handle-based notifications down when the symbol handle goes away.
 	notifMu   sync.Mutex
 	notifs    map[uint32]NotificationHandler
 	notifSyms map[uint32]uint32
 
-	// symCacheMu guards symCache, the symbol-name to symbol-handle cache
-	// the by-name operations (ReadByName, WriteByName, ...) use to skip the
-	// ADSIGRP_SYM_HNDBYNAME resolution round trip: a cached handle turns a
-	// name-based read or write into the single ADSIGRP_SYM_VALBYHND request
-	// a held handle needs. Entries go stale when the server's symbol table
-	// changes; the operations re-resolve and retry once when the server
-	// rejects a cached handle (see staleHandleErr).
+	// symCacheMu guards the symbol-name to symbol-handle cache the by-name
+	// operations use to skip the HNDBYNAME round trip. Entries go stale when
+	// the server's symbol table changes; the operations re-resolve and retry
+	// once when the server rejects a cached handle.
 	symCacheMu sync.Mutex
 	symCache   map[string]uint32
 }
@@ -159,14 +117,9 @@ type responseResult struct {
 // NotificationHandler is invoked whenever the server pushes a device
 // notification for the handle it was registered with.
 //
-// It runs on the client's internal reader goroutine: the handler must not
-// call client methods that wait for a response (Read, Write, ...), because
-// blocking there would keep responses from being delivered.
-//
-// Pair notifications by (handle, value), not by arrival order: official
-// servers may emit extra or out-of-band samples around registration and
-// change detection, and a push can arrive before the response of the write
-// that triggered it.
+// It runs on the client's reader goroutine: the handler must not call client
+// methods that wait for a response (Read, Write, ...), because blocking there
+// would keep responses from being delivered.
 type NotificationHandler func(n DeviceNotification)
 
 // DeviceNotification is one sample pushed by the server for a registered
@@ -184,12 +137,6 @@ type DeviceNotification struct {
 }
 
 // NewClient creates a new, not yet connected ADS client.
-//
-// Following the official AMS/TCP protocol, the client's AMS source address
-// (NetId and port) is assigned by the router during Connect: the client
-// registers with UNFIXEDPORT and adopts the address from the router's reply.
-// The placeholder NetId set here is replaced once the connection is
-// registered.
 func NewClient() *Client {
 	return &Client{
 		localNetId: ams.NetId{127, 0, 0, 1, 1, 1},
@@ -200,8 +147,8 @@ func NewClient() *Client {
 	}
 }
 
-// SetTimeout sets the timeout for individual ADS operations (connect, read,
-// write, ...). The default is 5 seconds.
+// SetTimeout sets the timeout for individual ADS operations. The default is
+// 5 seconds.
 func (c *Client) SetTimeout(d time.Duration) {
 	c.mu.Lock()
 	c.timeout = d
@@ -209,9 +156,7 @@ func (c *Client) SetTimeout(d time.Duration) {
 }
 
 // SetRouterAddress overrides the local AMS router endpoint (host:port) this
-// client dials. Use it when the router is configured with a non-default
-// TcpPort. The default is 127.0.0.1:48898, the standard AMS/TCP router port.
-// Must be called before Connect.
+// client dials; default 127.0.0.1:48898. Must be called before Connect.
 func (c *Client) SetRouterAddress(addr string) {
 	c.mu.Lock()
 	c.routerAddr = addr
@@ -221,7 +166,7 @@ func (c *Client) SetRouterAddress(addr string) {
 /* ===================== CONNECTION ===================== */
 
 // Connect establishes a connection to the ADS device at the given NetId and
-// port through the local AMS router, mirroring C# Connect(AmsNetId, int).
+// port through the local AMS router.
 func (c *Client) Connect(netid string, port uint16) error {
 	nid, err := ams.ParseNetId(netid)
 	if err != nil {
@@ -230,8 +175,7 @@ func (c *Client) Connect(netid string, port uint16) error {
 	return c.ConnectAddress(ams.Address{NetId: nid, Port: port})
 }
 
-// ConnectAddress establishes a connection to the given ADS device address,
-// mirroring C# Connect(AmsAddress).
+// ConnectAddress establishes a connection to the given ADS device address.
 func (c *Client) ConnectAddress(addr ams.Address) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -258,28 +202,22 @@ func (c *Client) ConnectAddress(addr ams.Address) error {
 		return err
 	}
 
-	// register() bounded the handshake with a read deadline; clear it so
-	// the reader goroutine can block indefinitely. Operation timeouts are
-	// enforced by do()'s select, not by connection deadlines.
+	// Clear the handshake read deadlines: operation timeouts are enforced
+	// by do()'s select, not by connection deadlines.
 	_ = conn.SetReadDeadline(time.Time{})
 	_ = conn.SetWriteDeadline(time.Time{})
 
 	c.conn = conn
 	c.addr = addr
 
-	// From here on, responses and unsolicited device notifications are
-	// read by the reader goroutine; do() routes responses to it.
 	go c.readLoop(conn)
 
 	return nil
 }
 
-// register performs the official PortConnect handshake. It sends
-// [cmd=0x1000][len=2][port (LE16)] with port 0 (UNFIXEDPORT), asking the
-// router to assign this client an AMS port, and adopts the source address the
-// router replies with in [cmd=0x1000][len=8][netid (6)][port (LE16)]. Like
-// real TwinCAT clients, both the NetId and the port are determined by the
-// router, not chosen by the client.
+// register performs the official PortConnect handshake: [cmd=0x1000][len=2]
+// [port (LE16)] with port 0 (UNFIXEDPORT) in, and the router-assigned source
+// address [cmd=0x1000][len=8][netid (6)][port (LE16)] out.
 func (c *Client) register(conn net.Conn) error {
 	var req [8]byte
 	binary.LittleEndian.PutUint16(req[0:2], ams.AmsTcpCmdPortConnect)
@@ -312,10 +250,9 @@ func (c *Client) register(conn net.Conn) error {
 	return nil
 }
 
-// Close closes the router connection, mirroring C# Close/Dispose. The client
-// can be reconnected afterwards with Connect. Close first releases the AMS
-// port with the router (official PortClose), then waits for in-flight
-// operations to finish (bounded by the operation timeout).
+// Close closes the router connection; the client can reconnect afterwards.
+// Close first releases the AMS port with the router (official PortClose),
+// then closes the connection.
 func (c *Client) Close() error {
 	c.mu.Lock()
 
@@ -328,15 +265,14 @@ func (c *Client) Close() error {
 	c.conn = nil
 	c.mu.Unlock()
 
-	// Release the AMS port with the router. Best-effort: if this fails the
-	// route is still cleaned up when the connection drops.
+	// Release the AMS port with the router; best-effort — a failed release
+	// is cleaned up when the connection drops.
 	c.sendPortClose(conn)
 
 	err := conn.Close()
 
-	// Notifications belong to this connection: the server drops them when
-	// this client's route disappears, and no samples can arrive anymore.
-	// The same goes for the symbol handles held by by-name subscriptions.
+	// The server drops the notifications when this client's route
+	// disappears; no samples can arrive anymore.
 	c.notifMu.Lock()
 	c.notifs = make(map[uint32]NotificationHandler)
 	c.notifSyms = make(map[uint32]uint32)
@@ -358,8 +294,8 @@ func (c *Client) sendPortClose(conn net.Conn) {
 }
 
 // IsConnected reports whether the client currently holds a router connection.
-// Like the C# property it does not indicate whether the target port is
-// available; use ReadState for that.
+// It does not indicate whether the target port is available; use ReadState
+// for that.
 func (c *Client) IsConnected() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -382,8 +318,7 @@ func (c *Client) ClientAddress() ams.Address {
 
 /* ===================== DATA ACCESS ===================== */
 
-// Read reads len(buf) bytes from the device at indexGroup/indexOffset into
-// buf, mirroring C# Read(UInt32, UInt32, Byte, Int32, Int32).
+// Read reads len(buf) bytes from the device at indexGroup/indexOffset.
 func (c *Client) Read(indexGroup, indexOffset uint32, buf []byte) error {
 	payload := make([]byte, 12)
 	binary.LittleEndian.PutUint32(payload[0:4], indexGroup)
@@ -407,8 +342,7 @@ func (c *Client) Read(indexGroup, indexOffset uint32, buf []byte) error {
 	return nil
 }
 
-// Write writes data to the device at indexGroup/indexOffset, mirroring C#
-// Write(UInt32, UInt32, Byte, Int32, Int32).
+// Write writes data to the device at indexGroup/indexOffset.
 func (c *Client) Write(indexGroup, indexOffset uint32, data []byte) error {
 	payload := make([]byte, 12+len(data))
 	binary.LittleEndian.PutUint32(payload[0:4], indexGroup)
@@ -424,8 +358,7 @@ func (c *Client) Write(indexGroup, indexOffset uint32, data []byte) error {
 }
 
 // ReadWrite writes writeData to the device at indexGroup/indexOffset and
-// reads the response into readBuf, mirroring C# ReadWrite(UInt32, UInt32,
-// Byte, Int32, Int32, Byte, Int32, Int32).
+// reads the response into readBuf.
 func (c *Client) ReadWrite(indexGroup, indexOffset uint32, readBuf, writeData []byte) error {
 	payload := make([]byte, 16+len(writeData))
 	binary.LittleEndian.PutUint32(payload[0:4], indexGroup)
@@ -452,8 +385,7 @@ func (c *Client) ReadWrite(indexGroup, indexOffset uint32, readBuf, writeData []
 
 /* ===================== STATE & DEVICE INFO ===================== */
 
-// ReadState reads the ADS state and the device state from the server,
-// mirroring C# ReadState.
+// ReadState reads the ADS state and the device state from the server.
 func (c *Client) ReadState() (StateInfo, error) {
 	resp, err := c.do("readstate", ads.CmdReadState, nil)
 	if err != nil {
@@ -474,8 +406,7 @@ func (c *Client) ReadState() (StateInfo, error) {
 	}, nil
 }
 
-// ReadDeviceInfo reads the identification and version number of the server,
-// mirroring C# ReadDeviceInfo.
+// ReadDeviceInfo reads the identification and version number of the server.
 func (c *Client) ReadDeviceInfo() (DeviceInfo, error) {
 	resp, err := c.do("readdeviceinfo", ads.CmdReadDeviceInfo, nil)
 	if err != nil {
@@ -503,10 +434,8 @@ func (c *Client) ReadDeviceInfo() (DeviceInfo, error) {
 	return info, nil
 }
 
-// WriteControl changes the ADS state and the device state of the server,
-// mirroring C# WriteControl(StateInfo). The official request layout is
-// adsState (2) + deviceState (2) + data length (4) + data; no device-specific
-// data is sent here, so the length is zero.
+// WriteControl changes the ADS state and the device state of the server. No
+// device-specific data is sent, so the length is zero.
 func (c *Client) WriteControl(state StateInfo) error {
 	payload := make([]byte, 8)
 	binary.LittleEndian.PutUint16(payload[0:2], uint16(state.AdsState))
@@ -522,9 +451,7 @@ func (c *Client) WriteControl(state StateInfo) error {
 
 /* ===================== ANY ACCESS HELPERS ===================== */
 
-// ReadAny reads size bytes from the device at indexGroup/indexOffset into a
-// new buffer, mirroring C# ReadAny(UInt32, UInt32, Type) without type
-// conversion.
+// ReadAny reads size bytes from the device at indexGroup/indexOffset.
 func (c *Client) ReadAny(indexGroup, indexOffset uint32, size int) ([]byte, error) {
 	buf := make([]byte, size)
 	if err := c.Read(indexGroup, indexOffset, buf); err != nil {
@@ -533,34 +460,28 @@ func (c *Client) ReadAny(indexGroup, indexOffset uint32, size int) ([]byte, erro
 	return buf, nil
 }
 
-// WriteAny writes data to the device at indexGroup/indexOffset, mirroring
-// C# WriteAny(UInt32, UInt32, Object) for raw byte data.
+// WriteAny writes data to the device at indexGroup/indexOffset.
 func (c *Client) WriteAny(indexGroup, indexOffset uint32, data []byte) error {
 	return c.Write(indexGroup, indexOffset, data)
 }
 
-// StringEncoding selects the wire encoding of the any-string helpers,
-// mirroring the Encoding parameter of the official C# WriteAnyString /
-// ReadAnyString.
+// StringEncoding selects the wire encoding of the any-string helpers.
 type StringEncoding int
 
 const (
-	// EncodingAnsi writes and reads single-byte characters — the official
-	// DefaultValueEncoding is the system ANSI code page, and for ASCII that
-	// is the raw bytes. This is the encoding of STRING(n) symbols.
+	// EncodingAnsi writes and reads single-byte characters; the encoding of
+	// STRING(n) symbols.
 	EncodingAnsi StringEncoding = iota
 
-	// EncodingUnicode is UTF-16LE with a NUL code unit terminator — the
-	// wire format of WSTRING(n) symbols. A WSTRING(n) symbol carries
-	// 2*n+2 bytes on the wire (n UTF-16 code units plus the terminator
-	// code unit): WSTRING(80) is 162 bytes.
+	// EncodingUnicode is UTF-16LE with a NUL code unit terminator; the wire
+	// format of WSTRING(n) symbols. WSTRING(n) carries 2*n+2 bytes on the
+	// wire: WSTRING(80) is 162 bytes.
 	EncodingUnicode
 )
 
 // ReadAnyString reads size bytes from the device at indexGroup/indexOffset
-// and returns them as a string, mirroring C# ReadAnyString(UInt32, UInt32,
-// Int32, Encoding). EncodingAnsi trims trailing NUL padding; EncodingUnicode
-// decodes UTF-16LE terminated at the first NUL code unit (WSTRING).
+// and returns them as a string. EncodingAnsi trims trailing NUL padding;
+// EncodingUnicode decodes UTF-16LE terminated at the first NUL code unit.
 func (c *Client) ReadAnyString(indexGroup, indexOffset uint32, size int, encoding StringEncoding) (string, error) {
 	buf, err := c.ReadAny(indexGroup, indexOffset, size)
 	if err != nil {
@@ -576,12 +497,10 @@ func (c *Client) ReadAnyString(indexGroup, indexOffset uint32, size int, encodin
 	}
 }
 
-// WriteAnyString writes value to the device at indexGroup/indexOffset,
-// mirroring C# WriteAnyString(UInt32, UInt32, String, Int32, Encoding):
+// WriteAnyString writes value to the device at indexGroup/indexOffset.
 // value is truncated to length characters — the PLC character count, the
-// number a WSTRING(n) is declared with (write WSTRING(80) with length 80,
-// even though its wire size is 162 bytes) — and written as those characters
-// plus a NUL terminator, without padding up to the full symbol size.
+// number a WSTRING(n) is declared with — and written as those characters
+// plus a NUL terminator, without padding to the full symbol size.
 // EncodingAnsi writes the truncated value plus a NUL byte; EncodingUnicode
 // writes UTF-16LE plus a NUL code unit (truncation never splits a surrogate
 // pair). For raw, unencoded writes use WriteAny.
@@ -597,8 +516,7 @@ func (c *Client) WriteAnyString(indexGroup, indexOffset uint32, value string, le
 		// length characters plus the NUL terminator byte.
 		data, err = symbol.EncodeString(ads.DtString, value, uint32(length)+1)
 	case EncodingUnicode:
-		// length UTF-16 code units plus the NUL terminator code unit:
-		// 2*length+2 wire bytes, the WSTRING(n) convention.
+		// length UTF-16 code units plus the NUL terminator code unit.
 		data, err = symbol.EncodeWString(value, uint32(length)*2+2)
 	default:
 		return fmt.Errorf("ads writestringany: unknown encoding %d", encoding)
@@ -612,19 +530,16 @@ func (c *Client) WriteAnyString(indexGroup, indexOffset uint32, value string, le
 /* ===================== DEVICE NOTIFICATIONS ===================== */
 
 // AddDeviceNotification registers a device notification on the connected
-// device by index group/offset, mirroring the C# AddDeviceNotification
-// (indexGroup, indexOffset, ...) overload. To register by symbol name, use
+// device by index group/offset. To register by symbol name, use
 // AddDeviceNotificationByName.
 //
-// The server pushes samples with command 0x0008 whenever the monitored data
-// changes (ads.AdsTransServerOnCha, checked after every successful write to
-// it) or every cycleTime (ads.AdsTransServerCycle). maxDelay and cycleTime
-// are sent as 100-nanosecond ticks on the wire (the official resolution);
-// values below 100ns are sent as 0.
+// The server pushes samples with command 0x0008 on value change
+// (ads.AdsTransServerOnCha) or every cycleTime
+// (ads.AdsTransServerCycle). maxDelay and cycleTime are sent as 100ns ticks
+// on the wire; values below 100ns are sent as 0.
 //
 // Returns the notification handle assigned by the server; pass it to
-// DeleteDeviceNotification to stop the stream. handler runs on the client's
-// reader goroutine and must not block on client calls that await responses.
+// DeleteDeviceNotification. handler runs on the client's reader goroutine.
 func (c *Client) AddDeviceNotification(indexGroup, indexOffset uint32, length uint32, mode ads.AdsTransMode, maxDelay, cycleTime time.Duration, handler NotificationHandler) (uint32, error) {
 	if handler == nil {
 		return 0, errors.New("ads client: add device notification: nil handler")
@@ -633,10 +548,9 @@ func (c *Client) AddDeviceNotification(indexGroup, indexOffset uint32, length ui
 		return 0, errors.New("ads client: add device notification: zero length")
 	}
 
-	// Official request layout: index group (4) + index offset (4) + length
-	// (4) + transmission mode (4) + max delay (4) + cycle time (4) +
-	// 16 reserved bytes (zero). Max delay and cycle time are 100-nanosecond
-	// ticks on the wire (the official client sends ms * 10000).
+	// Official request layout: group (4) + offset (4) + length (4) + mode
+	// (4) + max delay (4) + cycle time (4) + 16 reserved zero bytes. The
+	// two delays are 100ns ticks on the wire.
 	payload := make([]byte, 40)
 	binary.LittleEndian.PutUint32(payload[0:4], indexGroup)
 	binary.LittleEndian.PutUint32(payload[4:8], indexOffset)
@@ -666,9 +580,8 @@ func (c *Client) AddDeviceNotification(indexGroup, indexOffset uint32, length ui
 }
 
 // DeleteDeviceNotification removes a notification registered with
-// AddDeviceNotification, mirroring C# DeleteDeviceNotification. The request
-// carries the notification handle; the server stops pushing samples and
-// frees the handle.
+// AddDeviceNotification: the server stops pushing samples and frees the
+// handle.
 func (c *Client) DeleteDeviceNotification(handle uint32) error {
 	var payload [4]byte
 	binary.LittleEndian.PutUint32(payload[:], handle)
@@ -689,10 +602,9 @@ func (c *Client) DeleteDeviceNotification(handle uint32) error {
 	c.notifMu.Unlock()
 
 	if heldSym {
-		// By-name subscriptions hold a symbol handle (the official
-		// handle-based flow); release it now that the notification is gone.
-		// Best effort: the deletion itself already succeeded, and the
-		// server drops the handle with the connection anyway.
+		// By-name subscriptions hold a symbol handle; release it now.
+		// Best effort: the deletion already succeeded, and the server
+		// drops the handle with the connection anyway.
 		_ = c.ReleaseSymbolHandle(symHandle)
 	}
 
@@ -700,22 +612,12 @@ func (c *Client) DeleteDeviceNotification(handle uint32) error {
 }
 
 // dispatchNotification parses and dispatches one pushed device notification
-// (command 0x0008). It understands both notification wire formats:
-//
-//   - the classic AdsNotificationHeader format — [handle][FILETIME][cbSample]
-//     [data], one sample per packet — pushed by older versions of this
-//     library, kept as the Go-to-Go compatibility path;
-//   - the official TwinCAT 3 AdsNotificationStream stamp format — see
-//     ads.ParseNotificationStream — pushed by the TwinCAT runtime and the
-//     official C# client, and by current servers of this library.
-//
-// The classic parse runs first and cannot be confused with the stamp format:
-// the classic sample-size field lands on the high half of a stream FILETIME
-// (tens of millions of bytes), so it never fits in the payload and the
-// official format is parsed instead.
-//
-// Notifications for unknown handles (e.g. deleted, or registered by another
-// client on the same connection) are dropped; malformed payloads are ignored.
+// (command 0x0008). It understands both wire formats: the official
+// AdsNotificationStream stamp batch (ads.ParseNotificationStream) and the
+// classic single-sample header [handle][FILETIME][cbSample][data] pushed by
+// older versions of this library. The classic parse runs first and cannot be
+// confused with the stream format: its sample-size field lands on the high
+// half of a stream FILETIME and never fits in the payload.
 func (c *Client) dispatchNotification(payload []byte) {
 	// Classic single-sample format.
 	if len(payload) >= 16 {
@@ -736,9 +638,8 @@ func (c *Client) dispatchNotification(payload []byte) {
 	}
 }
 
-// deliverNotification looks up the handler registered for a notification
-// handle and dispatches one sample on it (as a copy of data); unknown handles
-// are dropped without a panic.
+// deliverNotification dispatches one sample to the handler registered for a
+// notification handle; unknown handles are dropped.
 func (c *Client) deliverNotification(handle uint32, filetime uint64, data []byte) {
 	c.notifMu.Lock()
 	handler := c.notifs[handle]
@@ -755,8 +656,7 @@ func (c *Client) deliverNotification(handle uint32, filetime uint64, data []byte
 	}
 }
 
-// durationToMS converts d to the wire's millisecond resolution, clamped to
-// the uint32 range.
+// durationToMS converts d to milliseconds, clamped to the uint32 range.
 func durationToMS(d time.Duration) uint32 {
 	if d <= 0 {
 		return 0
@@ -768,10 +668,8 @@ func durationToMS(d time.Duration) uint32 {
 	return ^uint32(0)
 }
 
-// durationTo100ns converts d to the official wire resolution of the
-// AddDeviceNotification max-delay/cycle-time fields: 100-nanosecond ticks
-// (the official client marshals its millisecond settings as value * 10000),
-// clamped to the uint32 range.
+// durationTo100ns converts d to 100ns ticks, the wire resolution of the
+// AddDeviceNotification delay fields, clamped to the uint32 range.
 func durationTo100ns(d time.Duration) uint32 {
 	if d <= 0 {
 		return 0
@@ -783,9 +681,8 @@ func durationTo100ns(d time.Duration) uint32 {
 	return ^uint32(0)
 }
 
-// filetimeToTime converts a Windows FILETIME (100-nanosecond intervals since
-// 1601-01-01 UTC, the AdsNotificationHeader timestamp format) to a
-// time.Time.
+// filetimeToTime converts a Windows FILETIME (100ns ticks since 1601-01-01
+// UTC) to a time.Time.
 func filetimeToTime(ft uint64) time.Time {
 	const windowsToUnix = 116444736000000000 // 100ns ticks between 1601 and 1970
 	return time.Unix(0, int64(ft-windowsToUnix)*100)
@@ -794,10 +691,10 @@ func filetimeToTime(ft uint64) time.Time {
 /* ===================== TRANSPORT ===================== */
 
 // do sends one AMS command and returns the response payload (everything
-// after the 32-byte AMS header). Requests are serialized on the connection:
-// the request frame is written and the response is awaited on the channel
-// the reader goroutine (readLoop) delivers it to, bounded by the operation
-// timeout.
+// after the 32-byte AMS header), bounded by the operation timeout.
+//
+// c.mu is held for the whole call, so requests are serialized on the
+// connection and one in-flight slot is enough.
 func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -820,12 +717,9 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 		InvokeID:    invokeID,
 	}
 
-	// Wire frame: [6-byte TCP header][32-byte AMS header][payload], where
-	// the TCP header carries the AMS data command word and the LE32 length
-	// of everything that follows. Pooled buffer, header written straight
-	// into it; recycled once the write is done — conn.Write consumes it
-	// synchronously. The command word is written explicitly: pooled
-	// buffers carry previous contents.
+	// Wire frame: [6-byte TCP header][32-byte AMS header][payload]. Pooled
+	// buffer; the command word is written explicitly because pooled buffers
+	// carry previous contents.
 	frame := ams.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + len(payload))
 	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPacket)
 	binary.LittleEndian.PutUint32(frame[2:6], uint32(ams.HeaderSize+len(payload)))
@@ -856,8 +750,8 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ads %s: write: %w", op, writeErr)
 	}
 
-	// NewTimer + Stop instead of time.After: a fresh timer per request would
-	// otherwise pile up in the runtime heap until it fires.
+	// NewTimer + Stop instead of time.After: a fresh timer per request
+	// would otherwise pile up until it fires.
 	timer := time.NewTimer(c.timeout)
 	defer timer.Stop()
 	select {
@@ -873,11 +767,10 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 // timeout.
 var errTimeout = errors.New("timeout waiting for response")
 
-// readLoop reads frames from the router connection for as long as it is
-// open and demultiplexes them: device notifications (command 0x0008) are
-// dispatched to the registered handlers, everything else completes the
-// in-flight request. On connection loss the in-flight request is failed so
-// callers do not hang until their timeout.
+// readLoop reads frames from the router connection and demultiplexes them:
+// device notifications (command 0x0008) are dispatched to the registered
+// handlers, everything else completes the in-flight request. On connection
+// loss the in-flight request is failed so callers do not hang.
 func (c *Client) readLoop(conn net.Conn) {
 	defer c.failInflight(func(op string, err error) error {
 		return fmt.Errorf("ads %s: read: %w", op, err)
@@ -902,8 +795,7 @@ func (c *Client) readLoop(conn net.Conn) {
 
 		// Read the body for every frame, including short ones: router note
 		// frames (command 0x1001) are shorter than an AMS header, and
-		// skipping their body would desynchronise the stream — the next
-		// header read would consume note payload bytes.
+		// skipping their body would desynchronise the stream.
 		buf := make([]byte, length)
 		if _, err := io.ReadFull(conn, buf); err != nil {
 			c.failInflight(func(op string, cause error) error {
@@ -916,8 +808,6 @@ func (c *Client) readLoop(conn net.Conn) {
 			continue // too short for an AMS header (a router note): discard
 		}
 
-		// Stack header: deliverResponse only reads fields to validate the
-		// response, so the header never escapes to the heap.
 		var h ams.Header
 		if err := ams.DecodeInto(buf[:ams.HeaderSize], &h); err != nil {
 			continue // undecodable frame: ignore and keep reading
@@ -933,8 +823,7 @@ func (c *Client) readLoop(conn net.Conn) {
 }
 
 // deliverResponse validates one response frame against the in-flight request
-// and hands it over. Validation errors keep the historical readResponse
-// messages ("ams error", "unexpected command", "invoke id mismatch").
+// and hands it over.
 func (c *Client) deliverResponse(h *ams.Header, body []byte) {
 	c.inflightMu.Lock()
 	inf := c.inflight

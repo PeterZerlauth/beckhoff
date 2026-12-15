@@ -10,11 +10,10 @@ import (
 	"github.com/PeterZerlauth/beckhoff/logger"
 )
 
-// TestHandleRegisterOfficialResponse verifies the router side of the official
-// PortConnect handshake. When a peer (e.g. an official Beckhoff client) sends
-// [cmd=0x1000][len=2][port], the router must answer with
-// [cmd=0x1000][len=8][netid (6)][port (LE16)] and register a route. The
-// length field matters: official clients frame packets as len+6 bytes.
+// TestHandleRegisterOfficialResponse verifies the router side of the
+// PortConnect handshake: [cmd=0x1000][len=2][port] in,
+// [cmd=0x1000][len=8][netid (6)][port (LE16)] out, plus a registered route.
+// The length field matters: official clients frame packets as len+6 bytes.
 func TestHandleRegisterOfficialResponse(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -75,8 +74,7 @@ func TestHandleRegisterOfficialResponse(t *testing.T) {
 
 // TestHandleRegisterAutoAssignPort verifies that a peer registering with
 // UNFIXEDPORT (0) is handed a free port from the dynamic client range,
-// skipping ports that are already taken — the official TwinCAT router
-// behaviour.
+// skipping ports that are already taken.
 func TestHandleRegisterAutoAssignPort(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -133,10 +131,9 @@ func TestHandleRegisterAutoAssignPort(t *testing.T) {
 }
 
 // TestHandleRegisterGetLocalIdRequest verifies that the router answers the
-// official client's GetLocalId request (AMS/TCP 0x1002) — sent before
-// PortConnect — with [cmd=0x1002][len=6][netid (6)], and then continues the
-// PortConnect handshake on the same connection. The official client accepts
-// the request reply only when the declared length is 6.
+// official client's GetLocalId request with [cmd=0x1002][len=6][netid (6)] —
+// the official client accepts the reply only when the declared length is 6 —
+// and then continues the handshake on the same connection.
 func TestHandleRegisterGetLocalIdRequest(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -214,10 +211,10 @@ func TestHandleRegisterGetLocalIdRequest(t *testing.T) {
 	}
 }
 
-// TestHandleRegisterRequestOnlyConnection verifies the request-on-dedicated-socket
-// variant: the official client can discover the NetId on its own socket and
-// close it after reading the reply. The router answers the request and then
-// shuts the connection down cleanly (EOF), registering no route.
+// TestHandleRegisterRequestOnlyConnection verifies the request-on-dedicated-
+// socket variant: the client discovers the NetId on its own socket and closes
+// it; the router answers the request, shuts the connection down cleanly, and
+// registers no route.
 func TestHandleRegisterRequestOnlyConnection(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 

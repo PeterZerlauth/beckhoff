@@ -9,25 +9,17 @@ import (
 
 /* ===================== RESPONSE BUILDERS ===================== */
 
-// respBuffer returns a pooled frame buffer for a response carrying payloadLen
-// payload bytes: [TCP header][AMS header][payload]. Packets up to
-// ams.MaxPooledBufferSize are served from the pool (zero allocations once
-// warm); the connection recycles the buffer with ams.PutBuffer after
+// respBuffer returns a pooled frame buffer for a response: [TCP header]
+// [AMS header][payload]. The connection recycles it with ams.PutBuffer after
 // sending.
 func respBuffer(payloadLen int) []byte {
 	return ams.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + payloadLen)
 }
 
-// beginFrame writes the AMS/TCP framing into out — the 6-byte TCP header
-// (command word + LE32 length of everything that follows) and the 32-byte
-// AMS response header answering req — and returns the zeroed payload area
-// for the caller to fill. out must be a respBuffer(payloadLen).
-//
-// The command word and the payload are written explicitly even though a
-// fresh buffer would already be zero: pooled buffers carry previous
-// contents, and every field a response does not own must not leak them —
-// the payload starts zeroed exactly as it did when responses were built
-// with make.
+// beginFrame writes the AMS/TCP framing into out (a respBuffer(payloadLen))
+// and returns the payload area. The command word and the payload are written
+// explicitly: pooled buffers carry previous contents, and a field a response
+// does not own must not leak them.
 func beginFrame(out []byte, req *ams.Header, cmd uint16, payloadLen int) []byte {
 	binary.LittleEndian.PutUint16(out[0:2], ams.AmsTcpCmdPacket)
 	binary.LittleEndian.PutUint32(out[2:6], uint32(ams.HeaderSize+payloadLen))

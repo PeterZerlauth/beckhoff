@@ -138,9 +138,7 @@ func TestSymbolInfoByNameRequest(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymInfoByNameEx {
 		t.Errorf("indexGroup = 0x%04X, want INFOBYNAMEEX", got)
 	}
-	// The official server rejects a zero read length with 0x0705
-	// DeviceInvalidSize; the official client starts with a 4 KiB read
-	// buffer (RepeatedExtendingBufferReadWrite), so match that.
+	// The official client starts with a 4 KiB read buffer; match it.
 	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4096 {
 		t.Errorf("read length = %d, want 4096", got)
 	}
@@ -167,11 +165,9 @@ func TestSymbolInfoByNameRequest(t *testing.T) {
 	}
 }
 
-// TestSymbolInfoByNameInvalidSizeRetry verifies the official-client read
-// strategy for INFOBYNAMEEX: start with a 4 KiB read length; on
-// DeviceInvalidSize (0x0705) grow it ×15 and retry, up to three attempts in
-// total (mirrors TwinCAT.Ads RepeatedExtendingBufferReadWrite: initial size
-// 4096, maxRepeats 3, growth ×15).
+// TestSymbolInfoByNameInvalidSizeRetry verifies the INFOBYNAMEEX read
+// strategy: start with a 4 KiB read length; on DeviceInvalidSize (0x0705)
+// grow ×15 and retry, up to three attempts.
 func TestSymbolInfoByNameInvalidSizeRetry(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
@@ -255,10 +251,8 @@ func TestSymbolInfoByNameInvalidSizeExhausted(t *testing.T) {
 		t.Errorf("code = 0x%04X, want DeviceInvalidSize", se.Code)
 	}
 
-	// No fourth attempt: the peer must not receive any further frame. A
-	// client that kept retrying would block on its next write instead of
-	// returning the error, so reaching this point already proves the cap;
-	// the deadline read confirms nothing extra is queued.
+	// No fourth attempt: a client that kept retrying would block on its
+	// next write instead of returning the error.
 	_ = peer.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	var extra [1]byte
 	if _, err := peer.Read(extra[:]); err == nil {
@@ -267,8 +261,7 @@ func TestSymbolInfoByNameInvalidSizeExhausted(t *testing.T) {
 }
 
 // TestSymbolInfoByNameNoRetryOnOtherErrors verifies that errors other than
-// DeviceInvalidSize are surfaced immediately without a retry (the official
-// strategy uses retryOnAllErrors: false).
+// DeviceInvalidSize are surfaced immediately without a retry.
 func TestSymbolInfoByNameNoRetryOnOtherErrors(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
@@ -479,11 +472,8 @@ func TestWriteStringDirectAddress(t *testing.T) {
 }
 
 // TestReadByNameStaleHandleRetry verifies the cache's self-healing: when the
-// server rejects a cached handle with a stale-handle code (here
-// DeviceSymbolVersionInvalid — what the official runtime reports after a
-// symbol-table change), the entry is dropped, the name re-resolved with
-// ADSIGRP_SYM_HNDBYNAME and the read retried once with the fresh handle —
-// which then stays cached.
+// server rejects a cached handle with a stale-handle code, the entry is
+// dropped, the name re-resolved and the read retried once.
 func TestReadByNameStaleHandleRetry(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
@@ -549,10 +539,9 @@ func TestReadByNameStaleHandleRetry(t *testing.T) {
 	}
 }
 
-// TestReadByNameStaleHandlePersistent verifies that a handle the server keeps
-// rejecting is not retried forever: the operation retries once, and a second
-// stale rejection drops the cache entry and surfaces the error, so the next
-// call resolves the name afresh.
+// TestReadByNameStaleHandlePersistent verifies that a handle the server
+// keeps rejecting is not retried forever: the entry is dropped after the
+// retry and the error surfaced.
 func TestReadByNameStaleHandlePersistent(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
@@ -1088,10 +1077,8 @@ func TestReadValueAs(t *testing.T) {
 		t.Errorf("value = 0x%08X, want 0x12345678", res.v)
 	}
 
-	// Mismatch: the same UDINT value requested as int32 must report the
-	// decoded type instead of panicking or silently converting. The name is
-	// cached from the success case, so this goes straight to VALBYHND at
-	// the cached handle — no HNDBYNAME.
+	// Mismatch: the same UDINT requested as int32 must report the decoded
+	// type instead of panicking or silently converting.
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := ReadValueAs[int32](c, &SymbolInfo{Name: "MAIN.nCounter", Size: 4, DataType: ads.DtUInt32})
@@ -1507,11 +1494,9 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
 
-	// Step 3: the notification is registered on the symbol handle — the
-	// official flow (C# AddDeviceNotification(symbolPath, ...)): group
-	// VALBYHND (0xF005), offset = handle 7, length 16 (the symbol size),
-	// mode ONCHA, max delay 50 ms (500000 × 100ns ticks on the wire),
-	// cycle time 0.
+	// Step 3: the notification is registered on the symbol handle: group
+	// VALBYHND (0xF005), offset = handle 7, length 16, mode ONCHA, max
+	// delay 50 ms (500000 × 100ns ticks on the wire), cycle time 0.
 	body = readRequestFrame(t, peer)
 	hdr, err = ams.Decode(body[:ams.HeaderSize])
 	if err != nil {
@@ -2208,11 +2193,10 @@ func TestSymbolHandleByNameShortData(t *testing.T) {
 
 /* ===================== RPC METHOD INVOCATION ===================== */
 
-// TestInvokeRpcMethodRequest drives the official RPC wire flow: the access
-// path "MAIN#M_Add" is resolved via ADSIGRP_SYM_HNDBYNAME, then the call
-// itself is a Read/Write command on ADSIGRP_SYM_VALBYHND — the same two
-// commands the official C# InvokeRpcMethod sends. The second call must reuse
-// the cached handle (no second HNDBYNAME).
+// TestInvokeRpcMethodRequest drives the RPC wire flow: the access path
+// "MAIN#M_Add" is resolved via ADSIGRP_SYM_HNDBYNAME, then the call is a
+// Read/Write command on ADSIGRP_SYM_VALBYHND. The second call must reuse the
+// cached handle.
 func TestInvokeRpcMethodRequest(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)

@@ -207,9 +207,9 @@ func TestEncodeWString(t *testing.T) {
 		t.Errorf("truncated round trip = %q, want %q", v, "ab")
 	}
 
-	// A truncated string must not end on a lone high surrogate: encode a
-	// rune outside the BMP ("😀" = surrogate pair) into a buffer that fits
-	// only one unit of the pair, and check the result decodes cleanly.
+	// A truncated string must not end on a lone high surrogate. Encode a
+	// rune outside the BMP ("😀" is a surrogate pair) into a buffer that
+	// fits only one unit of the pair, then check the result decodes cleanly.
 	got, err = EncodeWString("\U0001F600x", 4) // 1 unit + NUL
 	if err != nil {
 		t.Fatalf("EncodeWString(surrogate): %v", err)
@@ -223,8 +223,8 @@ func TestEncodeWString(t *testing.T) {
 		t.Error("EncodeWString(size 1) err = nil, want error")
 	}
 
-	// WSTRING(0): a 2-byte symbol holds just the terminator — the
-	// truncation must not index into the emptied unit slice.
+	// WSTRING(0): a 2-byte symbol holds just the terminator. The
+	// truncation path must not index into the emptied unit slice.
 	got, err = EncodeWString("x", 2)
 	if err != nil {
 		t.Fatalf("EncodeWString(size 2): %v", err)
@@ -305,8 +305,8 @@ func TestHash(t *testing.T) {
 }
 
 func TestParseEntryTruncatedStrings(t *testing.T) {
-	// The name length is already covered by TestParseEntryTruncated; here
-	// the type and comment length fields claim more than the entry holds.
+	// TestParseEntryTruncated already covers the name length. Here the type
+	// and comment length fields claim more than the entry holds.
 	entry := BuildEntry(&Symbol{Name: "X", Type: "Y", Comment: "Z", DataType: ads.DtInt16})
 
 	bad := append([]byte(nil), entry...)

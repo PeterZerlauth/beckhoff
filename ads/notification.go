@@ -5,45 +5,35 @@ import (
 	"fmt"
 )
 
-// NotificationSample is one sample of an ADS Device Notification stream
-// (AdsNotificationSample in the TwinCAT ADS documentation): the payload a
-// server pushes for a registered notification handle.
+// NotificationSample is one sample of an ADS device notification push.
 type NotificationSample struct {
-	// Handle is the notification handle assigned by the server at
-	// registration (command 0x0006).
+	// Handle is the notification handle assigned at registration.
 	Handle uint32
 
-	// Timestamp is the sample time as a Windows FILETIME: the number of
-	// 100-nanosecond intervals since 1601-01-01 UTC. BuildNotificationStream
-	// takes the timestamp per stamp and ignores this field;
-	// ParseNotificationStream fills it from the stream.
+	// Timestamp is the sample time as a Windows FILETIME (100ns ticks
+	// since 1601). BuildNotificationStream takes the timestamp per stamp
+	// and ignores this field; ParseNotificationStream fills it.
 	Timestamp uint64
 
-	// Data is the sample payload.
 	Data []byte
 }
 
 // BuildNotificationStream packs samples into the official
-// AdsNotificationStream wire format of the ADS Device Notification push
-// (command 0x0008), as documented by Beckhoff (AdsNotificationStream /
-// AdsStampHeader / AdsNotificationSample) and used by the TwinCAT runtime
-// and the official C# client:
+// AdsNotificationStream wire format (the command 0x0008 push):
 //
-//	Length      4 bytes   size of everything after this field, in bytes
-//	Stamps      4 bytes   number of AdsStampHeader entries
+//	Length      4 bytes   size of everything after this field
+//	Stamps      4 bytes   number of stamp entries
 //	per stamp:
 //	  TimeStamp 8 bytes   Windows FILETIME
-//	  Samples   4 bytes   number of AdsNotificationSample entries
+//	  Samples   4 bytes   number of samples
 //	  per sample:
 //	    Handle  4 bytes   notification handle
-//	    Size    4 bytes   sample size in bytes
+//	    Size    4 bytes   sample size
 //	    Data    n bytes   sample payload
 //
-// All samples share the single stamp: this server pushes one sample per
-// event, so the common stream is one stamp with one sample. The format
-// itself supports batching several stamped samples per frame — that is how
-// the TwinCAT runtime flushes its notification buffer — and
-// ParseNotificationStream accepts such streams as well.
+// All samples share the single stamp; this stack pushes one sample per
+// event. The format also allows batched stamped samples, which
+// ParseNotificationStream accepts.
 func BuildNotificationStream(timestamp uint64, samples ...NotificationSample) []byte {
 	size := 8 + 12 // stream header + one stamp header
 	for i := range samples {
@@ -52,11 +42,8 @@ func BuildNotificationStream(timestamp uint64, samples ...NotificationSample) []
 	return BuildNotificationStreamInto(make([]byte, 0, size), timestamp, samples...)
 }
 
-// NotificationStreamSize returns the size of the stream BuildNotificationStream
-// produces for samples with the given payload lengths: 20 header bytes plus,
-// per sample, 8 header bytes and the payload. Servers build notifications
-// straight into a pooled frame buffer with BuildNotificationStreamInto, so
-// they need the exact size up front.
+// NotificationStreamSize returns the stream size for the given sample
+// lengths: 20 header bytes, plus 8 header bytes and the payload per sample.
 func NotificationStreamSize(sampleLens ...int) int {
 	size := 8 + 12 // stream header (Length + Stamps) + one stamp header
 	for _, l := range sampleLens {
@@ -65,14 +52,12 @@ func NotificationStreamSize(sampleLens ...int) int {
 	return size
 }
 
-// BuildNotificationStreamInto writes the stream into dst — which must have
-// capacity for NotificationStreamSize of the given samples — and returns the
-// written subslice. It is the zero-allocation counterpart of
-// BuildNotificationStream: servers build the stream straight into their
-// pooled frame buffer, no intermediate allocation.
+// BuildNotificationStreamInto writes the stream into dst (which must have
+// capacity for NotificationStreamSize) and returns the written subslice —
+// the zero-allocation counterpart of BuildNotificationStream.
 func BuildNotificationStreamInto(dst []byte, timestamp uint64, samples ...NotificationSample) []byte {
 	buf := dst[:0]
-	buf = binary.LittleEndian.AppendUint32(buf, 0)                    // Length (patched below)
+	buf = binary.LittleEndian.AppendUint32(buf, 0)                    // Length, patched below
 	buf = binary.LittleEndian.AppendUint32(buf, 1)                    // Stamps
 	buf = binary.LittleEndian.AppendUint64(buf, timestamp)            // TimeStamp
 	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(samples))) // Samples
@@ -86,16 +71,11 @@ func BuildNotificationStreamInto(dst []byte, timestamp uint64, samples ...Notifi
 }
 
 // ParseNotificationStream decodes an official AdsNotificationStream into one
-// entry per sample, each carrying its stamp's FILETIME timestamp. Malformed
-// streams — a missing or implausible stamp count, truncated headers, sample
-// data past the end of the payload — are reported as errors; callers can use
-// that to fall back to another notification format. The Length field is
-// advisory (reference clients walk the stream by its stamp/sample counts and
-// ignore trailing bytes), so it is not validated.
+// entry per sample. Malformed streams are errors. The Length field is
+// advisory and not validated; reference clients walk the stream by its
+// stamp/sample counts and ignore trailing bytes.
 func ParseNotificationStream(payload []byte) ([]NotificationSample, error) {
-	// Sanity bounds: a valid stream carries far fewer stamps/samples than
-	// these, so an implausible count means the payload is not a stream at
-	// all (e.g. a classic-format packet misread as one).
+	// An implausible stamp/sample count means the payload is not a stream.
 	const (
 		maxStamps  = 1 << 16
 		maxSamples = 1 << 16

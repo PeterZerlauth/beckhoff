@@ -173,10 +173,10 @@ func TestForwardRemoteFallback(t *testing.T) {
 	}
 }
 
-// TestRemoteConnectionRoutesToLocal verifies the remote-router receive path:
-// frames arriving on a remote router connection (RunWithoutRegister) are
+// TestRemoteConnectionRoutesToLocal verifies the remote-router receive path.
+// Frames arriving on a remote router connection (RunWithoutRegister) are
 // routed onward to local devices registered with this router. This is the
-// mirror of TestForwardRemoteFallback and covers the receiving side of a
+// mirror of TestForwardRemoteFallback. It covers the receiving side of a
 // two-router setup without binding the standard AMS/TCP port (48898), which
 // the integration tests must leave free for the client package.
 func TestRemoteConnectionRoutesToLocal(t *testing.T) {
@@ -243,13 +243,13 @@ func TestRemoteConnectionRoutesToLocal(t *testing.T) {
 	}
 }
 
-// TestConnectRemoteGuardClauses verifies connectRemote's early returns,
-// which need no network: a non-TCP_IP connection type and an already-stopped
-// router must both bail out without dialing or registering a remote. The
-// dial-and-register happy path itself is exercised end to end through
-// TestRemoteConnectionRoutesToLocal (RunWithoutRegister) and is only
-// reachable here with a listener on the standard port 48898, which the test
-// suite must leave free (the client package binds it).
+// TestConnectRemoteGuardClauses verifies connectRemote's early returns. They
+// need no network: a non-TCP_IP connection type and an already-stopped router
+// must both bail out without dialing or registering a remote. The
+// dial-and-register happy path is exercised end to end through
+// TestRemoteConnectionRoutesToLocal (RunWithoutRegister). It is only reachable
+// here with a listener on the standard port 48898, which the test suite must
+// leave free (the client package binds it).
 func TestConnectRemoteGuardClauses(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -629,9 +629,9 @@ func TestForwardSendFailure(t *testing.T) {
 	})
 
 	t.Run("send failure", func(t *testing.T) {
-		// A TCP connection whose peer is gone: the deadline can still be
+		// A TCP connection whose peer is gone. The deadline can still be
 		// set, but the write itself fails once the reset has landed. Warm
-		// the connection up with request writes until one fails, so the
+		// the connection up with request writes until one fails. Then the
 		// Forward write deterministically hits the send-error branch.
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -743,13 +743,13 @@ func TestConnectRemoteDialFailure(t *testing.T) {
 	}
 }
 
-// TestPeerClosedNoteOnDisconnect covers the disconnect announcement: a
+// TestPeerClosedNoteOnDisconnect covers the disconnect announcement. A
 // registered client that forwarded packets to a local route gets a
 // peer-closed note (ams.RouterNotePeerClosed, carrying the client's AMS
-// identity) sent to that route when it disconnects — the signal Go servers
-// use to reap the client's orphaned notifications and fire lifecycle
-// hooks. Peers are recorded only for successful forwards, and failed
-// forwards (unknown destinations) record nothing.
+// identity) sent to that route when it disconnects. Go servers use this
+// signal to reap the client's orphaned notifications and fire lifecycle
+// hooks. Peers are recorded only for successful forwards. Failed forwards
+// (unknown destinations) record nothing.
 func TestPeerClosedNoteOnDisconnect(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 	r := NewRouter()
@@ -763,7 +763,7 @@ func TestPeerClosedNoteOnDisconnect(t *testing.T) {
 		t.Fatalf("register server: %v", err)
 	}
 
-	// The client: registered (PortConnect done), forwards one packet to
+	// The client: registered (PortConnect done). It forwards one packet to
 	// the server route. net.Pipe is synchronous, so the forward runs in
 	// its own goroutine while the main goroutine reads (as in
 	// TestRouteAMS).
@@ -809,8 +809,8 @@ func TestPeerClosedNoteOnDisconnect(t *testing.T) {
 
 	// Disconnect: the note goes to the server route, carrying the
 	// client's identity. The note write is synchronous on net.Pipe and
-	// blocks until the peer reads, so the read must run concurrently
-	// with shutdown (which performs the write).
+	// blocks until the peer reads. So the read must run concurrently with
+	// shutdown, which performs the write.
 	type noteResult struct {
 		cmd    uint16
 		length uint32
@@ -865,7 +865,7 @@ func TestPeerClosedNoteOnDisconnect(t *testing.T) {
 
 // TestPeerClosedNoteNotAnnouncedByRemotes checks that an unregistered
 // (remote-router) connection neither records peers nor announces its
-// disconnect: remote routers manage their own clients.
+// disconnect. Remote routers manage their own clients.
 func TestPeerClosedNoteNotAnnouncedByRemotes(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 	r := NewRouter()

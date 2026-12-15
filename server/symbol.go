@@ -12,26 +12,21 @@ import (
 	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
-// Symbol describes a named symbol exposed by a SymbolicServer through the
-// ADS symbol index groups (ADSIGRP_SYM_*). It is the shared symbol metadata
-// record of the symbol package (symbol.Symbol); a symbol maps a name to an
-// index group / index offset, and the actual data access is delegated to the
-// wrapped server's OnRead / OnWrite callbacks at that address, so symbols are
-// a naming and metadata layer over the raw index-group address space rather
-// than a separate data store.
+// Symbol describes a named symbol exposed by a SymbolicServer: it maps a
+// name to an index group and index offset. Data access is delegated to the
+// wrapped server's OnRead/OnWrite callbacks at that address — symbols are a
+// naming layer over the raw address space, not a separate data store.
 type Symbol = symbol.Symbol
 
 // SymbolicServer is an ADS server with named symbol support. It wraps a
-// normal *Server (composition by embedding) and adds the ADS symbol index
-// groups (ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND — including its
-// Read/Write variant — ADSIGRP_SYM_RELEASEHND and ADSIGRP_SYM_INFOBYNAMEEX).
+// normal *Server and adds the symbol index groups (ADSIGRP_SYM_HNDBYNAME,
+// ADSIGRP_SYM_VALBYHND incl. Read/Write, ADSIGRP_SYM_RELEASEHND,
+// ADSIGRP_SYM_INFOBYNAMEEX).
 //
-// Data access for symbols is served by the OnReadSymbol / OnWriteSymbol /
-// OnReadWriteSymbol callbacks when set, otherwise by the wrapped server's
-// OnRead / OnWrite callbacks at the symbol's index group/offset. Every
-// non-symbol command is delegated to the wrapped server's HandlePacket — so
-// the plain server behaviour (state, device info, write control, device
-// notifications) is unchanged. Use it exactly like a Server:
+// Symbol data access is served by the OnReadSymbol/OnWriteSymbol/
+// OnReadWriteSymbol callbacks when set; otherwise the wrapped server's
+// OnRead/OnWrite serve it at the symbol's address. Non-symbol commands are
+// delegated to the wrapped server. Use it exactly like a Server:
 //
 //	srv := server.NewSymbolicServer(25000, "My ADS Server")
 //	srv.OnRead = func(...) { ... }
@@ -41,69 +36,55 @@ type SymbolicServer struct {
 	*Server
 
 	// OnReadSymbol, when set, serves reads of symbols accessed by handle
-	// (ADSIGRP_SYM_VALBYHND): it receives the symbol and the buffer to fill.
-	// When nil, symbol reads fall back to the wrapped server's OnRead at the
-	// symbol's IndexGroup/IndexOffset. It runs under the server lock, like
-	// OnRead.
+	// (ADSIGRP_SYM_VALBYHND). When nil, the wrapped server's OnRead serves
+	// the symbol's address. It runs under the server lock, like OnRead.
 	OnReadSymbol func(sym Symbol, buf []byte) ads.ErrorCode
 
 	// OnWriteSymbol, when set, serves writes of symbols accessed by handle.
-	// When nil, symbol writes fall back to the wrapped server's OnWrite at the
-	// symbol's IndexGroup/IndexOffset. It runs under the server lock, like
-	// OnWrite.
+	// When nil, the wrapped server's OnWrite serves the symbol's address. It
+	// runs under the server lock, like OnWrite.
 	OnWriteSymbol func(sym Symbol, data []byte) ads.ErrorCode
 
-	// OnReadWriteSymbol, when set, serves read-write access to a symbol: the
-	// Read/Write command on ADSIGRP_SYM_VALBYHND (indexOffset = handle) — the
-	// command the C# TcAdsClient.ReadWrite(variableHandle, ...) sends and that
-	// PLC method calls (TcRpcEnable) use. It receives the symbol, the buffer
-	// to fill with the read result and the data to write. When nil, the server
-	// falls back to writing (OnWriteSymbol/OnWrite) and then reading
-	// (OnReadSymbol/OnRead). It runs under the server lock, like OnWrite.
+	// OnReadWriteSymbol, when set, serves the Read/Write command on
+	// ADSIGRP_SYM_VALBYHND — the command the C# TcAdsClient.ReadWrite
+	// sends and PLC method calls (TcRpcEnable) use. When nil, the server
+	// falls back to writing then reading. It runs under the server lock,
+	// like OnWrite.
 	OnReadWriteSymbol func(sym Symbol, readBuf, writeData []byte) ads.ErrorCode
 
-	// OnStart, when set, is called by Start once the router connection is up.
-	// It mirrors the OnInit/OnConnected lifecycle hook of the C#
-	// TcAdsService. Note that the symbol table is global server state, not
-	// per-connection state: symbols registered here — or earlier via
-	// AddSymbol — are visible to every client. Prefer registering symbols
-	// with AddSymbol before Start; use OnStart only for setup that must run
-	// after the server is connected.
+	// OnStart, when set, is called by Start once the router connection is
+	// up (the C# TcAdsService.OnInit counterpart). The symbol table is
+	// global server state; prefer registering symbols before Start.
 	OnStart func()
 
-	// Symbol table and handle map, guarded by symMu. Handles are assigned
-	// incrementally by acquireHandle and freed by releaseHandle.
+	// Symbol table and handle map, guarded by symMu.
 	symMu            sync.Mutex
 	symbols          map[string]*Symbol
 	symHandles       map[uint32]*Symbol
 	nextSymbolHandle uint32
 
-	// rpcHandlers maps an RPC-method symbol (registered by AddRpcMethod
-	// under its "instance#method" name) to its handler. Guarded by rpcMu,
-	// which is always a leaf lock: writers take it under symMu, dispatch
-	// looks it up before taking the server lock.
+	// rpcHandlers maps an RPC-method symbol to its handler, registered by
+	// AddRpcMethod under the "instance#method" name. rpcMu is a leaf lock:
+	// writers take it under symMu; dispatch looks it up before taking the
+	// server lock.
 	rpcMu       sync.Mutex
 	rpcHandlers map[*Symbol]RpcMethodHandler
 
 	// handleNotifs maps a symbol handle to the device-notification handles
-	// registered on it (AddDeviceNotification on ADSIGRP_SYM_VALBYHND — how
-	// the official client subscribes to a symbol path), guarded by symMu.
-	// Releasing the symbol handle tears those notifications down.
+	// registered on it (AddDeviceNotification on ADSIGRP_SYM_VALBYHND, how
+	// the official client subscribes to a symbol path). Guarded by symMu.
+	// Releasing the handle tears those notifications down.
 	handleNotifs map[uint32][]uint32
 
-	// symVersion counts symbol-table changes (AddSymbol, RemoveSymbol,
-	// ClearSymbols). It backs the ADSIGRP_SYM_VERSION (0xF008) read and the
-	// on-change watch official clients register on that group at connect
-	// (the C# RegisterSymbolVersionChanged counterpart); the low byte is
-	// the wire value. Accessed atomically: the notification read path
-	// consults it under the server lock, and taking symMu there could
+	// symVersion counts symbol-table changes; it backs the
+	// ADSIGRP_SYM_VERSION (0xF008) read and the on-change watch official
+	// clients register at connect. Accessed atomically: the notification
+	// read path consults it under the server lock, where taking symMu could
 	// deadlock against a concurrent table change.
 	symVersion atomic.Uint32
 }
 
-// NewSymbolicServer creates a SymbolicServer on the given AMS port. It is a
-// drop-in replacement for NewServer with the addition of name-based symbol
-// access.
+// NewSymbolicServer creates a SymbolicServer on the given AMS port.
 func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 	inner := NewServer(port, name)
 	ss := &SymbolicServer{
@@ -114,16 +95,13 @@ func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 		rpcHandlers:  make(map[*Symbol]RpcMethodHandler),
 	}
 
-	// Serve the synthetic symbol-version index group (ADSIGRP_SYM_VERSION)
-	// for the notification sample read path, which packet-level
-	// interception cannot reach.
+	// Serve the synthetic symbol-version index group for the notification
+	// sample read path, which packet-level interception cannot reach.
 	inner.symRead = ss.handleSymbolVersionRead
 
-	// Serve symbol-handle notification samples (AddDeviceNotification on
-	// ADSIGRP_SYM_VALBYHND) through OnReadSymbol: a server that only
-	// provides symbol callbacks still pushes. When OnReadSymbol is unset
-	// the hook declines and the raw OnRead at the symbol's address serves
-	// the sample instead (see Server.readSample).
+	// Serve symbol-handle notification samples through OnReadSymbol, so a
+	// server that only provides symbol callbacks still pushes; without it
+	// the raw OnRead serves the sample.
 	inner.symNotifRead = func(sym Symbol, buf []byte) (ads.ErrorCode, bool) {
 		if ss.OnReadSymbol != nil {
 			return ss.OnReadSymbol(sym, buf), true
@@ -131,21 +109,16 @@ func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 		return ads.DeviceInvalidOffset, false
 	}
 
-	// Re-point the AMS connection's handler at the SymbolicServer so symbol
-	// commands are intercepted before reaching the plain server. The
-	// connection NewServer created is inert (never started) and is dropped.
-	// The router-note channel is re-wired on the new connection: the
-	// disconnect notes must reach handleRouterNote (lifecycle hook +
-	// notification reaping) like on a plain server.
+	// Re-point the AMS connection's handler at the SymbolicServer, so
+	// symbol commands are intercepted before reaching the plain server.
+	// Re-wire the router-note channel on the new connection: disconnect
+	// notes must reach handleRouterNote, like on a plain server.
 	inner.conn = ams.NewConnection(port, ss, inner.log)
 	inner.conn.SetNoteHandler(inner.handleRouterNote)
 	return ss
 }
 
-// Start starts the wrapped server and, when OnStart is set, invokes it once
-// the router connection is up (the Go counterpart of the C#
-// TcAdsService.OnInit/OnConnected hook). If the start fails, the hook is not
-// called.
+// Start starts the wrapped server, then invokes OnStart if set.
 func (ss *SymbolicServer) Start() error {
 	if err := ss.Server.Start(); err != nil {
 		return err
@@ -157,11 +130,10 @@ func (ss *SymbolicServer) Start() error {
 }
 
 // HandlePacket intercepts symbol index groups and delegates everything else
-// to the wrapped normal server.
+// to the wrapped server.
 func (ss *SymbolicServer) HandlePacket(amsPackage []byte) ([]byte, error) {
 	if len(amsPackage) >= ams.HeaderSize {
-		// Stack header, as in Server.HandlePacket: read-only during the
-		// synchronous symbol command dispatch.
+		// Stack header: read-only during the synchronous dispatch.
 		var header ams.Header
 		if err := ams.DecodeInto(amsPackage, &header); err == nil {
 			if resp, handled := ss.handleSymbolCommand(&header, amsPackage[ams.HeaderSize:]); handled {
@@ -172,10 +144,9 @@ func (ss *SymbolicServer) HandlePacket(amsPackage []byte) ([]byte, error) {
 	return ss.Server.HandlePacket(amsPackage)
 }
 
-// handleSymbolCommand checks whether the command addresses a symbol index
-// group and, if so, produces the response. It reports whether the command
-// was handled as a symbol command; otherwise the caller delegates to the
-// wrapped server.
+// handleSymbolCommand serves symbol index group commands and reports whether
+// it handled the command; otherwise the caller delegates to the wrapped
+// server.
 func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([]byte, bool) {
 	switch header.CommandID {
 
@@ -191,14 +162,10 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 				// ADSIGRP_SYM_UPLOADINFO: symbol-table summary.
 				return ss.handleSymbolUploadInfo(header), true
 			case ads.IgrpSymUploadInfo2:
-				// ADSIGRP_SYM_UPLOADINFO2 (the 2nd-version symbol upload
-				// info carrying string-encoding metadata): not implemented
-				// — reject with the code official clients' ReadWithFallback
-				// treats as "fall back to version 1" (ADSIGRP_SYM_UPLOADINFO
-				// above), which this server serves. Answering with anything
-				// else (e.g. DeviceInvalidOffset from the raw read path)
-				// would abort the official clients' CreateVariableHandle
-				// instead of letting it fall back.
+				// ADSIGRP_SYM_UPLOADINFO2: not implemented. Reject with
+				// DeviceServiceNotSupported — the code official clients'
+				// ReadWithFallback treats as "fall back to version 1".
+				// Any other code would abort CreateVariableHandle.
 				return buildReadResponse(header, ads.DeviceServiceNotSupported, nil), true
 			case ads.IgrpSymUpload:
 				// ADSIGRP_SYM_UPLOAD: symbol-table blob; indexOffset is a
@@ -251,16 +218,14 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 				case ads.IgrpSymValueByHandle:
 					// ADSIGRP_SYM_VALBYHND via Read/Write (indexOffset =
 					// handle, req[8:12] = read length): the command the C#
-					// ReadWrite(variableHandle, ...) and PLC method calls
-					// (TcRpcEnable) send.
+					// ReadWrite and PLC method calls send.
 					return ss.handleSymbolValueByReadWrite(header,
 						binary.LittleEndian.Uint32(req[4:8]),
 						binary.LittleEndian.Uint32(req[8:12]),
 						writeData), true
 				case ads.IgrpSymVersion:
-					// ADSIGRP_SYM_VERSION via Read/Write: read the version
-					// byte; the group is read-only, so any write data is
-					// rejected.
+					// ADSIGRP_SYM_VERSION via Read/Write: read-only group,
+					// any write data is rejected.
 					if writeLen > 0 {
 						return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil), true
 					}
@@ -268,8 +233,7 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 						binary.LittleEndian.Uint32(req[8:12])), true
 				case ads.IgrpSymDownload:
 					// ADSIGRP_SYM_DOWNLOAD via Read/Write: the write data
-					// carries the symbol-table payload (the read response is
-					// empty — a download returns no data).
+					// carries the payload; the read response is empty.
 					return ss.handleSymbolDownload(header, writeData, true), true
 				}
 			}
@@ -277,9 +241,8 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 
 	case ads.CmdAddNotification:
 		// AddDeviceNotification on ADSIGRP_SYM_VALBYHND: the official
-		// client subscribes to a symbol path by resolving it to a variable
-		// handle and registering on IG 0xF005 with that handle as index
-		// offset. Translate the handle to the symbol's raw address.
+		// client subscribes to a symbol path via a variable handle; translate
+		// the handle to the symbol's raw address.
 		if len(req) >= 24 && binary.LittleEndian.Uint32(req[0:4]) == ads.IgrpSymValueByHandle {
 			return ss.handleNotificationBySymbolHandle(header, req), true
 		}
@@ -320,20 +283,15 @@ func (ss *SymbolicServer) handleSymbolInfoByNameEx(header *ams.Header, writeData
 }
 
 // handleSymbolUploadInfo implements ADSIGRP_SYM_UPLOADINFO (0xF00C): the
-// response is the official AdsSymbolUploadInfo record, version 1 — the
-// number of symbols (4 bytes) and the total size of the symbol blob in bytes
-// (4). Clients query this first, then download the blob itself with
-// ADSIGRP_SYM_UPLOAD.
+// version-1 AdsSymbolUploadInfo record — the symbol count (4 bytes) and the
+// symbol blob size (4 bytes).
 func (ss *SymbolicServer) handleSymbolUploadInfo(header *ams.Header) []byte {
 	syms := ss.Symbols()
 	blob := symbol.BuildEntries(syms)
 
-	// Version 1 layout, the format every official client can parse: the
-	// symbol count (4 bytes) and the blob size (4 bytes). Later versions
-	// (24/64 bytes) add type counts, dynamic-symbol counts, the string
-	// encoding code page and flags — official clients detect the version
-	// from the response length, so an unusual size (e.g. an extra hash
-	// field) makes them fail instead of reading the table.
+	// Version 1 layout: symbol count (4) + blob size (4). Official clients
+	// detect the version from the response length, so an unusual size makes
+	// them fail instead of reading the table.
 	var data [8]byte
 	binary.LittleEndian.PutUint32(data[0:4], uint32(len(syms)))
 	binary.LittleEndian.PutUint32(data[4:8], uint32(len(blob)))
@@ -341,10 +299,9 @@ func (ss *SymbolicServer) handleSymbolUploadInfo(header *ams.Header) []byte {
 }
 
 // handleSymbolUpload implements ADSIGRP_SYM_UPLOAD (0xF00B): the symbol
-// table as a blob of consecutive AdsSymbolEntry records, sorted by name.
-// indexOffset is a byte offset into the blob and length bounds the response,
-// so clients may read the table in chunks; a read reaching past the end of
-// the blob returns the remaining bytes (a short read).
+// table as a blob of AdsSymbolEntry records, sorted by name. indexOffset is a
+// byte offset into the blob; a read past the end returns the remaining bytes
+// (short read).
 func (ss *SymbolicServer) handleSymbolUpload(header *ams.Header, offset, length uint32) []byte {
 	if length > ams.MaxPacketSize {
 		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
@@ -362,24 +319,14 @@ func (ss *SymbolicServer) handleSymbolUpload(header *ams.Header, offset, length 
 	return buildReadResponse(header, ads.NoError, blob[int(offset):int(end)])
 }
 
-// handleSymbolDownload implements ADSIGRP_SYM_DOWNLOAD (0xF00A): it fills the
-// symbol table from a write payload — the upload wire format mirrored back
-// (the version-1 upload-info record followed by the AdsSymbolEntry blob, see
-// symbol.BuildDownloadPayload). It is the Go counterpart of "download symbols
-// into the device": every record is registered like AddSymbol (replacing an
-// entry of the same name), so a table can migrate between servers — upload it
-// from one with UploadSymbols, download it into another with
-// client.DownloadSymbols.
-//
-// The payload layout is a Go-stack convention, not an official one: the
-// official stack exposes no symbol-download API and XAE's download payload is
-// not publicly documented (see symbol.BuildDownloadPayload). A truncated or
-// inconsistent payload is rejected with DeviceInvalidData; the whole download
-// is applied atomically — a rejected payload leaves the table untouched.
-// Replacing an existing entry releases its outstanding symbol handles and
-// tears down the device notifications registered on them, exactly like
-// RemoveSymbol. The symbol version bumps once per download, firing the
-// version-watch notifications official clients register at connect.
+// handleSymbolDownload implements ADSIGRP_SYM_DOWNLOAD (0xF00A): it fills
+// the symbol table from a write payload mirroring the upload wire format (see
+// symbol.BuildDownloadPayload — a Go-stack convention, not an official one).
+// Every record is registered like AddSymbol, replacing an entry of the same
+// name, so a table can migrate between servers. The download is applied
+// atomically: a rejected payload leaves the table untouched. Replacing an
+// entry releases its outstanding symbol handles and tears down the device
+// notifications registered on them, like RemoveSymbol.
 func (ss *SymbolicServer) handleSymbolDownload(header *ams.Header, writeData []byte, readWrite bool) []byte {
 	syms, err := symbol.ParseDownloadPayload(writeData)
 	if err != nil {
@@ -391,9 +338,8 @@ func (ss *SymbolicServer) handleSymbolDownload(header *ams.Header, writeData []b
 	var freed []uint32
 	for _, sym := range syms {
 		if old, ok := ss.symbols[sym.Name]; ok {
-			// A replaced entry loses its RPC handler and its outstanding
-			// handles (a handle must not keep serving metadata the download
-			// replaced); rpcMu is taken under symMu, the writers' order.
+			// A replaced entry loses its RPC handler and outstanding
+			// handles. rpcMu is taken under symMu here, the writers' order.
 			ss.rpcMu.Lock()
 			delete(ss.rpcHandlers, old)
 			ss.rpcMu.Unlock()
@@ -404,8 +350,7 @@ func (ss *SymbolicServer) handleSymbolDownload(header *ams.Header, writeData []b
 				}
 			}
 		}
-		// Go 1.22+ loop semantics: sym is per-iteration, so &sym is a
-		// distinct record per entry (the table keeps pointers).
+		// Go 1.22+ loop semantics: &sym is a distinct record per entry.
 		ss.symbols[sym.Name] = &sym
 	}
 	ss.symMu.Unlock()
@@ -418,9 +363,7 @@ func (ss *SymbolicServer) handleSymbolDownload(header *ams.Header, writeData []b
 	return downloadResponse(header, ads.NoError, readWrite)
 }
 
-// downloadResponse builds the empty response of a symbol download: a write
-// response for the Write command, a Read/Write response (no data) for the
-// Read/Write variant.
+// downloadResponse builds the empty response of a symbol download.
 func downloadResponse(header *ams.Header, code ads.ErrorCode, readWrite bool) []byte {
 	if readWrite {
 		return buildReadWriteResponse(header, code, nil)
@@ -437,8 +380,7 @@ func (ss *SymbolicServer) handleSymbolValueByRead(header *ams.Header, handle, le
 		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
 	}
 
-	// The response buffer doubles as the read target (as in Server.
-	// handleRead): one pooled allocation, no intermediate buffer.
+	// The response buffer doubles as the read target.
 	out := respBuffer(8 + int(length))
 	p := beginFrame(out, header, ads.CmdRead, 8+int(length))
 	data := p[8:]
@@ -500,12 +442,9 @@ func (ss *SymbolicServer) handleSymbolValueByWrite(header *ams.Header, handle ui
 }
 
 // handleSymbolValueByReadWrite serves a Read/Write command on
-// ADSIGRP_SYM_VALBYHND (indexOffset = handle): it writes writeData and reads
-// the result into readLen bytes. This is the wire command the C#
-// TcAdsClient.ReadWrite(variableHandle, ...) sends and that PLC method calls
-// (TcRpcEnable) use — an RPC method registered via AddRpcMethod is served
-// here: writeData carries the marshalled in-parameters, readBuf is filled
-// with the marshalled out-parameters + return value.
+// ADSIGRP_SYM_VALBYHND: it writes writeData and reads the result into readLen
+// bytes. This is the command the C# ReadWrite sends and PLC method calls
+// use; an RPC method registered via AddRpcMethod is served here.
 func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handle, readLen uint32, writeData []byte) []byte {
 	sym, ok := ss.lookupHandle(handle)
 	if !ok {
@@ -515,8 +454,7 @@ func (ss *SymbolicServer) handleSymbolValueByReadWrite(header *ams.Header, handl
 		return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil)
 	}
 
-	// The response buffer doubles as the read target (as in Server.
-	// handleReadWrite): one pooled allocation, no intermediate buffer.
+	// The response buffer doubles as the read target.
 	out := respBuffer(8 + int(readLen))
 	p := beginFrame(out, header, ads.CmdReadWrite, 8+int(readLen))
 	readBuf := p[8:]
@@ -577,16 +515,11 @@ func (ss *SymbolicServer) handleSymbolRelease(header *ams.Header, data []byte) [
 	return buildWriteResponse(header, ads.NoError)
 }
 
-// handleNotificationBySymbolHandle serves AddDeviceNotification (command
-// 0x0006) on ADSIGRP_SYM_VALBYHND: the official client registers symbol-path
-// notifications by resolving the name to a variable handle and subscribing on
-// IG 0xF005 with that handle as indexOffset — it never subscribes on the
-// symbol's raw address. The handle is translated to the symbol's raw index
-// group/offset and the registration is delegated to the wrapped server, so
-// the notification machinery (on-change baseline, cycle ticker, change checks
-// on write and NotifyChange) monitors the variable behind the handle. The
-// mapping is remembered so that releasing the handle tears the notification
-// down, like the official servers do when a handle becomes invalid.
+// handleNotificationBySymbolHandle serves AddDeviceNotification on
+// ADSIGRP_SYM_VALBYHND. The official client subscribes to a symbol path via
+// its variable handle, never its raw address; translate the handle to the
+// symbol's address and delegate. The mapping is remembered so that releasing
+// the handle tears the notification down, like the official servers.
 func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, req []byte) []byte {
 	symHandle := binary.LittleEndian.Uint32(req[4:8])
 
@@ -596,10 +529,8 @@ func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, r
 		return buildAddNotificationResponse(header, ads.DeviceSymbolNotFound, 0)
 	}
 
-	// Register on the symbol's raw address with the symbol attached: sample
-	// reads go through OnReadSymbol when it is set, falling back to the raw
-	// OnRead — so a server that only provides symbol callbacks still
-	// pushes. The wire fields carry the same values the raw path would see.
+	// Register on the symbol's raw address with the symbol attached, so
+	// sample reads go through OnReadSymbol when it is set.
 	length := binary.LittleEndian.Uint32(req[8:12])
 	transMode := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16]))
 	cycleMS := binary.LittleEndian.Uint32(req[20:24]) / 10000
@@ -609,8 +540,8 @@ func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, r
 		return buildAddNotificationResponse(header, code, 0)
 	}
 
-	// Remember the mapping so that releasing the symbol handle tears the
-	// notification down (deleteHandleNotifications).
+	// Remember the mapping so releasing the handle tears the notification
+	// down (deleteHandleNotifications).
 	ss.symMu.Lock()
 	ss.handleNotifs[symHandle] = append(ss.handleNotifs[symHandle], n.handle)
 	ss.symMu.Unlock()
@@ -619,9 +550,7 @@ func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, r
 }
 
 // deleteHandleNotifications removes the device notifications registered on a
-// symbol handle (VALBYHND subscriptions). Official servers stop pushing once
-// a handle is invalid; this mirrors that when the handle is released or its
-// symbol is removed.
+// symbol handle: official servers stop pushing once a handle is invalid.
 func (ss *SymbolicServer) deleteHandleNotifications(symHandle uint32) {
 	ss.symMu.Lock()
 	notifHandles := ss.handleNotifs[symHandle]
@@ -636,11 +565,10 @@ func (ss *SymbolicServer) deleteHandleNotifications(symHandle uint32) {
 /* ===================== SYMBOL VERSION WATCH ===================== */
 
 // handleSymbolVersionRead is the symRead hook of the wrapped server: it
-// serves reads of the synthetic ADSIGRP_SYM_VERSION (0xF008) index group
-// from the notification sample read path, which packet-level interception
-// cannot reach. Official clients register an on-change notification on the
-// group at connect (length 1) — the C# RegisterSymbolVersionChanged watch —
-// and the pushed sample carries the version byte.
+// serves reads of the synthetic ADSIGRP_SYM_VERSION group from the
+// notification sample read path, which packet-level interception cannot
+// reach. Official clients register an on-change watch on this group at
+// connect.
 func (ss *SymbolicServer) handleSymbolVersionRead(group, offset uint32, buf []byte) (ads.ErrorCode, bool) {
 	if group != ads.IgrpSymVersion || offset != 0 || len(buf) == 0 {
 		return 0, false
@@ -649,10 +577,8 @@ func (ss *SymbolicServer) handleSymbolVersionRead(group, offset uint32, buf []by
 	return ads.NoError, true
 }
 
-// handleSymbolVersion answers a Read (or Read/Write read side) of
-// ADSIGRP_SYM_VERSION: the current symbol-version counter as a single byte,
-// zero-padded for longer reads. The counter is bumped by every symbol-table
-// change (AddSymbol, RemoveSymbol, ClearSymbols).
+// handleSymbolVersion answers a Read of ADSIGRP_SYM_VERSION: the
+// symbol-version counter as a single byte, zero-padded.
 func (ss *SymbolicServer) handleSymbolVersion(header *ams.Header, length uint32) []byte {
 	if length == 0 || length > ams.MaxPacketSize {
 		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
@@ -662,15 +588,13 @@ func (ss *SymbolicServer) handleSymbolVersion(header *ams.Header, length uint32)
 	binary.LittleEndian.PutUint32(p[0:4], uint32(ads.NoError))
 	binary.LittleEndian.PutUint32(p[4:8], uint32(length))
 	p[8] = byte(ss.symVersion.Load())
-	// The rest of the data area stays zero — zero-padded, as before.
+	// The rest stays zero: zero-padded.
 	return out
 }
 
 // bumpSymbolVersion increments the symbol-version counter and fires the
-// on-change notifications registered on ADSIGRP_SYM_VERSION — the watch
-// official clients set up at connect. It runs without symMu held: the
-// counter is atomic and checkNotifications only touches its own state, so
-// it cannot deadlock against a concurrent table change.
+// on-change notifications registered on it. It runs without symMu held: the
+// counter is atomic, so it cannot deadlock against a concurrent table change.
 func (ss *SymbolicServer) bumpSymbolVersion() {
 	ss.symVersion.Add(1)
 	ss.Server.checkNotifications(ads.IgrpSymVersion, 0)
@@ -678,9 +602,8 @@ func (ss *SymbolicServer) bumpSymbolVersion() {
 
 /* ===================== SYMBOL TABLE ===================== */
 
-// Symbols returns a snapshot list of all registered symbols, sorted by name
-// for deterministic output. The entries are copies, so the list is safe to
-// keep and iterate while the server mutates its table.
+// Symbols returns a snapshot of all registered symbols, sorted by name. The
+// entries are copies, safe to iterate while the table mutates.
 func (ss *SymbolicServer) Symbols() []Symbol {
 	ss.symMu.Lock()
 	defer ss.symMu.Unlock()
@@ -694,8 +617,7 @@ func (ss *SymbolicServer) Symbols() []Symbol {
 }
 
 // AddSymbol registers (or replaces, by name) a named symbol and bumps the
-// symbol version (ADSIGRP_SYM_VERSION), firing the version-watch
-// notifications official clients register at connect.
+// symbol version.
 func (ss *SymbolicServer) AddSymbol(sym Symbol) {
 	ss.symMu.Lock()
 	ss.symbols[sym.Name] = &sym
@@ -704,40 +626,31 @@ func (ss *SymbolicServer) AddSymbol(sym Symbol) {
 	ss.bumpSymbolVersion()
 }
 
-// RpcMethodHandler serves an RPC (PLC method) call. The client addresses the
-// method by its access path ("instance#method"); the call arrives as a
-// Read/Write command on the method's value handle — exactly how the official
-// C# AdsClient.InvokeRpcMethod reaches a TcRpcEnable method. readBuf must be
-// filled with the response (the marshalled out-parameters + return value; it
-// is nil for a plain write), writeData carries the request (the marshalled
-// in-parameters; empty for a plain read). Return an ads.ErrorCode to fail
-// the call. This module has no type system, so the parameter layout is
-// application-defined on both ends.
+// RpcMethodHandler serves an RPC (PLC method) call, addressed by its access
+// path ("instance#method") through a Read/Write command on the method's value
+// handle — how the official C# client's InvokeRpcMethod reaches a TcRpcEnable
+// method. Fill readBuf with the response (marshalled out-parameters plus
+// return value); it is nil for a plain write. writeData carries the request
+// (marshalled in-parameters), empty for a plain read. Return an ErrorCode to
+// fail the call. Both ends define the parameter layout; this module has no
+// type system.
 //
-// For a property (registered under the "__get"/"__set" convention, see
-// AddRpcMethod), the call shape tells get from set: empty writeData is a get
-// (fill readBuf with the property value), non-empty writeData is a set
-// (consume the marshalled value; fill readBuf with the new value if the
-// property reads back).
+// For properties ("__get"/"__set", see AddRpcMethod): empty writeData is a
+// get — fill readBuf with the value; non-empty writeData is a set — consume
+// the value and fill readBuf with the new value if it reads back.
 type RpcMethodHandler func(readBuf, writeData []byte) ads.ErrorCode
 
-// AddRpcMethod registers an RPC method (a PLC method marked TcRpcEnable on a
-// real controller) under the official access path "<instancePath>#<methodName>".
-// It is handled exactly like a symbol call: the name resolves through
-// ADSIGRP_SYM_HNDBYNAME like any other symbol, and the Read/Write command on
-// ADSIGRP_SYM_VALBYHND — what client.InvokeRpcMethod and the official
-// InvokeRpcMethod send — is served by handler. The method appears in symbol
-// uploads with DataType ADST_BIGTYPE and no raw address (IndexGroup/
-// IndexOffset 0): an RPC method is a call entry point, not a data location,
-// and device notifications on it are not supported.
+// AddRpcMethod registers an RPC method under the official access path
+// "<instancePath>#<methodName>". It is handled exactly like a symbol call:
+// the name resolves through ADSIGRP_SYM_HNDBYNAME, and the Read/Write command
+// on ADSIGRP_SYM_VALBYHND is served by handler. The method appears in symbol
+// uploads with DataType ADST_BIGTYPE and no raw address. Device notifications
+// on it are not supported.
 //
-// Properties follow the official RpcInvokeParser convention: a methodName
-// prefixed with "__get" or "__set" (case-insensitive) registers the property
-// symbol "<instancePath>#<Name>" — the prefix is stripped, so the Go server
-// exposes the same names a real PLC does. Get and set share the one path and
-// are told apart by the write data: empty write data is a get (fill readBuf
-// with the value), non-empty is a set (consume the marshalled value; fill
-// readBuf with the new value if the property supports read-back).
+// Properties follow the official RpcInvokeParser convention: a "__get"/"__set"
+// prefix (case-insensitive) registers "<instancePath>#<Name>" with the prefix
+// stripped. Get and set share the one path and are told apart by the write
+// data: empty is a get, non-empty is a set.
 func (ss *SymbolicServer) AddRpcMethod(instancePath, methodName string, handler RpcMethodHandler) {
 	accessName := rpcAccessName(methodName)
 	sym := Symbol{
@@ -757,9 +670,9 @@ func (ss *SymbolicServer) AddRpcMethod(instancePath, methodName string, handler 
 	ss.bumpSymbolVersion()
 }
 
-// rpcAccessName applies the official RpcInvokeParser convention: a
-// "__get"/"__set" prefix (case-insensitive) marks a property accessor and is
-// stripped from the access path — "__getSetpoint" addresses "instance#Setpoint".
+// rpcAccessName strips the official "__get"/"__set" property prefix
+// (case-insensitive) from the access path: "__getSetpoint" addresses
+// "instance#Setpoint".
 func rpcAccessName(methodName string) string {
 	if len(methodName) >= 5 {
 		prefix := methodName[:5]
@@ -771,18 +684,17 @@ func rpcAccessName(methodName string) string {
 }
 
 // rpcHandlerFor returns the RPC handler registered for a symbol, or nil.
-// rpcMu is a leaf lock: it is taken alone here and under symMu by the table
-// writers, so it cannot deadlock against the server lock.
+// rpcMu is a leaf lock. This code takes it alone; the table writers take it
+// under symMu. So it cannot deadlock against the server lock.
 func (ss *SymbolicServer) rpcHandlerFor(sym *Symbol) RpcMethodHandler {
 	ss.rpcMu.Lock()
 	defer ss.rpcMu.Unlock()
 	return ss.rpcHandlers[sym]
 }
 
-// RemoveSymbol deletes the symbol with the given name and releases any
-// outstanding handles for it, tearing down the device notifications registered
-// on those handles. It bumps the symbol version (ADSIGRP_SYM_VERSION) when the
-// symbol existed. It reports whether the symbol existed.
+// RemoveSymbol deletes the symbol with the given name, releases its
+// outstanding handles, and tears down the device notifications registered on
+// them. It reports whether the symbol existed.
 func (ss *SymbolicServer) RemoveSymbol(name string) bool {
 	ss.symMu.Lock()
 	sym, ok := ss.symbols[name]
@@ -810,9 +722,8 @@ func (ss *SymbolicServer) RemoveSymbol(name string) bool {
 	return true
 }
 
-// ClearSymbols removes all symbols and releases all outstanding handles,
-// tearing down the device notifications registered on them. It bumps the
-// symbol version (ADSIGRP_SYM_VERSION).
+// ClearSymbols removes all symbols, releases their handles, and tears down
+// the device notifications registered on them.
 func (ss *SymbolicServer) ClearSymbols() {
 	ss.symMu.Lock()
 	freed := make([]uint32, 0, len(ss.symHandles))
@@ -833,8 +744,8 @@ func (ss *SymbolicServer) ClearSymbols() {
 }
 
 // acquireHandle resolves a symbol name to a freshly assigned handle. Each
-// call hands out a new handle (mirroring the official behaviour); the caller
-// is expected to release it via ADSIGRP_SYM_RELEASEHND.
+// call hands out a new handle; the caller releases it via
+// ADSIGRP_SYM_RELEASEHND.
 func (ss *SymbolicServer) acquireHandle(name string) (uint32, bool) {
 	ss.symMu.Lock()
 	defer ss.symMu.Unlock()
@@ -857,8 +768,7 @@ func (ss *SymbolicServer) lookupHandle(handle uint32) (*Symbol, bool) {
 	return sym, ok
 }
 
-// releaseHandle frees a handle. Releasing an unknown handle is a no-op
-// (idempotent), so a client may safely release twice.
+// releaseHandle frees a handle. Releasing an unknown handle is a no-op.
 func (ss *SymbolicServer) releaseHandle(handle uint32) {
 	ss.symMu.Lock()
 	defer ss.symMu.Unlock()

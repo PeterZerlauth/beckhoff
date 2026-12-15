@@ -2,10 +2,7 @@ package ads
 
 import "fmt"
 
-// ADS command IDs, as defined in the TwinCAT 3 ADS documentation. The
-// notification commands are named after their official counterparts:
-// AddDeviceNotification (0x0006), DeleteDeviceNotification (0x0007) and
-// DeviceNotification (0x0008).
+// ADS command IDs, per the TwinCAT 3 ADS documentation.
 const (
 	CmdInvalid            = 0x0000
 	CmdReadDeviceInfo     = 0x0001
@@ -13,16 +10,15 @@ const (
 	CmdWrite              = 0x0003
 	CmdReadState          = 0x0004
 	CmdWriteControl       = 0x0005
-	CmdAddNotification    = 0x0006 // ADS Add Device Notification
-	CmdDeleteNotification = 0x0007 // ADS Delete Device Notification
-	CmdNotification       = 0x0008 // ADS Device Notification (server push)
+	CmdAddNotification    = 0x0006
+	CmdDeleteNotification = 0x0007
+	CmdNotification       = 0x0008 // server push
 	CmdReadWrite          = 0x0009
 )
 
-// AdsTransMode is the transmission mode of a device notification
-// (ADSTRANSMODE in the ADS DLL). Only the server-driven modes are
-// supported by the server in this module; the client-driven modes are
-// rejected at registration.
+// AdsTransMode is the transmission mode of a device notification. This stack
+// supports the server-driven modes only; client-driven modes are rejected at
+// registration.
 type AdsTransMode uint32
 
 const (
@@ -33,83 +29,78 @@ const (
 	AdsTransServerOnCha AdsTransMode = 4 // server sends a sample on value change
 )
 
-// ErrorCode holds the official ADS error codes, named exactly like the
-// Beckhoff.TwinCAT.Ads AdsErrorCode enum (the C++ ADSERR_/ROUTERERR_/ERR_
-// macros) so errors line up with TwinCAT tooling; the authoritative table is
-// the "ADS return codes" page of the TwinCAT information architecture. Beware
-// the naming surprises: 0x0705 is DeviceInvalidSize (not "invalid parameter"),
-// 0x070C is DeviceNotFound, and the official AccessDenied (30) is a global
-// error, not 0x0706.
+// ErrorCode holds the official ADS error codes, named like the members of
+// the Beckhoff.TwinCAT.Ads AdsErrorCode enum (the C++ ADSERR_/ROUTERERR_/
+// ERR_ macros). Beware the naming surprises: 0x0705 is DeviceInvalidSize,
+// not "invalid parameter"; the official AccessDenied (30) is a global error,
+// not 0x0706.
 type ErrorCode uint32
 
 const (
-	// Global error codes (0x0000...): AMS routing and stack level, produced
-	// by the router and the AMS layer.
-	NoError               ErrorCode = 0x0000 // ERR_NOERROR
-	InternalError         ErrorCode = 0x0001 // ERR_INTERNAL
-	NoRTime               ErrorCode = 0x0002 // ERR_NORTIME
-	LockedMemoryError     ErrorCode = 0x0003 // ERR_ALLOCLOCKEDMEM
-	MailBoxError          ErrorCode = 0x0004 // ERR_INSERTMAILBOX
-	WrongHMsg             ErrorCode = 0x0005 // ERR_WRONGRECEIVEHMSG
-	TargetPortNotFound    ErrorCode = 0x0006 // ERR_TARGETPORTNOTFOUND
-	TargetMachineNotFound ErrorCode = 0x0007 // ERR_TARGETMACHINENOTFOUND
-	UnknownCommandID      ErrorCode = 0x0008 // ERR_UNKNOWNCMDID
-	BadTaskID             ErrorCode = 0x0009 // ERR_BADTASKID
-	NoIO                  ErrorCode = 0x000A // ERR_NOIO
-	UnknownAmsCommand     ErrorCode = 0x000B // ERR_UNKNOWNAMSCMD
-	Win32Error            ErrorCode = 0x000C // ERR_WIN32ERROR
-	PortNotConnected      ErrorCode = 0x000D // ERR_PORTNOTCONNECTED
-	InvalidAmsLength      ErrorCode = 0x000E // ERR_INVALIDAMSLENGTH
-	InvalidAmsNetID       ErrorCode = 0x000F // ERR_INVALIDAMSNETID
-	LowInstallLevel       ErrorCode = 0x0010 // ERR_LOWINSTLEVEL
-	NoDebug               ErrorCode = 0x0011 // ERR_NODEBUGINTAVAILABLE
-	PortDisabled          ErrorCode = 0x0012 // ERR_PORTDISABLED
-	PortConnected         ErrorCode = 0x0013 // ERR_PORTALREADYCONNECTED
-	AmsSyncWin32Error     ErrorCode = 0x0014 // ERR_AMSSYNC_W32ERROR
-	SyncTimeOut           ErrorCode = 0x0015 // ERR_AMSSYNC_TIMEOUT
-	AmsSyncAmsError       ErrorCode = 0x0016 // ERR_AMSSYNC_AMSERROR
-	AmsSyncNoIndexMap     ErrorCode = 0x0017 // ERR_AMSSYNC_NOINDEXINMAP
-	InvalidAmsPort        ErrorCode = 0x0018 // ERR_INVALIDAMSPORT
-	NoMemory              ErrorCode = 0x0019 // ERR_NOMEMORY
-	TCPSendError          ErrorCode = 0x001A // ERR_TCPSEND
-	HostUnreachable       ErrorCode = 0x001B // ERR_HOSTUNREACHABLE
-	AmsInvalidFragment    ErrorCode = 0x001C // ERR_INVALIDAMSFRAGMENT
-	TlsSendError          ErrorCode = 0x001D // ERR_TLSSEND
-	AccessDenied          ErrorCode = 0x001E // ERR_ACCESSDENIED (secure ADS)
+	// Global error codes: produced by the AMS layer and the router.
+	NoError               ErrorCode = 0x0000
+	InternalError         ErrorCode = 0x0001
+	NoRTime               ErrorCode = 0x0002
+	LockedMemoryError     ErrorCode = 0x0003
+	MailBoxError          ErrorCode = 0x0004
+	WrongHMsg             ErrorCode = 0x0005
+	TargetPortNotFound    ErrorCode = 0x0006
+	TargetMachineNotFound ErrorCode = 0x0007
+	UnknownCommandID      ErrorCode = 0x0008
+	BadTaskID             ErrorCode = 0x0009
+	NoIO                  ErrorCode = 0x000A
+	UnknownAmsCommand     ErrorCode = 0x000B
+	Win32Error            ErrorCode = 0x000C
+	PortNotConnected      ErrorCode = 0x000D
+	InvalidAmsLength      ErrorCode = 0x000E
+	InvalidAmsNetID       ErrorCode = 0x000F
+	LowInstallLevel       ErrorCode = 0x0010
+	NoDebug               ErrorCode = 0x0011
+	PortDisabled          ErrorCode = 0x0012
+	PortConnected         ErrorCode = 0x0013
+	AmsSyncWin32Error     ErrorCode = 0x0014
+	SyncTimeOut           ErrorCode = 0x0015
+	AmsSyncAmsError       ErrorCode = 0x0016
+	AmsSyncNoIndexMap     ErrorCode = 0x0017
+	InvalidAmsPort        ErrorCode = 0x0018
+	NoMemory              ErrorCode = 0x0019
+	TCPSendError          ErrorCode = 0x001A
+	HostUnreachable       ErrorCode = 0x001B
+	AmsInvalidFragment    ErrorCode = 0x001C
+	TlsSendError          ErrorCode = 0x001D
+	AccessDenied          ErrorCode = 0x001E
 
-	// Router error codes (0x0500...): internal to the AMS router.
-	NoLockedMemory        ErrorCode = 0x0500 // ROUTERERR_NOLOCKEDMEMORY
-	ResizeMemory          ErrorCode = 0x0501 // ROUTERERR_RESIZEMEMORY
-	MailboxFull           ErrorCode = 0x0502 // ROUTERERR_MAILBOXFULL
-	DebugBoxFull          ErrorCode = 0x0503 // ROUTERERR_DEBUGBOXFULL
-	UnknownPortType       ErrorCode = 0x0504 // ROUTERERR_UNKNOWNPORTTYPE
-	RouterNotInitialized  ErrorCode = 0x0505 // ROUTERERR_NOTINITIALIZED
-	PortAlreadyInUse      ErrorCode = 0x0506 // ROUTERERR_PORTALREADYINUSE
-	PortNotRegistered     ErrorCode = 0x0507 // ROUTERERR_NOTREGISTERED
-	NoMoreQueues          ErrorCode = 0x0508 // ROUTERERR_NOMOREQUEUES
-	InvalidPort           ErrorCode = 0x0509 // ROUTERERR_INVALIDPORT
-	RouterNotActive       ErrorCode = 0x050A // ROUTERERR_NOTACTIVATED
-	RouterFragmentBoxFull ErrorCode = 0x050B // ROUTERERR_FRAGMENTBOXFULL
-	RouterFragmentTimeout ErrorCode = 0x050C // ROUTERERR_FRAGMENTTIMEOUT
-	RouterPortToBeRemoved ErrorCode = 0x050D // ROUTERERR_TOBEREMOVED
+	// Router error codes: internal to the AMS router.
+	NoLockedMemory        ErrorCode = 0x0500
+	ResizeMemory          ErrorCode = 0x0501
+	MailboxFull           ErrorCode = 0x0502
+	DebugBoxFull          ErrorCode = 0x0503
+	UnknownPortType       ErrorCode = 0x0504
+	RouterNotInitialized  ErrorCode = 0x0505
+	PortAlreadyInUse      ErrorCode = 0x0506
+	PortNotRegistered     ErrorCode = 0x0507
+	NoMoreQueues          ErrorCode = 0x0508
+	InvalidPort           ErrorCode = 0x0509
+	RouterNotActive       ErrorCode = 0x050A
+	RouterFragmentBoxFull ErrorCode = 0x050B
+	RouterFragmentTimeout ErrorCode = 0x050C
+	RouterPortToBeRemoved ErrorCode = 0x050D
 
-	// Device error codes (0x0700 (1792, DeviceError) ... 0x0723): returned by
-	// ADS devices, i.e. servers like the ones in this module. The license
-	// codes (0x0724...) and platform-specific ones are omitted as not
-	// applicable.
+	// Device error codes: returned by ADS devices (servers). The license
+	// (0x0724...) and platform-specific codes are omitted.
 	DeviceError                 ErrorCode = 0x0700
 	DeviceServiceNotSupported   ErrorCode = 0x0701
 	DeviceInvalidGroup          ErrorCode = 0x0702
 	DeviceInvalidOffset         ErrorCode = 0x0703
-	DeviceInvalidAccess         ErrorCode = 0x0704 // read or write not permitted
-	DeviceInvalidSize           ErrorCode = 0x0705 // parameter size not correct
+	DeviceInvalidAccess         ErrorCode = 0x0704
+	DeviceInvalidSize           ErrorCode = 0x0705
 	DeviceInvalidData           ErrorCode = 0x0706
 	DeviceNotReady              ErrorCode = 0x0707
 	DeviceBusy                  ErrorCode = 0x0708
 	DeviceInvalidContext        ErrorCode = 0x0709
 	DeviceNoMemory              ErrorCode = 0x070A
 	DeviceInvalidParam          ErrorCode = 0x070B
-	DeviceNotFound              ErrorCode = 0x070C // not found (files, ...)
+	DeviceNotFound              ErrorCode = 0x070C
 	DeviceSyntaxError           ErrorCode = 0x070D
 	DeviceIncompatible          ErrorCode = 0x070E
 	DeviceExists                ErrorCode = 0x070F
@@ -120,7 +111,7 @@ const (
 	DeviceNotifyHandleInvalid   ErrorCode = 0x0714
 	DeviceClientUnknown         ErrorCode = 0x0715
 	DeviceNoMoreHandles         ErrorCode = 0x0716
-	DeviceInvalidWatchsize      ErrorCode = 0x0717 // notification size too large
+	DeviceInvalidWatchsize      ErrorCode = 0x0717
 	DeviceNotInitialized        ErrorCode = 0x0718
 	DeviceTimeOut               ErrorCode = 0x0719
 	DeviceNoInterface           ErrorCode = 0x071A
@@ -134,7 +125,7 @@ const (
 	DeviceSymbolNotActive       ErrorCode = 0x0722
 	DeviceAccessDenied          ErrorCode = 0x0723
 
-	// Client error codes (0x0740...): produced by the ADS client stack.
+	// Client error codes: produced by the ADS client stack.
 	ClientError             ErrorCode = 0x0740
 	ClientInvalidParameter  ErrorCode = 0x0741
 	ClientListEmpty         ErrorCode = 0x0742
@@ -155,13 +146,10 @@ const (
 	ClientRequestCancelled ErrorCode = 0x0756
 )
 
-// String returns the official constant name of the error code (the same name
-// as the Beckhoff.TwinCAT.Ads AdsErrorCode enum member), or a hex fallback
-// for codes this package does not name. It makes error logs self-describing:
-// "server error 0x0710 (DeviceSymbolNotFound)".
+// String returns the official constant name of the error code, or a hex
+// fallback like "ErrorCode(0xDEAD)" for codes this package does not name.
 func (c ErrorCode) String() string {
 	switch c {
-	// Global error codes.
 	case NoError:
 		return "NoError"
 	case InternalError:
@@ -225,7 +213,6 @@ func (c ErrorCode) String() string {
 	case AccessDenied:
 		return "AccessDenied"
 
-	// Router error codes.
 	case NoLockedMemory:
 		return "NoLockedMemory"
 	case ResizeMemory:
@@ -255,7 +242,6 @@ func (c ErrorCode) String() string {
 	case RouterPortToBeRemoved:
 		return "RouterPortToBeRemoved"
 
-	// Device error codes.
 	case DeviceError:
 		return "DeviceError"
 	case DeviceServiceNotSupported:
@@ -329,7 +315,6 @@ func (c ErrorCode) String() string {
 	case DeviceAccessDenied:
 		return "DeviceAccessDenied"
 
-	// Client error codes.
 	case ClientError:
 		return "ClientError"
 	case ClientInvalidParameter:

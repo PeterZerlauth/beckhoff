@@ -16,13 +16,8 @@ import (
 	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
-// Demo data layout, all in index group 1:
-//
-//	(1, 0)  MAIN.nCounter  UDINT      4 bytes
-//	(1, 4)  MAIN.fLevel    REAL       4 bytes
-//	(1, 8)  MAIN.bToggle   BOOL       1 byte
-//	(1, 16) MAIN.sGreeting STRING     32 bytes
-//	(1, 64) MAIN.sWide     WSTRING    42 bytes (WSTRING(20))
+// Demo variables, all in index group 1; offsets and sizes are wired into the
+// AddSymbol calls below.
 const (
 	demoGroup   = 1
 	offCounter  = 0
@@ -36,8 +31,7 @@ const (
 
 func main() {
 
-	// The router reads its configuration from settings.json in the working
-	// directory.
+	// The router reads settings.json from the working directory.
 	rt := router.NewRouter()
 	if err := rt.Start(); err != nil {
 		log.Fatal(err)
@@ -46,10 +40,9 @@ func main() {
 
 	srv := server.NewSymbolicServer(25000, "My ADS Server")
 
-	// The demo process image: one byte slice backing all variables, served
-	// through OnRead/OnWrite. The mutex guards it against the notification
-	// reader and the change ticker below; callbacks run under the server
-	// lock, the ticker must never hold mu across a NotifyChange call.
+	// One byte slice backs all variables. The ticker below must never hold
+	// mu across a NotifyChange call: server callbacks run under the server
+	// lock.
 	var (
 		mu   sync.Mutex
 		data = make([]byte, offWide+wideLen)
@@ -83,7 +76,6 @@ func main() {
 		return ads.NoError
 	}
 
-	// Map names onto the buffer addresses.
 	srv.AddSymbol(server.Symbol{
 		Name: "MAIN.nCounter", IndexGroup: demoGroup, IndexOffset: offCounter,
 		Size: 4, DataType: ads.DtUInt32, Type: "UDINT",
@@ -105,13 +97,10 @@ func main() {
 		Size: wideLen, DataType: ads.DtWString, Type: "WSTRING(20)",
 	})
 
-	// RPC method demo — an FB_Math shape (TcRpcEnable): M_ADD takes a struct
-	// input (two LREAL fields, marshalled as 16 raw bytes) and returns their
-	// sum as LREAL; the read-only property LastResult exposes the most
-	// recent result through the official __get convention (the access path
-	// is "FB_Math#LastResult" — the prefix is stripped). Clients call these
-	// with client.InvokeRpcMethod; the parameter layout is
-	// application-defined (this module has no type system).
+	// RPC demo: an FB_Math shape. M_Add takes two LREAL fields as 16 raw
+	// bytes and returns their sum. The __get-prefixed handler serves the
+	// read-only property as "FB_Math#LastResult"; the official client strips
+	// the prefix. Call via client.InvokeRpcMethod.
 	var lastResult float64
 	srv.AddRpcMethod("FB_Math", "M_Add", func(readBuf, writeData []byte) ads.ErrorCode {
 		if len(writeData) < 16 || len(readBuf) < 8 {
@@ -119,8 +108,7 @@ func main() {
 		}
 		a := math.Float64frombits(binary.LittleEndian.Uint64(writeData[0:8]))
 		b := math.Float64frombits(binary.LittleEndian.Uint64(writeData[8:16]))
-		// The handlers run under the server lock; lastResult has no other
-		// accessor, so no extra mutex is needed.
+		// The server lock serializes handlers; lastResult needs no extra mutex.
 		lastResult = a + b
 		binary.LittleEndian.PutUint64(readBuf, math.Float64bits(lastResult))
 		return ads.NoError
@@ -136,10 +124,9 @@ func main() {
 		return ads.NoError
 	})
 
-	// Simulate live process data: bump nCounter and toggle bToggle once a
-	// second, then push both through NotifyChange so on-change subscribers
-	// see a real change stream. Writes from clients notify automatically;
-	// this is what server-internal changes need.
+	// Simulate live data: bump nCounter and toggle bToggle once a second.
+	// Client writes notify automatically; server-internal changes must call
+	// NotifyChange themselves.
 	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(time.Second)
@@ -163,13 +150,11 @@ func main() {
 		}
 	}()
 
-	// Start server
 	if err := srv.Start(); err != nil {
 		log.Fatalf("Failed to start: %v", err)
 	}
 	defer srv.Stop()
 
-	// Wait for CTRL+C
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 	<-ch
