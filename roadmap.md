@@ -12,12 +12,12 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### P2 — features
 
-1. **Client feature gaps** (see below) — mostly independent; typed access
-   needs the data-type upload first.
+1. **Client feature gaps** (see below) — the data-type upload is done;
+   typed access now needs the type system on top of it.
 2. **AdsUtil — Linux route-manager tool** (see below) — CLI + imgui-style
-   GUI; builds on the landed AMS/UDP discovery (`ams/udisco`); Secure ADS
-   route keys are available (TLS landed). Wireframe done, lives in
-   `adsutility/`.
+   GUI; builds on the landed AMS/UDP discovery (the `adsutility` package);
+   Secure ADS route keys are available (TLS landed). Wireframe done, lives
+   in `adsutility/`.
 
 ### P3 — hardening & cleanup
 
@@ -29,14 +29,15 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 5. **pkg.go.dev readiness** (see below) — valid semver tags, package
    comments, stability story, README badge.
 6. **Coverage hardening** — `go test -cover` across the library packages
-   (measured 2026-12-15, after the sum/state batch): client 98.6%, server
-   99.1%, symbol 98.6%, sum 98.4%, ams 97.8%, ads 97.3%, logger 100%,
-   router 91.7%, ams/udisco 84.8%. The sum command's error branches are
-   covered now (client 95.4 → 98.6%, server 96.1 → 99.1%); the two
-   remaining sum.go gaps are unreachable defensive parse checks (the
-   parsers are pre-validated by the caller). The router is the weakest
-   library package; sub-80% functions: `tlsDialConfig` (72.7% —
-   handshake-closure error branches), `adoptRemoteByIP` (73.7% —
+   (measured 2026-12-15, after the data-type batch): client 98.6%, server
+   98.6%, symbol 87.8%, sum 98.4%, ams 97.8%, ads 97.3%, logger 100%,
+   router 91.5%, adsutility 84.8%. The data type codec moved symbol down
+   (98.6 → 87.8%): the unmodeled-section skip paths (method infos,
+   attributes, refactor info, DeRef, extended enums, software protection)
+   and the entry-resync branches want malformed-blob tests; the server
+   dipped 99.1 → 98.6% with the new 0xF00E/0xF00F handlers. The router is
+   the weakest library package; sub-80% functions: `tlsDialConfig` (72.7%
+   — handshake-closure error branches), `adoptRemoteByIP` (73.7% —
    address-parsing and non-TCPAddr paths), `discoveryLoop`/
    `discoveryResponse` (75% each — read/write error paths, hostname
    failure) and `loadOrGenerateTlsCert` (77.3% — file I/O error paths);

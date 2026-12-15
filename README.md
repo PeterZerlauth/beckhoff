@@ -235,25 +235,25 @@ route lookup (router):
 
 | Benchmark | ns/op | Measures |
 |---|---|---|
-| client `BenchmarkClientRead` | ~3,120 | single-round-trip read floor |
-| client `BenchmarkClientReadByName` | ~3,160 | by-name read with cached handle |
-| client `BenchmarkClientReadValueByName` | ~6,420 | type-info + value read by name |
-| client `BenchmarkSymbolRead` | ~2,920 | cached `Symbol` handle read |
-| client `BenchmarkClientReadValueByInfo` | ~2,890 | direct-address value read |
-| client `BenchmarkStateNotificationDispatch` | ~55 | state-notification handler dispatch |
-| client `BenchmarkResurrectReapply` | ~24,500 | re-applying 8 notification registrations |
+| client `BenchmarkClientRead` | ~3,720 | single-round-trip read floor |
+| client `BenchmarkClientReadByName` | ~3,850 | by-name read with cached handle |
+| client `BenchmarkClientReadValueByName` | ~7,320 | type-info + value read by name |
+| client `BenchmarkSymbolRead` | ~2,860 | cached `Symbol` handle read |
+| client `BenchmarkClientReadValueByInfo` | ~2,970 | direct-address value read |
+| client `BenchmarkStateNotificationDispatch` | ~53 | state-notification handler dispatch |
+| client `BenchmarkResurrectReapply` | ~23,900 | re-applying 8 notification registrations |
 | client `BenchmarkSumReadBatch` | ~3,530 | 8-symbol sum-command batch (one round trip) |
-| client `BenchmarkSumReadIndividualFallback` | ~23,500 | same batch with the sum gate off (8 reads) |
-| client `BenchmarkClientUploadDataTypes` | ~6,740 | symbol-loader upload flow (info record + type blob) |
+| client `BenchmarkSumReadIndividualFallback` | ~23,000 | same batch with the sum gate off (8 reads) |
+| client `BenchmarkClientUploadDataTypes` | ~6,550 | symbol-loader upload flow (info record + type blob) |
 | server `BenchmarkHandlePacketRead` | ~33 | packet dispatch + OnRead + framing |
-| server `BenchmarkHandlePacketConcurrent` | ~95 | same, concurrent load |
+| server `BenchmarkHandlePacketConcurrent` | ~118 | same, concurrent load |
 | server `BenchmarkSymbolValueRead` | ~33 | symbol value read path |
 | server `BenchmarkSymbolValueWrite` | ~32 | symbol value write path |
-| server `BenchmarkSymbolValueReadWrite` | ~33 | symbol read-write path |
-| server `BenchmarkNotifyPush` | ~1,630 | notification push to a subscriber |
-| server `BenchmarkStateNotifyPush` | ~1,560 | state-change notification push |
-| server `BenchmarkSymbolDataTypeUpload` | ~4,700 | data type stream build + copy (20 struct types) |
-| router `BenchmarkRouterForward` | ~780 | per-packet forwarding hot path (route lookup + hand-off) |
+| server `BenchmarkSymbolValueReadWrite` | ~42 | symbol read-write path |
+| server `BenchmarkNotifyPush` | ~1,590 | notification push to a subscriber |
+| server `BenchmarkStateNotifyPush` | ~1,550 | state-change notification push |
+| server `BenchmarkSymbolDataTypeUpload` | ~4,340 | data type stream build + copy (20 struct types) |
+| router `BenchmarkRouterForward` | ~960 | per-packet forwarding hot path (route lookup + hand-off) |
 
 ## License
 
