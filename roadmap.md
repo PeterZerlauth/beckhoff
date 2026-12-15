@@ -44,6 +44,8 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 10. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
     B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
     when a feature batch lands.
+11. **pkg.go.dev readiness** (see below) — valid semver tags, package
+    comments, stability story, README badge.
 
 ## Official-stack compatibility
 
@@ -297,6 +299,36 @@ wins uncontested), but the underlying race remains in the production code:
 a simultaneous-dial pair can lose both links and stay dark until the health
 interval expires. Worth fixing — e.g. keep both candidate connections alive
 until one hello/adopt decisively wins, or shorten the post-failure re-check.
+
+## pkg.go.dev readiness
+
+Best practices surfaced by [pkg.go.dev/about#best-practices](https://pkg.go.dev/about#best-practices),
+audited against the repo (2026-12-15):
+
+* **Has `go.mod` file** — **done.** `github.com/PeterZerlauth/beckhoff`,
+  Go floor 1.24, zero dependencies.
+* **Redistributable license** — **done.** GPL-3.0 (`LICENSE.md`), an
+  OSI-approved redistributable license per the pkg.go.dev license policy.
+* **Tagged version** — **gap.** The only tag, `0.0.0.0`, is not a valid Go
+  module version: module tags must carry a `v` prefix and be semver
+  (`vX.Y.Z`). `go get` therefore cannot resolve a tagged version — the ads
+  sample repo is pinned to an opaque pseudo-version and needs `GOPROXY=direct`
+  (the module proxy serves a stale ref right after pushes). **Plan:** cut
+  valid semver tags (`v0.1.0` and onward, keeping the existing
+  Beckhoff-style history out of the version numbers) so importers get
+  predictable builds; the `0.0.0.0` tag can stay as a plain git tag or be
+  retagged.
+* **Stable version** — **decision needed.** Projects at v0 are documented as
+  experimental; breaking changes are only guaranteed from major v1 on.
+  Decide the stability story: target **v1.0.0** once the official-stack
+  compatibility work (P0) and the TLS batch land, or keep the module at v0
+  and say so in the README.
+* **Documentation** — **partial.** Only `client` and `symbol` carry a
+  `// Package` godoc comment; `ads`, `ams`, `logger`, `router` and `server`
+  do not. pkg.go.dev indexes the first sentence of the package comment and
+  shows it in search results — add a one-sentence summary to each package.
+* **Badge** — optional: add the pkg.go.dev badge to the README once the
+  module resolves on the proxy (depends on the semver tags above).
 
 ## Housekeeping
 
