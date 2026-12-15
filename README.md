@@ -80,8 +80,8 @@ mapping.
 * [`interop/`](interop/): cross-stack tests against the official Beckhoff C#
   ADS stack. They run as part of `go test ./...` and skip when no .NET SDK
   is installed.
-* [`examples/README.md`](examples/README.md): pointer to the runnable root
-  demo described above.
+* [`examples/`](examples/): three runnable programs — router, server and
+  client — plus the single-process root demo described above.
 * Per-package READMEs: [`client/`](client/README.md),
   [`server/`](server/README.md), [`router/`](router/README.md).
 
