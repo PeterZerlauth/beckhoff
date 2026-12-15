@@ -13,8 +13,8 @@ import (
 
 const dateLayout = "2006-01-02"
 
-// fileWriter routes writes to the current log file. Loggers reference a
-// fileWriter instead of a specific file, so they stay valid across rotations.
+// fileWriter routes writes to the current log file, so loggers stay valid
+// across rotations.
 type fileWriter struct {
 	mu     sync.Mutex
 	path   string
@@ -22,16 +22,14 @@ type fileWriter struct {
 	closed bool
 }
 
-// currentPath reports the path of the currently open file.
 func (w *fileWriter) currentPath() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.path
 }
 
-// open switches to the file for the given date. The previous file is closed
-// only after the new one opens successfully, so a failed rotation does not
-// interrupt logging.
+// open switches to the given date's file. The old file closes only after the
+// new one opened, so a failed rotation does not interrupt logging.
 func (w *fileWriter) open(dir, date string) error {
 	f, err := os.OpenFile(filepath.Join(dir, date+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
 	if err != nil {
@@ -74,10 +72,8 @@ func (w *fileWriter) close() {
 	}
 }
 
-// Logger writes log records to its sink: either a daily log file plus
-// stdout (rotating at midnight, keeping the newest keep files) or — for the
-// quiet default created by GetLogger("") — stderr only, with nothing on
-// disk and no rotation.
+// Logger writes log records to its sink: a daily file plus stdout, or — for
+// the quiet default — stderr only.
 type Logger struct {
 	dir  string
 	keep int
@@ -95,9 +91,8 @@ var (
 )
 
 const (
-	// envLogDir and envLogLevel configure the default logger created by
-	// GetLogger(""): a directory restores daily file logging, the level
-	// selects the minimum severity for any sink.
+	// Environment configuration for the default logger: a log directory
+	// restores file logging, the level sets the minimum severity.
 	envLogDir   = "BECKHOFF_ADS_LOG_DIR"
 	envLogLevel = "BECKHOFF_ADS_LOG_LEVEL"
 )
@@ -105,19 +100,11 @@ const (
 // defaultSink is where the quiet default logger writes; tests replace it.
 var defaultSink io.Writer = os.Stderr
 
-// GetLogger returns the singleton instance. path is the directory in which
-// log files are created; keep is the number of rotated log files to retain.
-//
-// A non-empty path selects explicit file logging: daily files in path plus
-// stdout, every level from DEBUG up, rotated and cleaned up as before.
-//
-// The empty path selects the default logger, which is quiet by design:
-// WARN and above go to stderr and nothing is written to disk, so library
-// users that never configured logging get no CWD log files and no
-// per-operation log overhead on the hot path. Two environment variables
-// configure it: BECKHOFF_ADS_LOG_DIR restores daily file logging (INFO and
-// above by default), and BECKHOFF_ADS_LOG_LEVEL (debug, info, warn, error)
-// overrides the level in both modes.
+// GetLogger returns the singleton logger. A non-empty path selects file
+// logging: daily files in path plus stdout, all levels from DEBUG up. The
+// empty path selects the quiet default: WARN and above to stderr, nothing on
+// disk. BECKHOFF_ADS_LOG_DIR and BECKHOFF_ADS_LOG_LEVEL override the
+// default's directory and level.
 func GetLogger(path string, keep int) *Logger {
 	once.Do(func() {
 		if path == "" {
@@ -129,8 +116,6 @@ func GetLogger(path string, keep int) *Logger {
 	return instance
 }
 
-// defaultLogger builds the logger for GetLogger(""): the quiet stderr
-// default unless BECKHOFF_ADS_LOG_DIR restores file logging.
 func defaultLogger(keep int) *Logger {
 	dir := strings.TrimSpace(os.Getenv(envLogDir))
 	levelName := strings.ToLower(strings.TrimSpace(os.Getenv(envLogLevel)))
@@ -141,8 +126,6 @@ func defaultLogger(keep int) *Logger {
 	return newQuietLogger(parseLevel(levelName, slog.LevelWarn), keep)
 }
 
-// parseLevel maps a level name to a slog level; unrecognized values fall
-// back to the given default.
 func parseLevel(name string, fallback slog.Level) slog.Level {
 	switch name {
 	case "debug":
@@ -188,8 +171,6 @@ func newLoggerAtLevel(dir string, keep int, level slog.Level) *Logger {
 	return l
 }
 
-// newQuietLogger builds the diskless default logger: the given level on
-// defaultSink (stderr by default), no file, no rotation.
 func newQuietLogger(level slog.Level, keep int) *Logger {
 	handler := slog.NewTextHandler(defaultSink, &slog.HandlerOptions{
 		Level: level,
@@ -202,9 +183,16 @@ func newQuietLogger(level slog.Level, keep int) *Logger {
 	}
 }
 
+// rotationInterval is how often the rotation goroutine checks for a new
+// day; tests shorten it.
+var rotationInterval = time.Minute
+
 func (l *Logger) startRotation() {
+	// Read the interval in the caller: the goroutine may start late, and
+	// tests restore the variable when they finish.
+	interval := rotationInterval
 	go func() {
-		ticker := time.NewTicker(time.Minute)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
 		for {

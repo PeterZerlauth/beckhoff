@@ -4,17 +4,24 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// TestGetLoggerSingleton is declared first on purpose: the singleton is
-// created by the first GetLogger call, and every later call returns the same
-// instance regardless of its arguments.
+// TestGetLoggerSingleton is declared first on purpose: the first GetLogger
+// call creates the singleton; later calls return the same instance.
 func TestGetLoggerSingleton(t *testing.T) {
+	// Reset the singleton so repeated runs (-count>1) get a fresh one.
+	saved := instance
+	once = sync.Once{}
+	instance = nil
+	t.Cleanup(func() { instance = saved })
+
 	dir := t.TempDir()
 
 	l1 := GetLogger(dir, 7)
@@ -22,8 +29,7 @@ func TestGetLoggerSingleton(t *testing.T) {
 		t.Fatal("GetLogger returned nil")
 	}
 
-	// A second call with a different (even unwritable) path must return the
-	// same instance and must not panic.
+	// A different (even unwritable) path must return the same instance.
 	l2 := GetLogger(filepath.Join(t.TempDir(), "missing"), 1)
 	if l1 != l2 {
 		t.Error("GetLogger returned a different instance")
@@ -94,8 +100,7 @@ func TestRotateDaily(t *testing.T) {
 	l := newLogger(dir, 7)
 	t.Cleanup(l.Close)
 
-	// Simulate a stale current file (e.g. midnight passed before the
-	// rotation tick fired).
+	// Simulate a stale current file (the date changed before the tick).
 	today := time.Now().Format(dateLayout)
 	l.w.mu.Lock()
 	l.w.path = filepath.Join(dir, "stale.log")
@@ -184,9 +189,8 @@ func TestLogWritesToFile(t *testing.T) {
 
 /* ===================== DEFAULT (QUIET) LOGGER ===================== */
 
-// TestDefaultLoggerQuiet verifies the GetLogger("") default with no
-// environment configuration: no log file is created anywhere, WARN and
-// above go to the default sink, INFO is suppressed.
+// TestDefaultLoggerQuiet verifies the GetLogger("") default: no file, WARN
+// and above to the sink, INFO suppressed.
 func TestDefaultLoggerQuiet(t *testing.T) {
 	t.Setenv(envLogDir, "")
 	t.Setenv(envLogLevel, "")
@@ -225,8 +229,8 @@ func TestDefaultLoggerQuiet(t *testing.T) {
 	}
 }
 
-// TestDefaultLoggerEnvLevel verifies BECKHOFF_ADS_LOG_LEVEL: an explicit
-// level applies to the quiet (stderr) sink.
+// TestDefaultLoggerEnvLevel verifies BECKHOFF_ADS_LOG_LEVEL on the quiet
+// (stderr) sink.
 func TestDefaultLoggerEnvLevel(t *testing.T) {
 	t.Setenv(envLogDir, "")
 	t.Setenv(envLogLevel, "info")
@@ -251,8 +255,8 @@ func TestDefaultLoggerEnvLevel(t *testing.T) {
 	}
 }
 
-// TestDefaultLoggerEnvDir verifies BECKHOFF_ADS_LOG_DIR: daily file logging
-// is restored (INFO and above by default) and nothing lands in the CWD.
+// TestDefaultLoggerEnvDir verifies BECKHOFF_ADS_LOG_DIR restores daily file
+// logging.
 func TestDefaultLoggerEnvDir(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(envLogDir, dir)
@@ -287,8 +291,8 @@ func TestDefaultLoggerEnvDir(t *testing.T) {
 	}
 }
 
-// TestDefaultLoggerEnvBadLevel verifies that an unrecognized level falls
-// back to the mode default: WARN and above for the quiet sink.
+// TestDefaultLoggerEnvBadLevel verifies an unrecognized level falls back to
+// the mode default (WARN for the quiet sink).
 func TestDefaultLoggerEnvBadLevel(t *testing.T) {
 	t.Setenv(envLogDir, "")
 	t.Setenv(envLogLevel, "verbose")
@@ -314,7 +318,7 @@ func TestDefaultLoggerEnvBadLevel(t *testing.T) {
 }
 
 // TestQuietLoggerCloseIsSafe verifies Close on the diskless quiet logger
-// (no file writer) does not panic and is idempotent.
+// does not panic and is idempotent.
 func TestQuietLoggerCloseIsSafe(t *testing.T) {
 	t.Setenv(envLogDir, "")
 	t.Setenv(envLogLevel, "")
@@ -332,4 +336,87 @@ func TestQuietLoggerCloseIsSafe(t *testing.T) {
 	default:
 		t.Error("stop channel not closed")
 	}
+}
+
+func TestParseLevel(t *testing.T) {
+	cases := []struct {
+		name     string
+		fallback slog.Level
+		want     slog.Level
+	}{
+		{"debug", slog.LevelInfo, slog.LevelDebug},
+		{"info", slog.LevelWarn, slog.LevelInfo},
+		{"warn", slog.LevelInfo, slog.LevelWarn},
+		{"warning", slog.LevelInfo, slog.LevelWarn},
+		{"error", slog.LevelInfo, slog.LevelError},
+		{"", slog.LevelWarn, slog.LevelWarn},
+		{"trace", slog.LevelError, slog.LevelError},
+	}
+	for _, c := range cases {
+		if got := parseLevel(c.name, c.fallback); got != c.want {
+			t.Errorf("parseLevel(%q, %v) = %v, want %v", c.name, c.fallback, got, c.want)
+		}
+	}
+}
+
+func TestGetLoggerEmptyPath(t *testing.T) {
+	t.Setenv(envLogDir, "")
+	t.Setenv(envLogLevel, "")
+
+	// Reset the singleton so the empty-path branch of GetLogger runs.
+	saved := instance
+	once = sync.Once{}
+	instance = nil
+
+	l := GetLogger("", 3)
+	if l == nil {
+		t.Fatal(`GetLogger("") = nil`)
+	}
+	t.Cleanup(func() {
+		l.Close()
+		instance = saved
+	})
+	if l.w != nil {
+		t.Error("the default logger must not write files")
+	}
+}
+
+func TestStartRotationTicker(t *testing.T) {
+	saved := rotationInterval
+	rotationInterval = 10 * time.Millisecond
+	t.Cleanup(func() { rotationInterval = saved })
+
+	dir := t.TempDir()
+	l := newLogger(dir, 7)
+	t.Cleanup(l.Close)
+
+	// Pretend midnight passed under an open file; the ticker must switch.
+	today := time.Now().Format(dateLayout)
+	l.w.mu.Lock()
+	l.w.path = filepath.Join(dir, "stale.log")
+	l.w.mu.Unlock()
+
+	l.startRotation()
+	deadline := time.Now().Add(2 * time.Second)
+	for l.w.currentPath() != filepath.Join(dir, today+".log") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := l.w.currentPath(); got != filepath.Join(dir, today+".log") {
+		t.Errorf("ticker rotation did not switch the file, currentPath = %q", got)
+	}
+}
+
+func TestRotateDailyOpenFailure(t *testing.T) {
+	// An unopenable directory: rotateDaily must give up quietly.
+	l := &Logger{dir: filepath.Join(t.TempDir(), "missing"), w: &fileWriter{}}
+	l.rotateDaily()
+	if l.w.currentPath() != "" {
+		t.Errorf("currentPath = %q, want empty", l.w.currentPath())
+	}
+}
+
+func TestCleanupOldLogsBadDir(t *testing.T) {
+	// ReadDir fails: cleanup must return without panicking.
+	l := &Logger{dir: filepath.Join(t.TempDir(), "missing"), w: &fileWriter{}}
+	l.cleanupOldLogs()
 }
