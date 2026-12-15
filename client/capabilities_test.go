@@ -37,7 +37,7 @@ func TestSumReadCapabilityGate(t *testing.T) {
 	}()
 
 	// Two individual reads — no sum request.
-	for i, sym := range symbols {
+	for i, symbol := range symbols {
 		body := readRequestFrame(t, peer)
 		hdr, err := ams.Decode(body[:ams.HeaderSize])
 		if err != nil {
@@ -50,8 +50,8 @@ func TestSumReadCapabilityGate(t *testing.T) {
 		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
 			t.Errorf("index group = 0x%X, want VALBYHND", got)
 		}
-		if got := binary.LittleEndian.Uint32(req[4:8]); got != sym.handle {
-			t.Errorf("index offset = %d, want %d", got, sym.handle)
+		if got := binary.LittleEndian.Uint32(req[4:8]); got != symbol.handle {
+			t.Errorf("index offset = %d, want %d", got, symbol.handle)
 		}
 		value := []byte{byte(0xA0 + i), byte(0xB0 + i), 0, 0}
 		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 12), readBody(0, value))
@@ -91,7 +91,7 @@ func TestSumWriteCapabilityGate(t *testing.T) {
 		errCh <- err
 	}()
 
-	for i, sym := range symbols {
+	for i, symbol := range symbols {
 		body := readRequestFrame(t, peer)
 		hdr, err := ams.Decode(body[:ams.HeaderSize])
 		if err != nil {
@@ -104,8 +104,8 @@ func TestSumWriteCapabilityGate(t *testing.T) {
 		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
 			t.Errorf("index group = 0x%X, want VALBYHND", got)
 		}
-		if got := binary.LittleEndian.Uint32(req[4:8]); got != sym.handle {
-			t.Errorf("index offset = %d, want %d", got, sym.handle)
+		if got := binary.LittleEndian.Uint32(req[4:8]); got != symbol.handle {
+			t.Errorf("index offset = %d, want %d", got, symbol.handle)
 		}
 		if got := binary.LittleEndian.Uint32(req[12:16]); got != uint32(values[i][0]) {
 			t.Errorf("written value = %d, want %d", got, values[i][0])
