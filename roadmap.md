@@ -12,8 +12,9 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### P0 — official-stack compatibility
 
-1. **Inbound IP-match adoption** (see below) — unblocks official-router →
-   Go-router links. Small code change, unit-testable; do first.
+1. **Inbound IP-match adoption** (see below) — **done**: official-router →
+   Go-router links are adopted by source IP; unit + end-to-end tests cover
+   match, no-match and first-wins.
 2. **Official-router compatibility scenarios** (see below) — proves the link
    end-to-end in `interop/`; depends on 1.
 
@@ -43,7 +44,7 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### Inbound IP-match adoption
 
-**Status: not implemented.** The official router identifies remote router
+**Status: implemented.** The official router identifies remote router
 links **by source IP, with no handshake**: the first data frame on an inbound
 connection is answered with `CanCommunicate(sourceIP, …)`, which matches the
 IP against the configured route list and adopts the connection as that
@@ -64,7 +65,9 @@ router — the hello path remains the stricter Go↔Go option.
 **Tests:** unit tests for IP-match adoption (match, no-match, first-wins
 against an existing hello-adopted route, loopback unaffected), plus an
 end-to-end case with two Go routers where the link is established by
-inbound data frame rather than hello.
+inbound data frame rather than hello. *(Shipped: the three unit tests above
+plus a first-frame routing check; the two-router variant is covered by the
+interop scenarios below.)*
 
 ### Official-router compatibility scenarios
 
@@ -232,10 +235,10 @@ transitions); worth aligning if the disconnect hook grows.
 
 ### TestCustomRouterPort bind flake (EADDRINUSE)
 
-`TestCustomRouterPort` (client/lifecycle_test.go, port 48998) fails
-intermittently with EADDRINUSE when a previous run's socket is still in
-TIME_WAIT. Fix: retry the bind for a short window (or set SO_REUSEADDR
-semantics) before giving up. Low priority — the test passes on retry.
+**Status: fixed.** The router's listener bind now retries for a short
+window while the port is held — an orphaned process from a previous run or
+a socket lingering in TIME_WAIT no longer fails the start outright
+(`listenRetry`, covered by `TestStartRetriesBindOnAddressInUse`).
 
 ### Router-to-router simultaneous-dial convergence race
 
@@ -255,9 +258,8 @@ until one hello/adopt decisively wins, or shorten the post-failure re-check.
 
 ## Housekeeping
 
-* README benchmark table: add the router-forward reference number
-  (`BenchmarkRouterForward`, ~750 ns/op) alongside the existing client and
-  server tables.
+* ~~README benchmark table: add the router-forward reference number~~ —
+  done (`BenchmarkRouterForward`, ~750 ns/op).
 * ads sample repo: refresh `IMPROVEMENTS.md` (the beckhoff pin moved with
   the preview-history rewrite); B3 needs XAE tooling, B5 the type system,
   B6 nested instance paths.

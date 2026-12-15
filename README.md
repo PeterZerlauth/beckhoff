@@ -207,8 +207,9 @@ against the same Go server (see Known limitations).
 
 ### In-process microbenchmarks
 
-`go test -bench . -benchtime=50000x ./client/ ./server/` — no sockets,
-net.Pipe (client) and direct packet dispatch (server):
+`go test -bench . -benchtime=50000x ./client/ ./server/ ./router/` — no
+sockets, net.Pipe (client), direct packet dispatch (server) and in-memory
+route lookup (router):
 
 | Benchmark | ns/op | Measures |
 |---|---|---|
@@ -223,6 +224,7 @@ net.Pipe (client) and direct packet dispatch (server):
 | server `BenchmarkSymbolValueWrite` | ~26 | symbol value write path |
 | server `BenchmarkSymbolValueReadWrite` | ~27 | symbol read-write path |
 | server `BenchmarkNotifyPush` | ~1,290 | notification push to a subscriber |
+| router `BenchmarkRouterForward` | ~750 | per-packet forwarding hot path (route lookup + hand-off) |
 
 ## License
 
