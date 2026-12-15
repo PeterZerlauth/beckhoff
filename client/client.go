@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -525,6 +526,67 @@ func (c *Client) WriteAnyString(indexGroup, indexOffset uint32, value string, le
 		return err
 	}
 	return c.Write(indexGroup, indexOffset, data)
+}
+
+/* ===================== CODESYS TYPE READS ===================== */
+
+// ReadUSINT reads a single byte (CODESYS USINT) from the given address.
+func (c *Client) ReadUSINT(indexGroup, indexOffset uint32) (uint8, error) {
+	var buf [1]byte
+	if err := c.Read(indexGroup, indexOffset, buf[:]); err != nil {
+		return 0, err
+	}
+	return buf[0], nil
+}
+
+// ReadUINT reads a 16-bit unsigned integer (CODESYS UINT) from the given
+// address.
+func (c *Client) ReadUINT(indexGroup, indexOffset uint32) (uint16, error) {
+	var buf [2]byte
+	if err := c.Read(indexGroup, indexOffset, buf[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint16(buf[:]), nil
+}
+
+// ReadUDINT reads a 32-bit unsigned integer (CODESYS UDINT) from the given
+// address.
+func (c *Client) ReadUDINT(indexGroup, indexOffset uint32) (uint32, error) {
+	var buf [4]byte
+	if err := c.Read(indexGroup, indexOffset, buf[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint32(buf[:]), nil
+}
+
+// ReadULINT reads a 64-bit unsigned integer (CODESYS ULINT) from the given
+// address.
+func (c *Client) ReadULINT(indexGroup, indexOffset uint32) (uint64, error) {
+	var buf [8]byte
+	if err := c.Read(indexGroup, indexOffset, buf[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(buf[:]), nil
+}
+
+// ReadREAL reads a 32-bit IEEE-754 float (CODESYS REAL) from the given
+// address.
+func (c *Client) ReadREAL(indexGroup, indexOffset uint32) (float32, error) {
+	var buf [4]byte
+	if err := c.Read(indexGroup, indexOffset, buf[:]); err != nil {
+		return 0, err
+	}
+	return math.Float32frombits(binary.LittleEndian.Uint32(buf[:])), nil
+}
+
+// ReadLREAL reads a 64-bit IEEE-754 float (CODESYS LREAL) from the given
+// address.
+func (c *Client) ReadLREAL(indexGroup, indexOffset uint32) (float64, error) {
+	var buf [8]byte
+	if err := c.Read(indexGroup, indexOffset, buf[:]); err != nil {
+		return 0, err
+	}
+	return math.Float64frombits(binary.LittleEndian.Uint64(buf[:])), nil
 }
 
 /* ===================== DEVICE NOTIFICATIONS ===================== */

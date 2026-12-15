@@ -3,6 +3,7 @@ package client_test
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -50,6 +51,18 @@ func setup(t *testing.T) *client.Client {
 			return ads.NoError
 		case indexGroup == 1000 && indexOffset == 6 && len(buf) >= 16:
 			copy(buf, writtenStr[:])
+			return ads.NoError
+		case indexGroup == 1000 && indexOffset == 11 && len(buf) >= 1:
+			buf[0] = 7
+			return ads.NoError
+		case indexGroup == 1000 && indexOffset == 12 && len(buf) >= 8:
+			binary.LittleEndian.PutUint64(buf, 0x0102030405060708)
+			return ads.NoError
+		case indexGroup == 1000 && indexOffset == 13 && len(buf) >= 4:
+			binary.LittleEndian.PutUint32(buf, math.Float32bits(1.5))
+			return ads.NoError
+		case indexGroup == 1000 && indexOffset == 14 && len(buf) >= 8:
+			binary.LittleEndian.PutUint64(buf, math.Float64bits(2.5))
 			return ads.NoError
 		default:
 			return ads.DeviceSymbolNotFound
@@ -147,6 +160,88 @@ func TestClient(t *testing.T) {
 		}
 		if got := binary.LittleEndian.Uint16(read); got != 42 {
 			t.Errorf("result = %d, want 42 (21 * 2)", got)
+		}
+	})
+
+	t.Run("ReadUSINT", func(t *testing.T) {
+		v, err := c.ReadUSINT(1000, 11)
+		if err != nil {
+			t.Fatalf("ReadUSINT: %v", err)
+		}
+		if v != 7 {
+			t.Errorf("value = %d, want 7", v)
+		}
+	})
+
+	t.Run("ReadUINT", func(t *testing.T) {
+		v, err := c.ReadUINT(1000, 1)
+		if err != nil {
+			t.Fatalf("ReadUINT: %v", err)
+		}
+		if v != 42 {
+			t.Errorf("value = %d, want 42", v)
+		}
+	})
+
+	t.Run("ReadUDINT", func(t *testing.T) {
+		if err := c.Write(1000, 5, []byte{0xEF, 0xBE, 0xAD, 0xDE}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		v, err := c.ReadUDINT(1000, 5)
+		if err != nil {
+			t.Fatalf("ReadUDINT: %v", err)
+		}
+		if v != 0xDEADBEEF {
+			t.Errorf("value = 0x%08X, want 0xDEADBEEF", v)
+		}
+	})
+
+	t.Run("ReadULINT", func(t *testing.T) {
+		v, err := c.ReadULINT(1000, 12)
+		if err != nil {
+			t.Fatalf("ReadULINT: %v", err)
+		}
+		if v != 0x0102030405060708 {
+			t.Errorf("value = 0x%016X, want 0x0102030405060708", v)
+		}
+	})
+
+	t.Run("ReadREAL", func(t *testing.T) {
+		v, err := c.ReadREAL(1000, 13)
+		if err != nil {
+			t.Fatalf("ReadREAL: %v", err)
+		}
+		if v != 1.5 {
+			t.Errorf("value = %v, want 1.5", v)
+		}
+	})
+
+	t.Run("ReadLREAL", func(t *testing.T) {
+		v, err := c.ReadLREAL(1000, 14)
+		if err != nil {
+			t.Fatalf("ReadLREAL: %v", err)
+		}
+		if v != 2.5 {
+			t.Errorf("value = %v, want 2.5", v)
+		}
+	})
+
+	t.Run("TypedReadsErrorPath", func(t *testing.T) {
+		cases := []struct {
+			name string
+			fn   func() error
+		}{
+			{"ReadUSINT", func() error { _, err := c.ReadUSINT(9999, 0); return err }},
+			{"ReadUINT", func() error { _, err := c.ReadUINT(9999, 0); return err }},
+			{"ReadUDINT", func() error { _, err := c.ReadUDINT(9999, 0); return err }},
+			{"ReadULINT", func() error { _, err := c.ReadULINT(9999, 0); return err }},
+			{"ReadREAL", func() error { _, err := c.ReadREAL(9999, 0); return err }},
+			{"ReadLREAL", func() error { _, err := c.ReadLREAL(9999, 0); return err }},
+		}
+		for _, tc := range cases {
+			if err := tc.fn(); err == nil {
+				t.Errorf("%s on unknown address: want error", tc.name)
+			}
 		}
 	})
 

@@ -26,7 +26,6 @@ devices are told apart by their AMS port.
 package main
 
 import (
-	"encoding/binary"
 	"errors"
 	"log"
 
@@ -58,11 +57,11 @@ func main() {
 	log.Printf("AdsState: %d", state.AdsState)
 
 	// Read a value.
-	buf := make([]byte, 2)
-	if err := c.Read(1000, 1, buf); err != nil {
+	value, err := c.ReadUINT(1000, 1)
+	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("Value: %d", binary.LittleEndian.Uint16(buf))
+	log.Printf("Value: %d", value)
 
 	// Write a value, then read it back with a combined read/write.
 	if err := c.Write(1000, 5, []byte{0x78, 0x56, 0x34, 0x12}); err != nil {
@@ -70,7 +69,7 @@ func main() {
 	}
 
 	// Server-side error codes are returned as *client.StatusError.
-	if err := c.Read(9999, 0, buf); err != nil {
+	if _, err := c.ReadUINT(9999, 0); err != nil {
 		var se *client.StatusError
 		if errors.As(err, &se) {
 			log.Printf("server returned error 0x%04X", uint32(se.Code))
