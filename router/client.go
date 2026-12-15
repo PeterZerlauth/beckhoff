@@ -134,13 +134,10 @@ func (c *Client) routeAMS(frame []byte) {
 	ams.PutBuffer(frame)
 }
 
-// handleRegister performs the router side of the PortConnect handshake: the
-// peer sends [cmd=0x1000][len=2][port (LE16)]; the router answers
-// [cmd=0x1000][len=8][netid (6)][port (LE16)] and registers a route. Local
-// devices share the router's NetId and are told apart by their AMS port. A
-// requested port of 0 (UNFIXEDPORT) asks for a free dynamic port. Official
-// clients may query with GetLocalId (0x1002) first; the request is answered on
-// the same connection.
+// handleRegister performs the router side of the PortConnect handshake (see
+// specs/README.md §2): it registers a route and answers with the assigned
+// port. A requested port of 0 (UNFIXEDPORT) asks for a free dynamic port;
+// official clients may query GetLocalId (0x1002) first.
 func (c *Client) handleRegister() error {
 	for {
 		command, frame, err := c.readPacket()
@@ -250,7 +247,7 @@ func (c *Client) notifyPeersClosed() {
 			continue
 		}
 		frame := make([]byte, ams.TcpHeaderSize+ams.RouterNotePeerClosedSize)
-		binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdRouterNote)
+		binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPeerClosedNote)
 		binary.LittleEndian.PutUint32(frame[2:6], ams.RouterNotePeerClosedSize)
 		copy(frame[ams.TcpHeaderSize:],
 			ams.BuildRouterNotePeerClosed(c.netId, c.port))

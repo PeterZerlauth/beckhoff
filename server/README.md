@@ -148,7 +148,7 @@ srv.OnClientDisconnect = func(netId ams.NetId, port uint16) {
 ```
 
 Two things happen when the Go router announces a disconnect with a router
-note (command `0x1001`, note type `RouterNotePeerClosed` — a **Go-stack
+note (command `0x1004`, note type `RouterNotePeerClosed` — a **Go-stack
 extension**: official routers never send these notes, so everything degrades
 gracefully without them):
 

@@ -848,8 +848,8 @@ func TestPeerClosedNoteOnDisconnect(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("read note: %v", res.err)
 	}
-	if res.cmd != ams.AmsTcpCmdRouterNote {
-		t.Errorf("note command = 0x%04X, want AmsTcpCmdRouterNote (0x1001)", res.cmd)
+	if res.cmd != ams.AmsTcpCmdPeerClosedNote {
+		t.Errorf("note command = 0x%04X, want AmsTcpCmdPeerClosedNote (0x1004)", res.cmd)
 	}
 	if res.length != ams.RouterNotePeerClosedSize {
 		t.Errorf("note length = %d, want %d", res.length, ams.RouterNotePeerClosedSize)

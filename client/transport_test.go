@@ -1433,7 +1433,8 @@ func TestNotificationDoErrors(t *testing.T) {
 
 // TestReadLoopSkipsRouterNote covers the client reader's resilience to
 // router note frames: the Go router announces peer disconnects with
-// AmsTcpCmdRouterNote frames (command 0x1001), shorter than an AMS header.
+// AmsTcpCmdPeerClosedNote frames (command 0x1004), shorter than an AMS
+// header.
 // The reader must consume their bodies — skipping the body would leave note
 // payload bytes in the stream, desynchronising every following frame — and
 // deliver the next response normally. The note and the response are written
@@ -1461,7 +1462,7 @@ func TestReadLoopSkipsRouterNote(t *testing.T) {
 
 	// A peer-closed note (as the router sends it), coalesced with the
 	// response that must still arrive.
-	burst := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdRouterNote)
+	burst := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdPeerClosedNote)
 	burst = binary.LittleEndian.AppendUint32(burst, ams.RouterNotePeerClosedSize)
 	burst = append(burst, ams.BuildRouterNotePeerClosed(ams.NetId{192, 168, 1, 30, 1, 1}, 40000)...)
 

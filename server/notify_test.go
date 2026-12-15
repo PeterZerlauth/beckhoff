@@ -142,7 +142,7 @@ func (fr *fakeRouter) closeConn() {
 }
 
 // sendNote writes a router note frame the way the Go router announces a peer
-// disconnect (ams.RouterNotePeerClosed).
+// disconnect (ams.RouterNotePeerClosed on AmsTcpCmdPeerClosedNote).
 func (fr *fakeRouter) sendNote(t *testing.T, payload []byte) {
 	t.Helper()
 	fr.mu.Lock()
@@ -152,7 +152,7 @@ func (fr *fakeRouter) sendNote(t *testing.T, payload []byte) {
 		t.Fatal("fake router has no server connection")
 	}
 	frame := make([]byte, ams.TcpHeaderSize+len(payload))
-	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdRouterNote)
+	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPeerClosedNote)
 	binary.LittleEndian.PutUint32(frame[2:6], uint32(len(payload)))
 	copy(frame[ams.TcpHeaderSize:], payload)
 	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))

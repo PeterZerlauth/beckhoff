@@ -145,7 +145,7 @@ func TestLoopRouterNote(t *testing.T) {
 	done := make(chan struct{})
 	go func() { c.loop(); close(done) }()
 
-	frame := binary.LittleEndian.AppendUint16(nil, AmsTcpCmdRouterNote)
+	frame := binary.LittleEndian.AppendUint16(nil, AmsTcpCmdPeerClosedNote)
 	frame = binary.LittleEndian.AppendUint32(frame, RouterNotePeerClosedSize)
 	frame = append(frame, BuildRouterNotePeerClosed(NetId{1, 2, 3, 4, 5, 6}, 4711)...)
 	peer.SetWriteDeadline(time.Now().Add(2 * time.Second))

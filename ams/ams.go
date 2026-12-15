@@ -18,19 +18,21 @@ const (
 // Command 0 carries a normal AMS packet; the others are router control
 // messages with a small body instead of an AMS header.
 const (
-	AmsTcpCmdPacket      uint16 = 0x0000 // Carries an AMS packet
+	AmsTcpCmdPacket      uint16 = 0x0000 // Carries a normal AMS packet
 	AmsTcpCmdPortClose   uint16 = 0x0001 // Deregisters a registered AMS port
 	AmsTcpCmdPortConnect uint16 = 0x1000 // Registers an AMS port with the router
 	AmsTcpCmdRouterNote  uint16 = 0x1001 // Router state notification
 	AmsTcpCmdGetLocalId  uint16 = 0x1002 // Requests the router's local AMS NetId
+
+	// AmsTcpCmdPeerClosedNote carries the Go-stack peer-closed note; it
+	// avoids 0x1001, whose fixed-size body desynchronises official stacks
+	// (specs/README.md §3).
+	AmsTcpCmdPeerClosedNote uint16 = 0x1004
 )
 
-// Router notes: payloads of AmsTcpCmdRouterNote (0x1001) frames. The
-// official router's note format is not publicly documented; this stack
-// defines one note: a peer-closed announcement. The Go router sends it to
-// the endpoints a disconnecting client talked to, so servers can clean up
-// per-client state. Official routers never send it; Go treats it as
-// optional.
+// Router notes: the peer-closed announcement, carried on
+// AmsTcpCmdPeerClosedNote frames (see specs/README.md §3). Official routers
+// never send it; Go treats it as optional.
 const (
 	RouterNotePeerClosed uint16 = 1 // a peer AMS endpoint disconnected
 )

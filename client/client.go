@@ -794,8 +794,8 @@ func (c *Client) readLoop(conn net.Conn) {
 		}
 
 		// Read the body for every frame, including short ones: router note
-		// frames (command 0x1001) are shorter than an AMS header, and
-		// skipping their body would desynchronise the stream.
+		// frames (commands 0x1001 and 0x1004) are shorter than an AMS
+		// header, and skipping their body would desynchronise the stream.
 		buf := make([]byte, length)
 		if _, err := io.ReadFull(conn, buf); err != nil {
 			c.failInflight(func(op string, cause error) error {
