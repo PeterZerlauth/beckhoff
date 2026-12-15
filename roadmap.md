@@ -12,12 +12,11 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### P2 — features
 
-1. **Client feature gaps** (see below) — the data-type upload is done;
-   typed access now needs the type system on top of it.
+1. **Client feature gaps** (see below).
 2. **AdsUtil — Linux route-manager tool** (see below) — CLI + imgui-style
-   GUI; builds on the landed AMS/UDP discovery (the `adsutility` package);
-   Secure ADS route keys are available (TLS landed). Wireframe done, lives
-   in `adsutility/`.
+   GUI; builds on the package's AMS/UDP discovery helper and the router's
+   TLS support for Secure ADS routes. Wireframe done, lives in
+   `adsutility/`.
 
 ### P3 — hardening & cleanup
 
@@ -35,8 +34,8 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
    (98.6 → 87.8%): the unmodeled-section skip paths (method infos,
    attributes, refactor info, DeRef, extended enums, software protection)
    and the entry-resync branches want malformed-blob tests; the server
-   dipped 99.1 → 98.6% with the new 0xF00E/0xF00F handlers. The router is
-   the weakest library package; sub-80% functions: `tlsDialConfig` (72.7%
+   sits at 98.6% with the 0xF00E/0xF00F handlers. The router is the
+   weakest library package; sub-80% functions: `tlsDialConfig` (72.7%
    — handshake-closure error branches), `adoptRemoteByIP` (73.7% —
    address-parsing and non-TCPAddr paths), `discoveryLoop`/
    `discoveryResponse` (75% each — read/write error paths, hostname
@@ -45,26 +44,18 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ## Client feature gaps
 
-### Data-type upload / type system
+### Type system
 
-**Data-type upload: done.** The server serves struct/array/enum type
-descriptions via `ADSIGRP_SYM_DT_UPLOAD` (`0xF00E`) and advertises them
-through the version-3 `ADSIGRP_SYM_UPLOADINFO2` (`0xF00F`) record; the client
-downloads them with `UploadDataTypes`, chunked with the official
-entry-resume offsets for blocks too large for one read. The loader-style
-accessors `Symbols()`/`DataTypes()` serve the cached lists after an upload —
-the symbol-loader pattern (upload once, browse without round trips).
-
-**Type system: missing (tracked as B5 in the ads repo).** Typed marshalling
-from the uploaded type descriptions is not built yet: Go symbols are flat
-name→address records today; values come back as raw bytes. Prerequisite for
-meaningful typed access and bulk subscriptions.
+**Status: missing (tracked as B5 in the ads repo).** Typed marshalling
+from the uploaded data-type descriptions is not built yet: Go symbols are
+flat name→address records today; values come back as raw bytes.
+Prerequisite for meaningful typed access and bulk subscriptions.
 
 ### Typed value read/write
 
 **Status: missing.** Official `ReadValue<T>` / `WriteValue<T>` marshal to and
 from .NET types. Go `ReadValue` returns raw `any` (bytes); there is no typed
-codec. Depends on the type system above (the data-type upload is done).
+codec. Depends on the type system above.
 
 ### Router state and router notifications
 
@@ -183,8 +174,8 @@ frontends sharing one core:
   transport type, address (host name or IP), connection timeout, max fragment
   size, and target/remote route kind (project / static / temporary). Written
   to the router's `settings.json` (official schema, so both routers read it).
-* **Secure ADS** — certificate / PSK route setup; TLS landed (see
-  router/README.md), PSK is deferred.
+* **Secure ADS** — certificate / PSK route setup (the router's TLS support
+  is documented in router/README.md); PSK is deferred.
 
 **Placement:** the `adsutility/` directory in this repo, binary `adsutil` —
 imports the `router`/`client`/`ams` packages, no new library surface.
