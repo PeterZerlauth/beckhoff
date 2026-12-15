@@ -36,6 +36,11 @@ jobs:
       with:
         dotnet-version: '8.0.x'
 
+    # The AdsUtil GUI backend (adsutility/gui/x11) is raw Xlib via cgo;
+    # the headers are not guaranteed on the runner image.
+    - name: Install X11 headers
+      run: sudo apt-get update && sudo apt-get install -y libx11-dev
+
     - name: Build
       run: go build ./...
 

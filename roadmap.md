@@ -13,10 +13,8 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 ### P2 — features
 
 1. **Client feature gaps** (see below).
-2. **AdsUtil — Linux route-manager tool** (see below) — CLI + imgui-style
-   GUI; builds on the package's AMS/UDP discovery helper and the router's
-   TLS support for Secure ADS routes. Wireframe done, lives in
-   `adsutility/`.
+2. **AdsUtil GUI app** (see below) — wire the shipped immediate-mode GUI
+   core to the route/discovery core; the CLI face already ships.
 
 ### P3 — hardening & cleanup
 
@@ -140,45 +138,25 @@ audited against the repo (2026-12-15):
 * **Badge** — optional: add the pkg.go.dev badge to the README once the
   module resolves on the proxy (depends on the semver tags above).
 
-## AdsUtil — Linux route-manager tool (CLI + GUI)
+## AdsUtil — Linux route-manager tool (GUI app)
 
-**Status: wireframe done, implementation not started** — the screen layout
-mirrors the official dialog in [`adsutility/WIREFRAME.md`](adsutility/WIREFRAME.md)
-(see also [`adsutility/README.md`](adsutility/README.md)). A Linux-native
-AMS route manager — the equivalent of the TwinCAT XAE **Add Route** dialog
-([Infosys](https://infosys.beckhoff.com/content/1033/tc3_system/5211773067.html))
-— for managing AMS routes without the Windows engineering stack. Two
-frontends sharing one core:
+**Status: CLI shipped (`examples/adsutil/`); GUI toolkit core shipped
+(`adsutility/gui/` — hand-rolled immediate-mode layer in the spirit of the
+RAD Debugger: framebuffer + primitives, widget set, JetBrains Mono font
+atlas, dark theme, raw X11 backend, minimal dependencies); the GUI app
+itself is not built yet.** Remaining:
 
-* **CLI** — scriptable: search, list, add/edit routes, dump the router's
-  effective route table.
-* **GUI** — immediate-mode, dark, raddebugger-style (native, panel/tree
-  layout), typeset in [JetBrains Mono](https://www.jetbrains.com/lp/mono/)
-  (SIL Open Font License — bundleable, fits the minimal-deps requirement).
-  **Minimal dependencies** are a hard requirement, matching the
-  [RAD Debugger](https://github.com/EpicGames/raddebugger) footprint: no
-  cgo-heavy framework, no webview. Candidate approaches, lightest first:
-  1. a tiny hand-rolled immediate-mode layer over X11/OpenGL + a font
-     (true raddebugger parity, most work);
-  2. [Gio](https://gioui.org) — pure-Go immediate-mode toolkit, no cgo for
-     the common path (closest fit, least effort);
-  3. Dear ImGui via cgo bindings — visually closest, but pulls in a C++
-     toolchain and complicates cross-compilation (last resort).
-
-**Capabilities** (mirroring the Add Route dialog):
-
-* **Discovery** — broadcast search for TwinCAT targets on the subnet
-  (host name, AmsNetId, IP, TwinCAT version/OS, connection state); builds
-  on the package's own `Discover` broadcast helper.
-* **Route editing** — add/edit a route: name, AmsNetId, virtual NetId (NAT),
-  transport type, address (host name or IP), connection timeout, max fragment
-  size, and target/remote route kind (project / static / temporary). Written
-  to the router's `settings.json` (official schema, so both routers read it).
-* **Secure ADS** — certificate / PSK route setup (the router's TLS support
-  is documented in router/README.md); PSK is deferred.
-
-**Placement:** the `adsutility/` directory in this repo, binary `adsutil` —
-imports the `router`/`client`/`ams` packages, no new library surface.
+* **GUI app** — wire the toolkit core to the shared route/discovery/probe
+  core per [`adsutility/WIREFRAME.md`](adsutility/WIREFRAME.md) (see also
+  [`adsutility/README.md`](adsutility/README.md)): target list with
+  Broadcast Search, route add/edit form, advanced settings, status
+  refresh; binary `adsutil`.
+* **Secure ADS route setup** — certificate / PSK route configuration in
+  the route editor (the router's TLS support is documented in
+  router/README.md); PSK is deferred.
+* Deferred from the wireframe (no counterpart in the official TcpRouter
+  schema): route kinds (project / static / temporary) and virtual AmsNetId
+  (NAT).
 
 ## Housekeeping
 

@@ -1,7 +1,7 @@
 # Examples
 
-Three runnable programs, one per stack component. Start them in this order,
-each in its own terminal:
+Three runnable programs, one per stack component, plus the AdsUtil route
+manager. Start the first three in this order, each in its own terminal:
 
 1. **router** — the AMS router, from the bundled `settings.json`:
 
@@ -33,6 +33,20 @@ each in its own terminal:
 
    Typed read, name-based read/write round trip, the RPC call, and an
    on-change notification subscription; prints the results and exits.
+
+4. **adsutil** — the command-line face of AdsUtil: edits the AMS route table
+   of a router settings file, discovers routers on the local network and
+   probes route targets:
+
+   ```sh
+   go run ./examples/adsutil discover
+   go run ./examples/adsutil list -file settings.json
+   go run ./examples/adsutil add -file settings.json -type TCP_IP plc-9 10.0.0.9 10.0.0.9.1.1
+   go run ./examples/adsutil probe -file settings.json
+   ```
+
+   Flags precede positional arguments; every command writes tab-separated
+   lines and exits non-zero on failure, so it composes in scripts.
 
 The repository root additionally ships a single-process demo that runs
 router + server together (`go run .`). See the [repository
