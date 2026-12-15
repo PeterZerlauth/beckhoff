@@ -32,6 +32,8 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 5. **Sum Commands — batch symbol read/write** (see below) — independent.
 6. **Client feature gaps** (see below) — mostly independent; typed access
    needs the data-type upload first.
+7. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
+   on 4 (broadcast search) and 3 (Secure ADS keys).
 
 ### P3 — hardening & cleanup
 
@@ -332,6 +334,42 @@ audited against the repo (2026-12-15):
   shows it in search results — add a one-sentence summary to each package.
 * **Badge** — optional: add the pkg.go.dev badge to the README once the
   module resolves on the proxy (depends on the semver tags above).
+
+## Linux route-manager tool (CLI + GUI)
+
+**Status: planned.** A Linux-native AMS route manager — the equivalent of the
+TwinCAT XAE **Add Route** dialog
+([Infosys](https://infosys.beckhoff.com/content/1033/tc3_system/5211773067.html))
+— for managing AMS routes without the Windows engineering stack. Two
+frontends sharing one core:
+
+* **CLI** — scriptable: search, list, add/edit routes, dump the router's
+  effective route table.
+* **GUI** — immediate-mode, dark, raddebugger-style (native, panel/tree
+  layout). **Minimal dependencies** are a hard requirement, matching the
+  [RAD Debugger](https://github.com/EpicGames/raddebugger) footprint: no
+  cgo-heavy framework, no webview. Candidate approaches, lightest first:
+  1. a tiny hand-rolled immediate-mode layer over X11/OpenGL + a font
+     (true raddebugger parity, most work);
+  2. [Gio](https://gioui.org) — pure-Go immediate-mode toolkit, no cgo for
+     the common path (closest fit, least effort);
+  3. Dear ImGui via cgo bindings — visually closest, but pulls in a C++
+     toolchain and complicates cross-compilation (last resort).
+
+**Capabilities** (mirroring the Add Route dialog):
+
+* **Discovery** — broadcast search for TwinCAT targets on the subnet
+  (host name, AmsNetId, IP, TwinCAT version/OS, connection state); builds
+  on the **AMS/UDP broadcast discovery** item above.
+* **Route editing** — add/edit a route: name, AmsNetId, virtual NetId (NAT),
+  transport type, address (host name or IP), connection timeout, max fragment
+  size, and target/remote route kind (project / static / temporary). Written
+  to the router's `settings.json` (official schema, so both routers read it).
+* **Secure ADS** — certificate / PSK route setup, as part of the **TLS**
+  item above.
+
+**Placement:** a `cmd/` tool (or small standalone module) in this repo,
+importing the `router`/`client`/`ams` packages — no new library surface.
 
 ## Housekeeping
 
