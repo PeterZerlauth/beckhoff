@@ -1,4 +1,4 @@
-package udisco
+package adsutility
 
 import (
 	"context"

@@ -1,4 +1,4 @@
-// Package udisco implements the AMS/UDP broadcast discovery protocol: the
+// Package adsutility implements the AMS/UDP broadcast discovery protocol: the
 // message codec exchanged on UDP port 48899 (the official UDPDISCO_PORT),
 // used by TwinCAT tooling to find routers and targets on a subnet.
 //
@@ -12,7 +12,7 @@
 //	tags: { u16 tag ID, u16 length, payload } × count
 //
 // String payloads are UTF-8 with a trailing NUL (tag length included).
-package udisco
+package adsutility
 
 import (
 	"encoding/binary"

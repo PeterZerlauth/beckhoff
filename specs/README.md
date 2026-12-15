@@ -130,7 +130,7 @@ RouteName (12), Fingerprint (18), FQDNName (20).
 
 ### Go implementation **[live]**
 
-`ams/udisco` implements the codec (both cookie variants, both directions)
+`adsutility` implements the codec (both cookie variants, both directions)
 plus a `Discover` client helper (broadcast or unicast, dedup by NetId,
 timeout-bounded). The Go router answers ServerInfo requests with its
 NetId, host name and description when `UdpDiscoveryPort` is configured

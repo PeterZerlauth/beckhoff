@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PeterZerlauth/beckhoff/adsutility"
 	"github.com/PeterZerlauth/beckhoff/ams"
-	"github.com/PeterZerlauth/beckhoff/ams/udisco"
 )
 
-// udiscoPort is the fixed UDP port of the UdpDisco interop host.
-const udiscoPort = 25098
+// discoveryPort is the fixed UDP port of the UdpDisco interop host.
+const discoveryPort = 25098
 
 // TestUdpDiscoveryInterop drives the UdpDisco C# host to check the
 // discovery codec in both directions:
@@ -35,7 +35,7 @@ func TestUdpDiscoveryInterop(t *testing.T) {
 	discoDll := buildCSharpProject(t, dotnet,
 		filepath.Join("csharp", "UdpDisco"), "UdpDisco.csproj", "UdpDisco.dll")
 
-	cmd := exec.Command(dotnet, discoDll, strconv.Itoa(udiscoPort))
+	cmd := exec.Command(dotnet, discoDll, strconv.Itoa(discoveryPort))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
@@ -69,20 +69,20 @@ func TestUdpDiscoveryInterop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse netid: %v", err)
 	}
-	req := &udisco.Message{
+	req := &adsutility.Message{
 		InvokeID:  1234,
-		ServiceID: udisco.ServiceServerInfo,
-		Address:   udisco.Address{NetID: senderNetID, Port: 48898},
-		Tags: []udisco.Tag{
-			udisco.StringTag(udisco.TagComputerName, "GoSender"),
-			udisco.NetIDTag(senderNetID),
+		ServiceID: adsutility.ServiceServerInfo,
+		Address:   adsutility.Address{NetID: senderNetID, Port: 48898},
+		Tags: []adsutility.Tag{
+			adsutility.StringTag(adsutility.TagComputerName, "GoSender"),
+			adsutility.NetIDTag(senderNetID),
 		},
 	}
-	data, err := udisco.Marshal(req)
+	data, err := adsutility.Marshal(req)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	pc, err := net.Dial("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(udiscoPort)))
+	pc, err := net.Dial("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(discoveryPort)))
 	if err != nil {
 		t.Fatalf("dial host: %v", err)
 	}
@@ -100,11 +100,11 @@ func TestUdpDiscoveryInterop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	resp, err := udisco.Unmarshal(buf[:n])
+	resp, err := adsutility.Unmarshal(buf[:n])
 	if err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if !resp.Response || resp.ServiceID != udisco.ServiceServerInfo {
+	if !resp.Response || resp.ServiceID != adsutility.ServiceServerInfo {
 		t.Errorf("header = (response %v, service %d), want (true, ServerInfo)",
 			resp.Response, resp.ServiceID)
 	}
@@ -118,11 +118,11 @@ func TestUdpDiscoveryInterop(t *testing.T) {
 	if !ok || netID.String() != "10.9.8.7.1.1" {
 		t.Errorf("NetId tag = (%v, %v), want 10.9.8.7.1.1", netID, ok)
 	}
-	name, ok := resp.StringTag(udisco.TagRouteName)
+	name, ok := resp.StringTag(adsutility.TagRouteName)
 	if !ok || name != "UdpDiscoHost" {
 		t.Errorf("route name = (%q, %v), want UdpDiscoHost", name, ok)
 	}
-	vTag, ok := resp.Tag(udisco.TagTcVersion)
+	vTag, ok := resp.Tag(adsutility.TagTcVersion)
 	// 4024 = 0x0FB8 → little-endian build bytes B8 0F.
 	if !ok || !bytes.Equal(vTag.Value, []byte{3, 1, 0xB8, 0x0F}) {
 		t.Errorf("TcVersion tag = (%x, %v), want 0301b80f", vTag.Value, ok)

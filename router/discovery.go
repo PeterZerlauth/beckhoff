@@ -4,7 +4,7 @@ import (
 	"net"
 	"os"
 
-	"github.com/PeterZerlauth/beckhoff/ams/udisco"
+	"github.com/PeterZerlauth/beckhoff/adsutility"
 )
 
 // discoveryLoop answers AMS/UDP discovery requests on pc. Only ServerInfo
@@ -26,16 +26,16 @@ func (r *Router) discoveryLoop(pc net.PacketConn) {
 			return
 		}
 
-		req, err := udisco.Unmarshal(buf[:n])
+		req, err := adsutility.Unmarshal(buf[:n])
 		if err != nil {
 			r.log.Warn("UDP discovery: bad request", "from", from, "error", err)
 			continue
 		}
-		if req.Response || req.ServiceID != udisco.ServiceServerInfo {
+		if req.Response || req.ServiceID != adsutility.ServiceServerInfo {
 			continue
 		}
 
-		data, err := udisco.Marshal(r.discoveryResponse(req))
+		data, err := adsutility.Marshal(r.discoveryResponse(req))
 		if err != nil {
 			r.log.Warn("UDP discovery: bad response", "error", err)
 			continue
@@ -50,24 +50,24 @@ func (r *Router) discoveryLoop(pc net.PacketConn) {
 // NetId, the host name and a description; the address field carries the
 // router endpoint (NetId + TCP router port). The TwinCAT version tag is
 // deliberately absent — this is not a TwinCAT runtime.
-func (r *Router) discoveryResponse(req *udisco.Message) *udisco.Message {
+func (r *Router) discoveryResponse(req *adsutility.Message) *adsutility.Message {
 	hostname, err := os.Hostname()
 	if err != nil {
 		hostname = ""
 	}
-	return &udisco.Message{
+	return &adsutility.Message{
 		InvokeID:  req.InvokeID,
-		ServiceID: udisco.ServiceServerInfo,
+		ServiceID: adsutility.ServiceServerInfo,
 		Response:  true,
-		Address: udisco.Address{
+		Address: adsutility.Address{
 			NetID: r.localNetId,
 			Port:  r.tcpPort,
 		},
-		Tags: []udisco.Tag{
-			udisco.ResultTag(0),
-			udisco.NetIDTag(r.localNetId),
-			udisco.StringTag(udisco.TagComputerName, hostname),
-			udisco.StringTag(udisco.TagDescription, "beckhoff go router"),
+		Tags: []adsutility.Tag{
+			adsutility.ResultTag(0),
+			adsutility.NetIDTag(r.localNetId),
+			adsutility.StringTag(adsutility.TagComputerName, hostname),
+			adsutility.StringTag(adsutility.TagDescription, "beckhoff go router"),
 		},
 	}
 }

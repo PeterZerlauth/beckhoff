@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PeterZerlauth/beckhoff/adsutility"
 	"github.com/PeterZerlauth/beckhoff/ams"
-	"github.com/PeterZerlauth/beckhoff/ams/udisco"
 	"github.com/PeterZerlauth/beckhoff/logger"
 )
 
@@ -41,15 +41,15 @@ func TestRouterDiscoveryServerInfo(t *testing.T) {
 	_, netid, port := startDiscoveryRouter(t)
 
 	// A ServerInfo request from the wire, answered by the responder.
-	req := &udisco.Message{
+	req := &adsutility.Message{
 		InvokeID:  42,
-		ServiceID: udisco.ServiceServerInfo,
-		Address: udisco.Address{
+		ServiceID: adsutility.ServiceServerInfo,
+		Address: adsutility.Address{
 			NetID: ams.NetId{1, 2, 3, 4, 5, 6},
 			Port:  48898,
 		},
 	}
-	data, err := udisco.Marshal(req)
+	data, err := adsutility.Marshal(req)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -70,12 +70,12 @@ func TestRouterDiscoveryServerInfo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	resp, err := udisco.Unmarshal(buf[:n])
+	resp, err := adsutility.Unmarshal(buf[:n])
 	if err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 
-	if !resp.Response || resp.ServiceID != udisco.ServiceServerInfo {
+	if !resp.Response || resp.ServiceID != adsutility.ServiceServerInfo {
 		t.Errorf("header = (response %v, service %d), want (true, ServerInfo)",
 			resp.Response, resp.ServiceID)
 	}
@@ -93,10 +93,10 @@ func TestRouterDiscoveryServerInfo(t *testing.T) {
 	if !ok || code != 0 {
 		t.Errorf("result = (%d, %v), want (0, true)", code, ok)
 	}
-	if name, ok := resp.StringTag(udisco.TagComputerName); !ok || name == "" {
+	if name, ok := resp.StringTag(adsutility.TagComputerName); !ok || name == "" {
 		t.Errorf("computer name = (%q, %v), want non-empty", name, ok)
 	}
-	if desc, ok := resp.StringTag(udisco.TagDescription); !ok || desc == "" {
+	if desc, ok := resp.StringTag(adsutility.TagDescription); !ok || desc == "" {
 		t.Errorf("description = (%q, %v), want non-empty", desc, ok)
 	}
 }
@@ -106,7 +106,7 @@ func TestRouterDiscoveryViaDiscoverHelper(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	infos, err := udisco.Discover(ctx, udisco.Options{
+	infos, err := adsutility.Discover(ctx, adsutility.Options{
 		Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
 		Timeout: 500 * time.Millisecond,
 	})
@@ -129,8 +129,8 @@ func TestRouterDiscoveryIgnoresOtherServices(t *testing.T) {
 
 	// AddRoute is a route-management service this router does not
 	// implement dynamically: the request must stay unanswered.
-	req := &udisco.Message{InvokeID: 7, ServiceID: udisco.ServiceAddRoute}
-	data, err := udisco.Marshal(req)
+	req := &adsutility.Message{InvokeID: 7, ServiceID: adsutility.ServiceAddRoute}
+	data, err := adsutility.Marshal(req)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -167,8 +167,8 @@ func TestRouterDiscoveryMalformedRequest(t *testing.T) {
 		t.Fatalf("write garbage: %v", err)
 	}
 
-	req := &udisco.Message{InvokeID: 43, ServiceID: udisco.ServiceServerInfo}
-	data, err := udisco.Marshal(req)
+	req := &adsutility.Message{InvokeID: 43, ServiceID: adsutility.ServiceServerInfo}
+	data, err := adsutility.Marshal(req)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestRouterDiscoveryMalformedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response after garbage: %v", err)
 	}
-	resp, err := udisco.Unmarshal(buf[:n])
+	resp, err := adsutility.Unmarshal(buf[:n])
 	if err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}

@@ -59,7 +59,7 @@ official router schema, so both routers read the result.
 | --- | --- |
 | Host name / IP + Search | single-target lookup (DNS/IP resolve + AMS connect probe) |
 | Refresh Status | re-probes the listed targets (connection state column) |
-| Broadcast Search | `udisco.Discover` broadcast on UDP 48899 — fills the list (host name, NetId, IP, TwinCAT version/OS, state) |
+| Broadcast Search | `adsutility.Discover` broadcast on UDP 48899 — fills the list (host name, NetId, IP, TwinCAT version/OS, state) |
 | Target list columns | exactly the Infosys columns: Host Name, Connected, Address, AmsNetId, TwinCAT, OS Version |
 | Route name (target) | editable, defaults to the selected host name |
 | AmsNetId / Virtual AmsNetId (NAT) | from the discovery entry, editable |

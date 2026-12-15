@@ -28,7 +28,8 @@ Two frontends share one core:
 
 * **Discovery** — broadcast search for TwinCAT targets on the subnet
   (host name, AmsNetId, IP, TwinCAT version/OS, connection state); builds
-  on the `ams/udisco` package and `udisco.Discover`.
+  on the package's own `Discover` broadcast helper (the AMS/UDP discovery
+  codec lives here now).
 * **Route editing** — add/edit a route: name, AmsNetId, virtual NetId (NAT),
   transport type, address (host name or IP), connection timeout, max
   fragment size, and target/remote route kind (project / static /
