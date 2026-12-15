@@ -44,6 +44,7 @@ routers**:
 | `TcpPort` | Optional AMS/TCP listen port; `0` or absent selects the standard port **48898** (`0xBF02`), matching the official router default. Remote connections are always reached on 48898 — the official route schema carries no per-route port. |
 | `ListenAddress` | Optional local bind address; empty selects loopback (`127.0.0.1`), the development default. Set it (e.g. to `0.0.0.0`) to accept connections from other hosts — needed when running in a container. The official router ignores the unknown field, so the same file keeps working with both routers. |
 | `RemoteConnections` | Other AMS systems reachable over TCP/IP. `Address` may be a hostname or an IP address. Entries with a `Type` other than `TCP_IP` are skipped, like the official router does. |
+| `UdpDiscoveryPort` | Optional UDP port of the AMS/UDP discovery responder (official field; `0` or absent disables it). When set, the router answers `ServerInfo` discovery requests with its NetId, host name and description — wire format and codec in [specs/README.md](../specs/README.md) §3. A bind failure only disables discovery; the router still starts. |
 
 Official files with extra sections (e.g. `Logging`) load as-is — unknown keys
 are ignored. If the router is configured with a non-default `TcpPort`, point
@@ -81,7 +82,7 @@ anything else** — Go extensions like the hello (0x1005) included — so a link
 to an official router is configured with `OfficialPeer: true`: the Go router
 dials hello-less, the official side adopts the connection by source IP, and
 the link then carries plain AMS frames in both directions. The wire details
-are in [specs/README.md](../specs/README.md) §3.4.
+are in [specs/README.md](../specs/README.md) §4.4.
 
 Remote links carry plain AMS traffic — the channel itself is not protected;
 see [Secure remote connections](#secure-remote-connections-planned) below.

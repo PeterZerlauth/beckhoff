@@ -48,6 +48,8 @@ reach the Go server.
     works with the official Beckhoff router and this one
   * Fingerprint-pinned TLS for router-to-router links (Secure ADS model,
     port 8016) — see the [router docs](router/README.md)
+  * AMS/UDP broadcast discovery (UDP 48899): a ServerInfo responder plus a
+    `Discover` helper in [`ams/udisco`](ams/udisco)
 
 ## Example
 

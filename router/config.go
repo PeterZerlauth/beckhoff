@@ -22,7 +22,11 @@ type Config struct {
 		// ams.RouterTlsPort, 8016 — the Secure ADS port). The listener
 		// only comes up when a remote is configured with Tls. The official
 		// router ignores this unknown field.
-		TlsPort           int
+		TlsPort int
+		// UdpDiscoveryPort: port of the AMS/UDP discovery responder
+		// (official field; 0 or absent disables it). The responder
+		// answers ServerInfo requests on UDP with the router's NetId.
+		UdpDiscoveryPort  int
 		RemoteConnections []RemoteConnection
 	}
 }

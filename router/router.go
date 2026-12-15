@@ -44,6 +44,15 @@ type Router struct {
 	listener net.Listener
 	log      *slog.Logger
 
+	// tcpPort is the configured TCP router port, echoed in the AMS/UDP
+	// discovery response's address field.
+	tcpPort uint16
+
+	// discoveryPc is the AMS/UDP discovery responder socket (up only when
+	// UdpDiscoveryPort is configured). Nil/unused otherwise. Like the
+	// listeners it is written once in start and read without a lock.
+	discoveryPc net.PacketConn
+
 	// TLS material for secure remote links: the listener (up only when a
 	// remote is configured with Tls), the router certificate and the
 	// TrustOnFirstUse store (guarded by tlsMu). Nil/empty when unused.
@@ -137,6 +146,7 @@ func (r *Router) start(cfg *Config) error {
 	}
 
 	r.listener = ln
+	r.tcpPort = uint16(port)
 	r.log.Info("ADS Router started", "address", ln.Addr().String())
 
 	// remoteCfg is the trust anchor for inbound router hellos: only
@@ -183,6 +193,20 @@ func (r *Router) start(cfg *Config) error {
 		r.tlsListener = tlsLn
 		r.log.Info("AMS TLS router started", "address", tlsLn.Addr().String())
 		go r.acceptTlsLoop()
+	}
+
+	// AMS/UDP discovery responder: up only when UdpDiscoveryPort is set.
+	// A bind failure warns and leaves the router running — discovery is an
+	// auxiliary service, not a requirement.
+	if cfg.AmsRouter.UdpDiscoveryPort > 0 {
+		pc, err := net.ListenPacket("udp4", net.JoinHostPort(addr, strconv.Itoa(cfg.AmsRouter.UdpDiscoveryPort)))
+		if err != nil {
+			r.log.Warn("AMS UDP discovery disabled: bind failed", "error", err)
+		} else {
+			r.discoveryPc = pc
+			r.log.Info("AMS UDP discovery started", "address", pc.LocalAddr().String())
+			go r.discoveryLoop(pc)
+		}
 	}
 
 	for _, rc := range cfg.AmsRouter.RemoteConnections {
@@ -238,6 +262,9 @@ func (r *Router) Stop() {
 		}
 		if r.tlsListener != nil {
 			_ = r.tlsListener.Close()
+		}
+		if r.discoveryPc != nil {
+			_ = r.discoveryPc.Close()
 		}
 
 		// Wait for the remote-connection loops to observe the closed stop

@@ -26,8 +26,8 @@ Commands in use:
 | `0x1001` | Router notification |
 | `0x1002` | Get local NetId |
 | `0x1003` | Get runtime type |
-| `0x1004` | **Go extension**: peer-closed note (see §3.3) |
-| `0x1005` | **Go extension**: router hello (see §3.4) |
+| `0x1004` | **Go extension**: peer-closed note (see §4.3) |
+| `0x1005` | **Go extension**: router hello (see §4.4) |
 
 ### AMS header — 32 bytes
 
@@ -104,21 +104,57 @@ clients cannot learn the NetId to use in their PortConnect.
 Last assigned command in the reserved space. Payload not reproduced here;
 the Go router does not implement it.
 
-## 3. Router notes
+## 3. AMS/UDP broadcast discovery
 
-### 3.1 Command 0x1001 (Router Notification)
+### Message format (UDP 48899)
+
+TwinCAT tooling discovers routers and targets over UDP broadcast on port
+**48899** (0xBF03, the official `UDPDISCO_PORT`). Every message is a flat
+little-endian struct:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic cookie: `0x71146603` (`0xDE40F297` also accepted) |
+| 4 | 4 | invoke ID (echoed in the response) |
+| 8 | 4 | service ID (low 31 bits) \| response flag (bit 31) |
+| 12 | 8 | AMS address: NetId (6 bytes) + port (u16) |
+| 20 | 4 | tag count |
+| 24 | … | tags: `{u16 tag ID, u16 length, payload}` × count |
+
+String payloads are UTF-8 with a trailing NUL (the length includes it).
+Official services: ServerInfo (1), AddRoute (6), DeleteRoute (7),
+ReadRoutes (8). Notable tags: Result (1, i32 error code), TcVersion (3,
+4 bytes: u8 version, u8 revision, u16 build), ComputerName (5),
+Description (6), NetId (7, 6 bytes), IPAddress (8), Temporary (9),
+RouteName (12), Fingerprint (18), FQDNName (20).
+
+### Go implementation **[live]**
+
+`ams/udisco` implements the codec (both cookie variants, both directions)
+plus a `Discover` client helper (broadcast or unicast, dedup by NetId,
+timeout-bounded). The Go router answers ServerInfo requests with its
+NetId, host name and description when `UdpDiscoveryPort` is configured
+(official field; 0 disables the responder). The route-management services
+(AddRoute/DeleteRoute/ReadRoutes) are not implemented — Go router routes
+come from its configuration, not from discovery. Codec compatibility is
+checked in both directions against the official
+`UdpDiscoveryTagFactory`/`StringMarshaler` (`interop/csharp/UdpDisco`).
+
+## 4. Router notes
+
+### 4.1 Command 0x1001 (Router Notification)
 
 The official router's note format is **not publicly documented**: a 0x1001
 frame's body is parsed as a **fixed 4-byte state**. A longer payload on 0x1001
 desynchronises the official frame stream — the next bytes are parsed as a
 garbage TcpHeader, which (per §1) closes the connection.
 
-### 3.2 Consequence for extensions
+### 4.2 Consequence for extensions
 
 Any Go-specific router note **must not** use 0x1001. `0x1004` (unassigned,
 reserved space, officially ignored) is the safe slot.
 
-### 3.3 Peer-closed note (Go extension)
+### 4.3 Peer-closed note (Go extension)
 
 When a registered client disconnects, the Go router announces it to every
 local endpoint that client had forwarded packets to: frame
@@ -131,7 +167,7 @@ sockets against 7.0.453), so Go sends 0x1004 **only to local endpoints**,
 never to a remote router link. Verified end-to-end in `interop/` scenario
 1b **[live]**.
 
-### 3.4 Router hello (Go extension)
+### 4.4 Router hello (Go extension)
 
 Router-to-router links are announced with a hello:
 `[cmd 0x1005][len=6][NetId 6]` (see `ams.BuildRouterHello`). The dialing
@@ -157,7 +193,7 @@ trust anchor (also useful behind NAT, where source-IP matching cannot work).
 A dropped route is re-dialed automatically (exponential backoff, capped);
 TCP keepalive detects half-open links.
 
-## 4. Device notifications
+## 5. Device notifications
 
 ### Registration — AddDeviceNotification (command 0x0006)
 
@@ -261,7 +297,7 @@ server from both clients (killed after minutes; the one run that finished
 recorded corrupted negative latencies). The same flow completes in seconds
 against the Go server.
 
-## 5. Symbols
+## 6. Symbols
 
 ### Index group map (ADSIGRP_SYM* family) **[live]**
 
@@ -329,7 +365,7 @@ with a Read/Write command on the method's value handle (the official
 official `__get` / `__set` convention (case-insensitive prefix stripped). The
 parameter layout is application-defined until a type system lands.
 
-## 6. Official-stack quirks (verified)
+## 7. Official-stack quirks (verified)
 
 ### AdsVersion range **[live]**
 
@@ -373,7 +409,7 @@ prefers closing the connection over resynchronising on framing errors — a
 reason Go extensions must stay inside the reserved command space and keep
 length fields consistent.
 
-## 7. Security model
+## 8. Security model
 
 ### No application-layer authentication
 
@@ -405,7 +441,7 @@ enforcement with a TrustOnFirstUse store and an optional CA file, mirroring
 the official self-signed/CA models. Documented in
 [router/README.md](../router/README.md) ("Secure remote connections").
 
-## 8. Go-stack extensions and conventions
+## 9. Go-stack extensions and conventions
 
 Summary of everything in this document that is **not** official protocol:
 

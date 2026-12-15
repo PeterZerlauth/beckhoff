@@ -1,12 +1,13 @@
 // Package interop contains the cross-stack tests: the Go stack against the
 // official Beckhoff C# ADS stack. The C# counterparts are the harness under
-// csharp/RouterInterop and the official-router host under
-// csharp/OfficialRouter; the tests build them with the local .NET SDK and
-// skip when no SDK is available.
+// csharp/RouterInterop, the official-router host under csharp/OfficialRouter
+// and the UDP discovery host under csharp/UdpDisco; the tests build them
+// with the local .NET SDK and skip when no SDK is available.
 //
 // Fixed ports (router 48994, C# server 25094, Go server 25093; official
-// router 48993/48992 with Go server 25092 and C# server 25091): never run
-// this suite concurrently with another test suite.
+// router 48993/48992 with Go server 25092 and C# server 25091; UDP
+// discovery host 25098): never run this suite concurrently with another
+// test suite.
 package interop
 
 import (

@@ -12,39 +12,29 @@ Work proceeds low-hanging-fruit first; each item lists its dependency notes.
 
 ### P2 — features
 
-1. **AMS/UDP broadcast discovery** (see below) — independent.
-2. **Sum Commands — batch symbol read/write** (see below) — independent.
-3. **Client feature gaps** (see below) — mostly independent; typed access
+1. **Sum Commands — batch symbol read/write** (see below) — independent.
+2. **Client feature gaps** (see below) — mostly independent; typed access
    needs the data-type upload first.
-4. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
-   on 1 (broadcast search); Secure ADS route keys are available (TLS
-   landed).
+3. **Linux route-manager tool** (see below) — CLI + imgui-style GUI; builds
+   on the landed AMS/UDP discovery (`ams/udisco`); Secure ADS route keys are
+   available (TLS landed).
 
 ### P3 — hardening & cleanup
 
-5. **Simultaneous-dial convergence race** (see below) — production fix for
+4. **Simultaneous-dial convergence race** (see below) — production fix for
    the documented test workaround.
-6. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
+5. **ads sample repo** — B3 symbol-upload validation (needs XAE tooling),
    B5 type system, B6 nested instance paths; refresh `IMPROVEMENTS.md`
    when a feature batch lands.
-7. **pkg.go.dev readiness** (see below) — valid semver tags, package
+6. **pkg.go.dev readiness** (see below) — valid semver tags, package
    comments, stability story, README badge.
-8. **Coverage hardening** — `go test -cover` across the library packages
+7. **Coverage hardening** — `go test -cover` across the library packages
    (measured 2026-12-15, after the TLS batch): client 98.5%, symbol 98.6%,
    ams 97.8%, server 97.7%, ads 97.3%, logger 100%, router 92.3%. The
    router is the weakest package; sub-80% functions: `adoptRemoteByIP`
    (73.7% — address-parsing and non-TCPAddr paths), `tlsDialConfig` (72.7%
    — handshake-closure error branches) and `loadOrGenerateTlsCert` (77.3%
    — file I/O error paths); add branch tests where cheap.
-
-## AMS/UDP broadcast discovery
-
-**Status: wire format decoded, not implemented.** Broadcast discovery on
-UDP port 48899 with cookie `0x71146603`; services ServerInfo, AddRoute,
-DeleteRoute, ReadRoutes; 256-tag cap per message. Planned pieces: an
-`ams/udisco` package for the message codec, a router responder, a client
-`DiscoverRouters` helper, and interop checks against the official
-marshaler.
 
 ## Sum Commands — batch symbol read/write
 
@@ -243,13 +233,13 @@ frontends sharing one core:
 
 * **Discovery** — broadcast search for TwinCAT targets on the subnet
   (host name, AmsNetId, IP, TwinCAT version/OS, connection state); builds
-  on the **AMS/UDP broadcast discovery** item above.
+  on the `ams/udisco` package and `udisco.Discover`.
 * **Route editing** — add/edit a route: name, AmsNetId, virtual NetId (NAT),
   transport type, address (host name or IP), connection timeout, max fragment
   size, and target/remote route kind (project / static / temporary). Written
   to the router's `settings.json` (official schema, so both routers read it).
-* **Secure ADS** — certificate / PSK route setup, as part of the **TLS**
-  item above.
+* **Secure ADS** — certificate / PSK route setup; TLS landed (see
+  router/README.md), PSK is deferred.
 
 **Placement:** a `cmd/` tool (or small standalone module) in this repo,
 importing the `router`/`client`/`ams` packages — no new library surface.
@@ -259,13 +249,11 @@ importing the `router`/`client`/`ams` packages — no new library surface.
 * ads sample repo: refresh `IMPROVEMENTS.md` (the beckhoff pin moved with
   the preview-history rewrite); B3 needs XAE tooling, B5 the type system,
   B6 nested instance paths.
-* The pre-rewrite backup bundle in the scratch dir can be deleted once the
-  rewritten history is confirmed stable on the remote.
 
 ## See also
 
-* The design documents for the TLS transport and AMS/UDP discovery live in
-  `router/README.md` and `specs/README.md`.
+* The protocol and implementation notes for Secure ADS and the AMS/UDP
+  discovery live in `router/README.md` and `specs/README.md`.
 * The broader C#↔Go parity checklist (nested instance paths, XAE
   symbol-upload validation, sample-repo hygiene, …) is tracked in the ads
   sample repo's `IMPROVEMENTS.md`.
