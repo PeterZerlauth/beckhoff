@@ -58,7 +58,7 @@ func TestHandleRegisterOfficialResponse(t *testing.T) {
 		}
 	}()
 
-	if err := c.handleRegister(); err != nil {
+	if _, err := c.handleRegister(); err != nil {
 		t.Fatalf("handleRegister: %v", err)
 	}
 	<-done
@@ -116,7 +116,7 @@ func TestHandleRegisterAutoAssignPort(t *testing.T) {
 		}
 	}()
 
-	if err := c.handleRegister(); err != nil {
+	if _, err := c.handleRegister(); err != nil {
 		t.Fatalf("handleRegister: %v", err)
 	}
 	<-done
@@ -198,7 +198,7 @@ func TestHandleRegisterGetLocalIdRequest(t *testing.T) {
 		}
 	}()
 
-	if err := c.handleRegister(); err != nil {
+	if _, err := c.handleRegister(); err != nil {
 		t.Fatalf("handleRegister: %v", err)
 	}
 	<-done
@@ -254,7 +254,7 @@ func TestHandleRegisterRequestOnlyConnection(t *testing.T) {
 		}
 	}()
 
-	if err := c.handleRegister(); err != io.EOF {
+	if _, err := c.handleRegister(); err != io.EOF {
 		t.Fatalf("handleRegister = %v, want EOF after a request-only peer", err)
 	}
 	<-done

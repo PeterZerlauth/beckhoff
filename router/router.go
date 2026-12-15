@@ -35,6 +35,11 @@ type Router struct {
 	// in start, read-only afterwards.
 	remoteCfg map[ams.NetId]RemoteConnection
 
+	// remoteOrder lists the configured remote NetIds in configuration
+	// order; IP-match adoption resolves ambiguous matches (two remotes
+	// sharing one source IP) deterministically. Written once in start.
+	remoteOrder []ams.NetId
+
 	listener net.Listener
 	log      *slog.Logger
 
@@ -90,7 +95,7 @@ func (r *Router) start(cfg *Config) error {
 		addr = "127.0.0.1"
 	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", addr, port))
+	ln, err := listenRetry(addr, port)
 	if err != nil {
 		if errors.Is(err, syscall.Errno(10013)) {
 			r.log.Warn("Ads Router disabled: port bind failed")
@@ -115,6 +120,7 @@ func (r *Router) start(cfg *Config) error {
 			continue
 		}
 		r.remoteCfg[id] = rc
+		r.remoteOrder = append(r.remoteOrder, id)
 	}
 
 	for _, rc := range cfg.AmsRouter.RemoteConnections {
@@ -128,6 +134,30 @@ func (r *Router) start(cfg *Config) error {
 	go r.acceptLoop()
 
 	return nil
+}
+
+// bindRetryWindow bounds how long start retries the listener bind while the
+// port is held — an orphaned process from a previous run or a socket
+// lingering in TIME_WAIT must not fail the start outright. A variable so
+// tests can shorten it.
+var bindRetryWindow = 10 * time.Second
+
+// listenRetry binds addr:port, retrying briefly on EADDRINUSE. Other bind
+// errors (including the Windows "disabled" errno handled by the caller) are
+// returned immediately.
+func listenRetry(addr string, port int) (net.Listener, error) {
+	deadline := time.Now().Add(bindRetryWindow)
+	for {
+		ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", addr, port))
+		if err == nil {
+			return ln, nil
+		}
+		var errno syscall.Errno
+		if !errors.As(err, &errno) || errno != syscall.EADDRINUSE || !time.Now().Before(deadline) {
+			return nil, err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 /* ===================== STOP ===================== */

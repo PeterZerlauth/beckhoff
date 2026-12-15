@@ -382,6 +382,61 @@ func TestStartWithRemoteConnections(t *testing.T) {
 	}
 }
 
+// TestStartRetriesBindOnAddressInUse verifies that start retries the
+// listener bind while the port is temporarily held — an orphaned process
+// from a previous run or a socket lingering in TIME_WAIT must not fail the
+// start outright.
+func TestStartRetriesBindOnAddressInUse(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	// Shorten the retry window so the test converges quickly.
+	origWindow := bindRetryWindow
+	bindRetryWindow = 3 * time.Second
+	t.Cleanup(func() { bindRetryWindow = origWindow })
+
+	// Hold the target port with a throwaway listener.
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := held.Addr().(*net.TCPAddr).Port
+
+	dir := t.TempDir()
+	content := fmt.Sprintf(
+		`{"AmsRouter": {"Name": "TestRouter", "NetId": "192.168.1.20.1.1", "TcpPort": %d, "RemoteConnections": []}}`,
+		port)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(content), 0o666); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
+	t.Chdir(dir)
+
+	r := NewRouter()
+	started := make(chan error, 1)
+	go func() { started <- r.Start() }()
+
+	// Release the port shortly after; the retrying Start must pick it up.
+	time.Sleep(300 * time.Millisecond)
+	_ = held.Close()
+	t.Cleanup(func() { _ = held.Close() })
+
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatalf("Start after port release: %v", err)
+		}
+	case <-time.After(bindRetryWindow + time.Second):
+		t.Fatal("Start did not retry the bind after the port was released")
+	}
+	t.Cleanup(r.Stop)
+
+	// The router must actually be listening now.
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	if err != nil {
+		t.Fatalf("dial router after retry: %v", err)
+	}
+	_ = conn.Close()
+}
+
 // TestRouteAMSForwardErrorLogs covers routeAMS's failure branch: a frame
 // addressed to a destination with no route; the error is logged and the
 // connection stays usable.

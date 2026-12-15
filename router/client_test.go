@@ -78,7 +78,7 @@ func TestHandleRegisterErrorPaths(t *testing.T) {
 			peer.Write(frame)
 		}()
 
-		err := c.handleRegister()
+		_, err := c.handleRegister()
 		if err == nil {
 			t.Fatal("handleRegister with wrong command should fail")
 		}
@@ -97,7 +97,7 @@ func TestHandleRegisterErrorPaths(t *testing.T) {
 			peer.Write(frame)
 		}()
 
-		err := c.handleRegister()
+		_, err := c.handleRegister()
 		if err == nil {
 			t.Fatal("handleRegister with short body should fail")
 		}
@@ -123,7 +123,7 @@ func TestHandleRegisterErrorPaths(t *testing.T) {
 			peer.Write(frame)
 		}()
 
-		err := c.handleRegister()
+		_, err := c.handleRegister()
 		if err == nil {
 			t.Fatal("handleRegister with exhausted ports should fail")
 		}
@@ -143,7 +143,7 @@ func TestHandleRegisterErrorPaths(t *testing.T) {
 			peer.Close()
 		}()
 
-		if err := c.handleRegister(); err == nil {
+		if _, err := c.handleRegister(); err == nil {
 			t.Fatal("handleRegister should fail when the response write fails")
 		}
 	})
@@ -191,7 +191,7 @@ func TestHandleRegisterWriteLocalIdFailure(t *testing.T) {
 		peer.Close()
 	}()
 
-	if err := c.handleRegister(); err == nil {
+	if _, err := c.handleRegister(); err == nil {
 		t.Error("handleRegister err = nil, want write failure answering GetLocalId")
 	}
 }

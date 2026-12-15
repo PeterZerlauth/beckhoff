@@ -476,3 +476,185 @@ func TestTwoRouterEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+// TestRouterIPMatchInboundAdoption verifies the official router's no-handshake
+// adoption model: a peer whose source IP matches a configured remote is
+// adopted when its first frame is AMS data (no router hello), and that first
+// frame is processed like any routed traffic.
+func TestRouterIPMatchInboundAdoption(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	remoteNetIdStr := "10.0.0.2.1.1"
+	r, port := startTestRouter(t, "192.168.1.20.1.1", remoteNetIdStr)
+
+	remoteNetId, err := ams.ParseNetId(remoteNetIdStr)
+	if err != nil {
+		t.Fatalf("parse netid: %v", err)
+	}
+
+	// The peer skips the hello and sends AMS data as its first frame —
+	// exactly what an official router does on a remote link.
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("dial router: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// A local device; the first data frame must reach it after adoption.
+	localNetId := ams.NetId{192, 168, 1, 20, 1, 1}
+	lConn, lPeer := net.Pipe()
+	defer lPeer.Close()
+	lc := NewClient(lConn, r)
+	if _, err := r.Register(localNetId, 25000, lc); err != nil {
+		t.Fatalf("register local: %v", err)
+	}
+
+	frame := amsTestFrame(localNetId, 25000, remoteNetId, 1234, "ping")
+	if _, err := conn.Write(frame); err != nil {
+		t.Fatalf("write first data frame: %v", err)
+	}
+
+	// The route must be adopted under the configured remote's NetId.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if r.remoteAlive(remoteNetId) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !r.remoteAlive(remoteNetId) {
+		t.Fatal("inbound data frame did not adopt a remote route (IP match)")
+	}
+
+	// The first frame itself must have been routed to the local device.
+	_ = lPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got := make([]byte, len(frame))
+	if _, err := io.ReadFull(lPeer, got); err != nil {
+		t.Fatalf("local device did not receive routed first frame: %v", err)
+	}
+	if string(got[len(frame)-4:]) != "ping" {
+		t.Errorf("routed payload = %q, want ping", got[len(frame)-4:])
+	}
+
+	// Subsequent frames on the adopted connection keep flowing.
+	frame2 := amsTestFrame(localNetId, 25000, remoteNetId, 1234, "pong")
+	if _, err := conn.Write(frame2); err != nil {
+		t.Fatalf("write second frame: %v", err)
+	}
+	got2 := make([]byte, len(frame2))
+	if _, err := io.ReadFull(lPeer, got2); err != nil {
+		t.Fatalf("local device did not receive second frame: %v", err)
+	}
+	if string(got2[len(frame2)-4:]) != "pong" {
+		t.Errorf("routed payload = %q, want pong", got2[len(frame2)-4:])
+	}
+}
+
+// TestRouterIPMatchUnconfiguredIPRejected verifies that a data frame from a
+// source IP matching no configured remote is rejected and the connection
+// closed — the official CanCommunicate refusal.
+func TestRouterIPMatchUnconfiguredIPRejected(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	// Point the outbound dial at a dead local port so the background
+	// retry loop cannot stall Stop on a long dial timeout.
+	orig := remoteRouterAddress
+	remoteRouterAddress = func(rc RemoteConnection) string { return "127.0.0.1:1" }
+	t.Cleanup(func() { remoteRouterAddress = orig })
+
+	r := NewRouter()
+	cfg := &Config{}
+	cfg.AmsRouter.Name = "TestRouter"
+	cfg.AmsRouter.NetId = "192.168.1.20.1.1"
+	cfg.AmsRouter.TcpPort = freePort(t)
+	cfg.AmsRouter.RemoteConnections = []RemoteConnection{{
+		Name: "remote", Address: "10.9.8.7",
+		NetId: "10.0.0.2.1.1", Type: "TCP_IP",
+	}}
+	if err := r.start(cfg); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(r.Stop)
+
+	remoteNetId, err := ams.ParseNetId("10.0.0.2.1.1")
+	if err != nil {
+		t.Fatalf("parse netid: %v", err)
+	}
+
+	// The connection arrives from 127.0.0.1; the configured remote lives
+	// at 10.9.8.7, so no IP matches.
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.AmsRouter.TcpPort))
+	if err != nil {
+		t.Fatalf("dial router: %v", err)
+	}
+	defer conn.Close()
+
+	frame := amsTestFrame(ams.NetId{192, 168, 1, 20, 1, 1}, 25000, remoteNetId, 1234, "ping")
+	if _, err := conn.Write(frame); err != nil {
+		t.Fatalf("write data frame: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(conn, make([]byte, 1)); err == nil {
+		t.Error("unmatched-IP data frame was accepted, want rejection")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	if r.remoteAlive(remoteNetId) {
+		t.Error("unmatched source IP adopted a remote route")
+	}
+}
+
+// TestRouterIPMatchFirstWins verifies that IP-match adoption respects
+// first-wins: once a route for the NetId exists (here adopted via hello), a
+// second connection from a matching IP is rejected and the existing route
+// stays up.
+func TestRouterIPMatchFirstWins(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+
+	remoteNetIdStr := "10.0.0.2.1.1"
+	r, port := startTestRouter(t, "192.168.1.20.1.1", remoteNetIdStr)
+
+	remoteNetId, err := ams.ParseNetId(remoteNetIdStr)
+	if err != nil {
+		t.Fatalf("parse netid: %v", err)
+	}
+
+	// Adopt the route via the hello path first.
+	conn1, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("dial router: %v", err)
+	}
+	t.Cleanup(func() { _ = conn1.Close() })
+	if _, err := conn1.Write(helloFrame(remoteNetId)); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if r.remoteAlive(remoteNetId) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !r.remoteAlive(remoteNetId) {
+		t.Fatal("hello did not adopt a remote route")
+	}
+
+	// A second connection from a matching IP sends a data frame instead;
+	// first-wins must reject it and close the connection.
+	conn2, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("dial router: %v", err)
+	}
+	defer conn2.Close()
+	frame := amsTestFrame(ams.NetId{192, 168, 1, 20, 1, 1}, 25000, remoteNetId, 1234, "ping")
+	if _, err := conn2.Write(frame); err != nil {
+		t.Fatalf("write data frame: %v", err)
+	}
+	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(conn2, make([]byte, 1)); err == nil {
+		t.Error("second IP-match connection was accepted, want first-wins rejection")
+	}
+	if !r.remoteAlive(remoteNetId) {
+		t.Error("existing remote route was lost after rejected second adoption")
+	}
+}
