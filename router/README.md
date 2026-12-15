@@ -1,23 +1,43 @@
 # AMS Router (Go)
 
-An experimental AMS/TCP router for Go — the component that connects ADS
-clients and servers on one (or several) machines, in the role of the official
-Beckhoff `TwinCAT.Ads.TcpRouter`.
+An experimental AMS/TCP router written in Go. It connects ADS clients and
+servers across local and remote AMS systems, providing the routing role of
+Beckhoff's `TwinCAT.Ads.TcpRouter`.
 
-It speaks the official AMS/TCP wire protocol: the `PortConnect`/`PortClose`
-registration handshake (including the `GetLocalId` 0x1002 request official
-clients send to discover the router's NetId), the 6-byte AMS/TCP + 32-byte AMS
-header framing, and the AMS state flags. Clients register with `UNFIXEDPORT`
-(port 0) and the router assigns them a free dynamic AMS port from the client
-range (32768–65534), together with the machine NetId that all local devices
-share; devices are told apart by their AMS port.
+The router implements the AMS/TCP registration and framing protocol, including
+`PortConnect`, `PortClose`, and the `GetLocalId` request (`0x1002`) used by
+official clients to discover the router's AMS NetId. Frames use the 6-byte
+AMS/TCP header followed by the 32-byte AMS header, including the AMS state
+flags.
 
-## Router configuration
+> **Status:** Experimental. Standalone Linux operation and some Go-specific
+> extensions are still evolving. Review the compatibility and security notes
+> below before using the router outside a development environment.
 
-The router reads its configuration from `settings.json` in the working
-directory. The layout follows the `appsettings.json` schema of the official
-Beckhoff `TwinCAT.Ads.TcpRouter` package, so the **same file works with both
-routers**:
+## Capabilities
+
+- AMS/TCP client registration and dynamic AMS port allocation.
+- Routing between local ADS clients and servers.
+- Configurable links to remote AMS routers.
+- Automatic reconnection of dropped remote links.
+- Optional UDP `ServerInfo` discovery responses.
+- Optional TLS protection for Go-to-Go remote router links.
+- Go-specific peer-disconnect notifications for local endpoints.
+
+## Quick start
+
+### 1. Install the package
+
+```sh
+go get github.com/PeterZerlauth/beckhoff
+```
+
+### 2. Create `settings.json`
+
+The router reads `settings.json` from its working directory. The configuration
+uses the `appsettings.json` layout of the official Beckhoff
+`TwinCAT.Ads.TcpRouter` package. The same configuration file can be used by
+both routers; Go-specific fields are ignored by the official router.
 
 ```json
 {
@@ -37,63 +57,15 @@ routers**:
 }
 ```
 
-| Field | Meaning |
-|---|---|
-| `Name` | Router name (informational). |
-| `NetId` | AMS NetId of this machine; all local devices share it. |
-| `TcpPort` | Optional AMS/TCP listen port; `0` or absent selects the standard port **48898** (`0xBF02`), matching the official router default. Remote connections are always reached on 48898 — the official route schema carries no per-route port. |
-| `ListenAddress` | Optional local bind address; empty selects loopback (`127.0.0.1`), the development default. Set it (e.g. to `0.0.0.0`) to accept connections from other hosts — needed when running in a container. The official router ignores the unknown field, so the same file keeps working with both routers. |
-| `RemoteConnections` | Other AMS systems reachable over TCP/IP. `Address` may be a hostname or an IP address. Entries with a `Type` other than `TCP_IP` are skipped, like the official router does. |
-| `UdpDiscoveryPort` | Optional UDP port of the AMS/UDP discovery responder (official field; `0` or absent disables it). When set, the router answers `ServerInfo` discovery requests with its NetId, host name and description — wire format and codec in [specs/README.md](../specs/README.md) §3. A bind failure only disables discovery; the router still starts. |
-
-Official files with extra sections (e.g. `Logging`) load as-is — unknown keys
-are ignored. If the router is configured with a non-default `TcpPort`, point
-clients and servers at it with `SetRouterAddress("host:port")`:
-
-```go
-c.SetRouterAddress("127.0.0.1:50000") // client
-srv.SetRouterAddress("127.0.0.1:50000") // server
-```
-
-## Remote router links
-
-Each `RemoteConnections` entry is one route to another AMS system:
-
-* **Outbound**: the router dials the peer's standard port (48898 — the
-  official route schema carries no per-route port), announces itself with a
-  router hello (command 0x1005, a Go extension) and adopts the connection as
-  a remote route. Remotes flagged `OfficialPeer` skip the hello: official
-  routers close connections carrying frames they do not know, hello
-  included.
-* **Inbound**: a peer that announces itself with a hello for a *configured*
-  NetId is adopted as a remote route; unconfigured NetIds are refused. An
-  official router sends no hello — it identifies remote links by source IP
-  at accept time — so an inbound link whose source IP matches a configured
-  remote is adopted the same way (first one wins). When both sides dial each
-  other, the first connection wins and the other one closes: the two routers
-  converge on a single link.
-* **Reconnection**: a dropped route is re-dialed automatically (exponential
-  backoff, capped at 30 s); TCP keepalive detects half-open links.
-
-The official router identifies remote-router connections by source address
-and never sends a hello (verified against TcpRouter 7.0.453). Its frame
-parser knows a fixed set of commands and **closes the connection on
-anything else** — Go extensions like the hello (0x1005) included — so a link
-to an official router is configured with `OfficialPeer: true`: the Go router
-dials hello-less, the official side adopts the connection by source IP, and
-the link then carries plain AMS frames in both directions. The wire details
-are in [specs/README.md](../specs/README.md) §4.4.
-
-Remote links carry plain AMS traffic — the channel itself is not protected;
-see [Secure remote connections](#secure-remote-connections-planned) below.
-
-## Programmatic use
+### 3. Start the router
 
 ```go
 package main
 
 import (
 	"log"
+	"os"
+	"os/signal"
 
 	"github.com/PeterZerlauth/beckhoff/router"
 )
@@ -101,57 +73,120 @@ import (
 func main() {
 	r := router.NewRouter()
 	if err := r.Start(); err != nil {
-		log.Fatalf("Failed to start router: %v", err)
+		log.Fatalf("start router: %v", err)
 	}
-	defer r.Stop()
 
-	select {} // keep running
+	shutdown := make(chan os.Signal, 1)
+	signal.Notify(shutdown, os.Interrupt)
+	defer signal.Stop(shutdown)
+
+	<-shutdown
+	r.Stop()
 }
 ```
 
-## Peer disconnect notes (Go extension)
+The example starts the router using the `settings.json` in the process working
+directory and stops it when it receives an interrupt signal.
 
-When a registered client disconnects, the router announces it to every local
-endpoint that client had forwarded packets to: an AMS/TCP frame with command
-`AmsTcpCmdPeerClosedNote` (0x1004) carrying a peer-closed note (note type 1,
-the endpoint's AMS NetId and port — see `ams.BuildRouterNotePeerClosed`).
-Servers use this to reap the disconnecting client's device notifications and
-fire lifecycle hooks (see `Server.OnClientDisconnect` in
-[server/README.md](../server/README.md)). The note deliberately avoids
-command 0x1001 (Router Notification): official stacks parse a 0x1001 body as
-a fixed 4-byte state, so a longer payload there desynchronises their frame
-stream. 0x1004 sits in the reserved router-note space but is unknown to the
-official frame parser, which closes connections on unrecognized commands —
-so Go sends 0x1004 **only to local endpoints**, never to a remote router
-link.
+## Configuration
 
-Notes are a **Go-stack extension**: the official router never sends them,
-and Go endpoints treat them as optional (clients drop them). The announcement
-is best effort — a peer that is gone or unreachable is skipped — and only
-registered clients (those that completed the PortConnect handshake) announce;
-remote-router connections manage their own clients.
+The following fields are read from the `AmsRouter` section of `settings.json`.
+
+| Field | Description |
+|---|---|
+| `Name` | Informational router name. |
+| `NetId` | AMS NetId assigned to this machine. Local devices share this NetId and are distinguished by their AMS ports. |
+| `TcpPort` | Local AMS/TCP listen port. `0` or an omitted value selects the standard port `48898` (`0xBF02`). This setting controls the local listener; outbound plain remote links use port `48898`. |
+| `ListenAddress` | Local bind address. An empty or omitted value binds to `127.0.0.1`. Set this to an address such as `0.0.0.0` to accept connections from other hosts, including clients outside a container. This is a Go-specific field and is ignored by the official router. |
+| `RemoteConnections` | Remote AMS systems reachable over TCP/IP. Each entry defines one remote route. `Address` can be a hostname or IP address. Entries whose `Type` is not `TCP_IP` are skipped. |
+| `UdpDiscoveryPort` | Optional UDP port for the AMS/UDP discovery responder. `0` or an omitted value disables discovery. When enabled, the router responds to `ServerInfo` requests with its NetId, host name, and description. A discovery bind failure disables discovery but does not prevent the router from starting. |
+
+Additional configuration sections, such as `Logging`, are ignored if they are
+not used by this router. This allows an official router configuration file to
+be reused without removing unrelated sections.
+
+### Non-default TCP port
+
+If `TcpPort` is not `48898`, configure ADS clients and servers to use the same
+router address:
+
+```go
+c.SetRouterAddress("127.0.0.1:50000")       // client
+srv.SetRouterAddress("127.0.0.1:50000")     // server
+```
+
+### Client port allocation
+
+Clients register with `UNFIXEDPORT` (port `0`). The router assigns a free
+dynamic AMS port from `32768` through `65534`. Local devices share the
+machine's AMS NetId; the AMS port identifies each device.
+
+## Remote router links
+
+Each entry in `RemoteConnections` defines a route to another AMS system.
+
+### Connection behavior
+
+- **Outbound:** The router connects to the remote system on port `48898` for
+  plain AMS/TCP links and sends a router hello (`0x1005`), a Go-specific
+  extension, before adopting the connection as a remote route.
+- **Inbound:** A Go router accepts a hello only for a configured remote NetId.
+  Unconfigured NetIds are refused. An official router does not send this hello;
+  it identifies remote routers by source IP instead. An inbound connection
+  from a configured remote address can therefore be adopted without a hello.
+- **Duplicate links:** If both routers initiate a connection, the first
+  connection is kept and the duplicate is closed.
+- **Reconnection:** Dropped routes are dialed again automatically using
+  exponential backoff capped at 30 seconds. TCP keepalive is used to detect
+  half-open connections.
+
+### Connecting to the official Beckhoff router
+
+The official `TwinCAT.Ads.TcpRouter` does not send a router hello. Its frame
+parser accepts a fixed set of commands and closes connections on unknown
+commands, including the Go router's `0x1005` hello. Configure a remote route
+with `OfficialPeer: true` to disable the hello:
+
+```json
+{
+  "Name": "TwinCATSystem",
+  "Address": "192.168.1.21",
+  "NetId": "192.168.1.21.1.1",
+  "Type": "TCP_IP",
+  "OfficialPeer": true
+}
+```
+
+The official router identifies the connection by its source IP. The Go router
+then carries ordinary AMS frames over the link. This behavior was verified
+against `TwinCAT.Ads.TcpRouter` version `7.0.453`.
+
+See [specs/README.md](../specs/README.md) §4.4 for the wire-level details.
+
+> Plain remote links are not encrypted. ADS traffic on a route has full AMS
+> access; see [Secure remote connections](#secure-remote-connections) before
+> exposing a router link to an untrusted network.
 
 ## Secure remote connections
 
-Remote connections can be secured with **fingerprint-pinned TLS**. The
-official stack solves trust at the transport layer, not the application
-layer — the official C# client/server libraries carry no authentication of
-their own: **Secure ADS** (TwinCAT 3.1 Build 4024+) wraps the
-router-to-router channel in TLSv1.2 on a separate port (8016), with three
-key models:
+The router supports fingerprint-pinned TLS for Go-to-Go remote links. The
+transport-security model follows the Secure ADS approach: TLS protects the
+router-to-router channel, rather than adding authentication to individual ADS
+commands.
 
-- **Self-signed certificates** — generated on first start; trust is
-  established by checking the **fingerprint** of the peer certificate.
-- **Pre-shared keys (PSK)** — stored per route, authorising incoming routes.
-- **Customer CA** — devices trusting a common CA connect without per-pair
-  configuration.
+### Compatibility
 
-The Go implementation mirrors the self-signed and CA models as a **Go↔Go
-secure link**: the official TcpRouter package (7.0.453) carries no TLS
-endpoint, so secure links are exercised end-to-end by the Go test suite
-(Go router ↔ Go router) — against an official router only plain
-compatibility can be verified. PSK is deferred: Go's `crypto/tls` has no
-public TLS-PSK configuration.
+The Go implementation supports self-signed certificate pinning and CA-based
+verification between Go routers. The official `TwinCAT.Ads.TcpRouter` package
+(version `7.0.453`) does not expose the TLS endpoint used by this implementation,
+so secure Go-to-Go links are tested between Go routers. Compatibility with an
+official router is available over plain AMS/TCP only.
+
+Pre-shared-key (PSK) support is not implemented.
+
+### Configuration
+
+Add a `Tls` block to a remote connection to enable TLS for that route:
 
 ```json
 {
@@ -165,40 +200,95 @@ public TLS-PSK configuration.
 }
 ```
 
-A remote with a `Tls` block dials and is dialed on the router TLS port
-(**8016**, the Secure ADS port; the Go-extension `TlsPort` field overrides
-it). The TLS listener comes up only when a remote is configured for TLS —
-plain deployments keep port 48898 to themselves.
+A TLS-enabled remote uses port `8016` by default. The Go-specific `TlsPort`
+setting overrides this port. The TLS listener starts only when at least one
+remote is configured for TLS; plain deployments use the AMS/TCP listener
+without requiring the TLS port.
 
-- **Certificate** — generated on first start as a self-signed ECDSA P-256
-  certificate in the config directory: `router-tls.crt` / `router-tls.key`
-  (mode 0600 — the private key stays on the host); reloaded on later
-  starts.
-- **Pin enforcement** — the peer certificate is verified against the
-  configured `Fingerprint` (`sha256:<hex>` over the DER bytes). A mismatch
-  refuses the connection — no silent fallback to plaintext or to a new
-  certificate. An optional `TrustOnFirstUse` bootstraps the pin SSH-style:
-  the first connection records the fingerprint in `router-tls.known` (the
-  store); later connections are checked against it. Trust-on-first-use
-  carries the usual caveat — the first connection is trusted unverified.
-- **CA model** — an optional `CAFile` additionally verifies the peer chain
-  against a PEM CA file; pinning applies on top.
-- **Inbound links** — the peer's NetId arrives in the router hello, so the
-  pin is enforced right after the hello; a remote configured for TLS that
-  arrives plaintext is refused (no downgrade).
-- `OfficialPeer` and `Tls` are mutually exclusive (official routers have no
-  TLS endpoint) — the start fails on the contradiction.
+The TLS configuration supports:
 
-Fingerprints are not secret and live in `settings.json` /
-`router-tls.known`; TLS 1.2+ is the floor.
+- **Fingerprint pinning:** `Fingerprint` is the SHA-256 fingerprint of the
+  peer certificate's DER bytes, written as `sha256:<hex>`. A mismatch rejects
+  the connection. The router does not silently fall back to plaintext or
+  accept a replacement certificate.
+- **Trust on first use:** `TrustOnFirstUse` can record the first peer
+  fingerprint in `router-tls.known` and verify it on later connections. The
+  first connection is trusted without prior verification, so provision
+  fingerprints out of band when that initial trust cannot be accepted.
+- **CA verification:** `CAFile` optionally supplies a PEM-encoded CA
+  certificate. The peer chain is checked against that CA in addition to
+  fingerprint pinning.
+- **No plaintext downgrade:** A remote configured for TLS is rejected if it
+  connects without TLS. For inbound TLS links, the remote NetId is identified
+  by the router hello before the configured pin is enforced.
 
-Like every ADS route, a secure link carries full-access AMS traffic — it
-protects the channel between routers, not the endpoints behind them.
+`OfficialPeer` and `Tls` cannot be used together. The official router has no
+TLS endpoint compatible with this implementation, so this configuration
+causes router startup to fail.
 
-## Limitations
+### Certificates and trust data
 
-The router for standalone operation on Linux is **experimental**.
+On first start, the router generates a self-signed ECDSA P-256 certificate in
+the configuration directory:
 
-See the [repository README](../README.md) for the project overview and the
-[server](../server/README.md) / [client](../client/README.md) READMEs for the
-other components.
+- `router-tls.crt` — certificate.
+- `router-tls.key` — private key, written with file permissions `0600`.
+- `router-tls.known` — fingerprints recorded by trust-on-first-use.
+
+The certificate and key are reused on subsequent starts. TLS 1.2 is the
+minimum supported version. Fingerprints are identifiers, not secrets, and are
+stored in `settings.json` or `router-tls.known`.
+
+TLS protects the connection between routers. It does not restrict the AMS
+operations available to endpoints behind those routers; treat a trusted route
+as access to the AMS traffic carried over it.
+
+## Go-specific protocol extensions
+
+These behaviors are extensions to the official AMS/TCP router protocol. They
+are intended for communication with Go endpoints and are not sent to remote
+routers that may reject unknown commands.
+
+### Router hello (`0x1005`)
+
+Go routers use a hello frame to identify a configured remote NetId when
+establishing Go-to-Go remote links. Set `OfficialPeer: true` to omit this frame
+when connecting to the official Beckhoff router.
+
+### Peer-disconnect note (`0x1004`)
+
+When a registered client disconnects, the router sends a peer-closed note to
+each local endpoint to which that client had forwarded packets. The note uses
+`AmsTcpCmdPeerClosedNote` (`0x1004`) and includes the endpoint's AMS NetId and
+port. Servers use it to remove notifications associated with the disconnected
+client and invoke lifecycle hooks such as
+[`Server.OnClientDisconnect`](../server/README.md).
+
+The router sends this note only to local endpoints, never to remote router
+links. It does not use command `0x1001` (Router Notification): official stacks
+interpret that command's payload as a fixed four-byte state, so sending a
+longer note there would break frame parsing. The `0x1004` command is also not
+recognized by the official frame parser, which is why it must remain local.
+
+Peer-disconnect notes are best-effort and optional. The official router does
+not send them, Go clients ignore them, and only clients that completed the
+`PortConnect` registration handshake trigger the announcement. Remote router
+links manage their own clients.
+
+## Limitations and compatibility notes
+
+- Standalone Linux operation is experimental.
+- Secure remote links are supported between Go routers; the official router
+  compatibility path is plain AMS/TCP.
+- PSK-based remote authentication is not implemented.
+- Router hello (`0x1005`) and peer-disconnect note (`0x1004`) are Go-specific
+  extensions, not commands to send to an official router.
+- Remote links carry AMS traffic with full access to the routed AMS system;
+  TLS protects the link but does not add per-device authorization.
+
+## Related documentation
+
+- [Repository overview](../README.md)
+- [Protocol specifications](../specs/README.md)
+- [ADS server](../server/README.md)
+- [ADS client](../client/README.md)
