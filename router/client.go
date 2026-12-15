@@ -137,7 +137,8 @@ func (c *Client) routeAMS(frame []byte) {
 // handleRegister performs the router side of the PortConnect handshake (see
 // specs/README.md §2): it registers a route and answers with the assigned
 // port. A requested port of 0 (UNFIXEDPORT) asks for a free dynamic port;
-// official clients may query GetLocalId (0x1002) first.
+// official clients may query GetLocalId (0x1002) first. A router hello
+// (0x1005) instead identifies a router-to-router link (Go extension).
 func (c *Client) handleRegister() error {
 	for {
 		command, frame, err := c.readPacket()
@@ -158,12 +159,37 @@ func (c *Client) handleRegister() error {
 			ams.PutBuffer(frame)
 			return err
 
+		case ams.AmsTcpCmdRouterHello:
+			return c.handleRouterHello(frame[ams.TcpHeaderSize:])
+
 		default:
 			err = fmt.Errorf("expected PortConnect (0x1000) or GetLocalId (0x1002), got 0x%04X", command)
 			ams.PutBuffer(frame)
 			return err
 		}
 	}
+}
+
+// handleRouterHello adopts an inbound router-to-router link: the hello
+// carries the peer's AMS NetId, which must be a configured remote; the
+// first connection for a NetId wins. On success the connection carries AMS
+// traffic like any remote route (RunWithoutRegister's read loop).
+func (c *Client) handleRouterHello(body []byte) error {
+	netId, ok := ams.ParseRouterHello(body)
+	if !ok {
+		return fmt.Errorf("router hello payload too short: %d bytes", len(body))
+	}
+	if _, configured := c.router.configuredRemote(netId); !configured {
+		return fmt.Errorf("router hello from unconfigured NetId %v", netId)
+	}
+
+	c.netId = netId
+	if !c.router.adoptRemote(netId, c) {
+		return fmt.Errorf("remote route for %v already established", netId)
+	}
+
+	c.router.log.Info("Remote router connected", "netid", netId)
+	return nil
 }
 
 // handlePortConnect completes the PortConnect half of handleRegister.

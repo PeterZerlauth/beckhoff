@@ -54,6 +54,31 @@ c.SetRouterAddress("127.0.0.1:50000") // client
 srv.SetRouterAddress("127.0.0.1:50000") // server
 ```
 
+## Remote router links
+
+Each `RemoteConnections` entry is one route to another AMS system:
+
+* **Outbound**: the router dials the peer's standard port (48898 — the
+  official route schema carries no per-route port), announces itself with a
+  router hello (command 0x1005, a Go extension; official stacks ignore it)
+  and adopts the connection as a remote route.
+* **Inbound**: a peer that announces itself with a hello for a *configured*
+  NetId is adopted as a remote route; unconfigured NetIds are refused. When
+  both sides dial each other, the first connection wins and the other one
+  closes — the two routers converge on a single link.
+* **Reconnection**: a dropped route is re-dialed automatically (exponential
+  backoff, capped at 30 s); TCP keepalive detects half-open links.
+
+The official router identifies remote-router connections by source address
+and never sends a hello (verified against TcpRouter 7.0.453); it ignores our
+hello frames like any unknown-but-valid reserved flag. A link to an official
+router therefore works over our outbound dial, provided the official side
+has the route configured. The wire details are in
+[specs/README.md](../specs/README.md) §3.4.
+
+Remote links carry plain AMS traffic — the channel itself is not protected;
+see [Secure remote connections](#secure-remote-connections-planned) below.
+
 ## Programmatic use
 
 ```go

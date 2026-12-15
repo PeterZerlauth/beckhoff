@@ -1,6 +1,7 @@
 package router
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,11 +30,21 @@ type Router struct {
 	remotes map[ams.NetId]*Client // remote routers, by NetId only
 	clients map[*Client]struct{}
 
+	// remoteCfg maps the NetIds of configured TCP_IP remote connections;
+	// inbound router hellos are adopted only for these NetIds. Written once
+	// in start, read-only afterwards.
+	remoteCfg map[ams.NetId]RemoteConnection
+
 	listener net.Listener
 	log      *slog.Logger
 
 	stop chan struct{}
 	once sync.Once
+
+	// remoteWg tracks the connectRemote goroutines started in start; Stop
+	// waits for them so a caller can observe a quiesced router (and tests
+	// can restore package-level seams without racing a live goroutine).
+	remoteWg sync.WaitGroup
 }
 
 func NewRouter() *Router {
@@ -53,7 +64,12 @@ func (r *Router) Start() error {
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
+	return r.start(cfg)
+}
 
+// start brings up the listeners and the remote connections from cfg. Start
+// reads settings.json and delegates here; tests build a Config directly.
+func (r *Router) start(cfg *Config) error {
 	netid, err := ams.ParseNetId(cfg.AmsRouter.NetId)
 	if err != nil {
 		return fmt.Errorf("failed to init router: %w", err)
@@ -86,8 +102,27 @@ func (r *Router) Start() error {
 	r.listener = ln
 	r.log.Info("ADS Router started", "address", ln.Addr().String())
 
+	// remoteCfg is the trust anchor for inbound router hellos: only
+	// configured remote NetIds may adopt a route. Invalid NetIds are
+	// skipped here; connectRemote reports them.
+	r.remoteCfg = make(map[ams.NetId]RemoteConnection, len(cfg.AmsRouter.RemoteConnections))
 	for _, rc := range cfg.AmsRouter.RemoteConnections {
-		go r.connectRemote(rc)
+		if rc.Type != "TCP_IP" {
+			continue
+		}
+		id, err := ams.ParseNetId(rc.NetId)
+		if err != nil {
+			continue
+		}
+		r.remoteCfg[id] = rc
+	}
+
+	for _, rc := range cfg.AmsRouter.RemoteConnections {
+		r.remoteWg.Add(1)
+		go func() {
+			defer r.remoteWg.Done()
+			r.connectRemote(rc)
+		}()
 	}
 
 	go r.acceptLoop()
@@ -109,6 +144,10 @@ func (r *Router) Stop() {
 		if r.listener != nil {
 			_ = r.listener.Close()
 		}
+
+		// Wait for the remote-connection loops to observe the closed stop
+		// channel and exit, so the router is quiesced when Stop returns.
+		r.remoteWg.Wait()
 	})
 }
 
@@ -133,6 +172,8 @@ func (r *Router) acceptLoop() {
 			r.log.Error("Accept error", "error", err)
 			return
 		}
+
+		setKeepAlive(conn)
 
 		client := NewClient(conn, r)
 
@@ -278,49 +319,118 @@ var forwardTimeout = 5 * time.Second
 
 /* ===================== REMOTE CONNECTION ===================== */
 
+// Remote-connection timing knobs; variables so tests can shorten them.
+var (
+	initialRemoteBackoff = time.Second
+	maxRemoteBackoff     = 30 * time.Second
+	remoteHealthInterval = 5 * time.Second
+
+	// remoteDialTimeout bounds a single outbound dial so a peer that
+	// accepts slowly (or a black-holed address) cannot hold up Stop, which
+	// waits for the remote-connection loops.
+	remoteDialTimeout = 10 * time.Second
+)
+
 // remoteRouterAddress returns the endpoint connectRemote dials for a remote
 // router. A package-level variable so tests can point it at a local listener.
 var remoteRouterAddress = func(rc RemoteConnection) string {
 	return net.JoinHostPort(rc.Address, strconv.Itoa(ams.RouterTcpPort))
 }
 
+// connectRemote maintains one remote route: it dials the peer, adopts the
+// connection (first one wins) and announces itself with a router hello.
+// Failed dials retry with exponential backoff; when a live route drops, the
+// next round dials again.
 func (r *Router) connectRemote(rc RemoteConnection) {
 	if rc.Type != "TCP_IP" {
-		return
-	}
-
-	select {
-	case <-r.stop:
-		return
-	default:
-	}
-
-	addr := remoteRouterAddress(rc)
-
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		r.log.Warn("Remote connect failed",
-			"name", rc.Name,
-			"netid", rc.NetId,
-			"address", rc.Address,
-		)
 		return
 	}
 
 	netid, err := ams.ParseNetId(rc.NetId)
 	if err != nil {
 		r.log.Warn("Invalid NetID", "netid", rc.NetId)
-		_ = conn.Close()
 		return
 	}
 
+	backoff := initialRemoteBackoff
+	for {
+		select {
+		case <-r.stop:
+			return
+		default:
+		}
+
+		// A live route (dialed or dialed-in) is watched instead of
+		// re-dialed; when it drops, the next round dials again.
+		if r.remoteAlive(netid) {
+			select {
+			case <-r.stop:
+				return
+			case <-time.After(remoteHealthInterval):
+			}
+			backoff = initialRemoteBackoff
+			continue
+		}
+
+		if err := r.dialRemote(rc, netid); err != nil {
+			r.log.Warn("Remote connect failed",
+				"name", rc.Name,
+				"netid", rc.NetId,
+				"address", rc.Address,
+				"error", err,
+			)
+			select {
+			case <-r.stop:
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < maxRemoteBackoff {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = initialRemoteBackoff
+	}
+}
+
+// dialRemote performs one outbound dial of a remote route: connect, adopt
+// the connection (first one wins) and announce ourselves with a router
+// hello. Official routers never send hellos — they identify remote
+// connections by source address — and ignore unknown-but-valid frames like
+// this one (specs/README.md §3).
+func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
+	addr := remoteRouterAddress(rc)
+
+	conn, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
+	if err != nil {
+		return err
+	}
+	setKeepAlive(conn)
+
 	client := NewClient(conn, r)
 	client.netId = netid
+	if !r.adoptRemote(netid, client) {
+		// A route for this NetId is already live (e.g. the peer dialed
+		// in); this dial is redundant.
+		_ = conn.Close()
+		return nil
+	}
 
 	r.mu.Lock()
 	r.clients[client] = struct{}{}
-	r.remotes[netid] = client
 	r.mu.Unlock()
+
+	// The hello announces the sender's own NetId; the peer adopts the
+	// link under that NetId.
+	frame := make([]byte, ams.TcpHeaderSize+ams.RouterHelloSize)
+	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdRouterHello)
+	binary.LittleEndian.PutUint32(frame[2:6], ams.RouterHelloSize)
+	copy(frame[ams.TcpHeaderSize:], ams.BuildRouterHello(r.localNetId))
+	if err := client.Send(frame); err != nil {
+		r.RemoveClient(client)
+		_ = conn.Close()
+		return err
+	}
 
 	r.log.Info("Connected remote",
 		"name", rc.Name,
@@ -328,4 +438,45 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 	)
 
 	go client.RunWithoutRegister()
+	return nil
+}
+
+// configuredRemote returns the remote-connection config for netid and
+// whether that NetId is a configured remote. remoteCfg is written once in
+// start, so reads need no lock.
+func (r *Router) configuredRemote(netid ams.NetId) (RemoteConnection, bool) {
+	rc, ok := r.remoteCfg[netid]
+	return rc, ok
+}
+
+// adoptRemote registers a router-link client for netid. The first
+// connection for a NetId wins; later ones are rejected, so two routers
+// that dial each other converge on a single link.
+func (r *Router) adoptRemote(netid ams.NetId, c *Client) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.remotes[netid]; exists {
+		return false
+	}
+	r.remotes[netid] = c
+	return true
+}
+
+// remoteAlive reports whether a route for netid is currently adopted.
+func (r *Router) remoteAlive(netid ams.NetId) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.remotes[netid]
+	return ok
+}
+
+// setKeepAlive enables TCP keepalive with a 30-second period so half-open
+// connections (a peer that vanished without a FIN, e.g. behind NAT) are
+// detected: the read loop then fails, the route is cleaned up and the
+// remote-connection loop dials again.
+func setKeepAlive(conn net.Conn) {
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetKeepAlive(true)
+		_ = tcp.SetKeepAlivePeriod(30 * time.Second)
+	}
 }

@@ -2,12 +2,10 @@
 
 Undocumented, de facto details of the Beckhoff AMS/ADS protocol, gathered
 while building this stack and checked against the official stack through
-cross-stack testing.
-Each note says what the Go stack does about it.
+cross-stack testing. Each note says what the Go stack does about it.
 
-Sources are marked: **[live]** (cross-stack tests in
-`interop/` or `integration/`), **[bench]** (benchmark runs documented in the
-root README).
+Sources are marked: **[live]** (cross-stack tests in `interop/` or
+`integration/`), **[bench]** (benchmark runs documented in the root README).
 
 ## 1. AMS/TCP framing
 
@@ -29,6 +27,7 @@ Commands in use:
 | `0x1002` | Get local NetId |
 | `0x1003` | Get runtime type |
 | `0x1004` | **Go extension**: peer-closed note (see §3.3) |
+| `0x1005` | **Go extension**: router hello (see §3.4) |
 
 ### AMS header — 32 bytes
 
@@ -60,14 +59,13 @@ Field order verified by cross-stack interop **[live]**.
 
 ### The reserved router command space (0x1000–0x100F)
 
-The official stack accepts flags `0x0000–0x0001` and
-`0x1000–0x100F`; everything else is a protocol error. Within
-the reserved range, `0x1000–0x1003` are assigned (PortConnect, Router
-Notification, GetLocalId, GetRuntimeType). **Unknown-but-valid flags are
-consumed frame-by-frame (exactly `cbSize` bytes) and ignored** — the official
-receive loop's designed fallback. This is the safe channel
-for Go extensions: `0x1004` carries the peer-closed note without breaking
-official stacks.
+The official stack accepts flags `0x0000–0x0001` and `0x1000–0x100F`;
+everything else is a protocol error. Within the reserved range,
+`0x1000–0x1003` are assigned (PortConnect, Router Notification, GetLocalId,
+GetRuntimeType). **Unknown-but-valid flags are consumed frame-by-frame
+(exactly `cbSize` bytes) and ignored** — the official receive loop's
+fallback. This is the safe channel for Go extensions: `0x1004` carries the
+peer-closed note without breaking official stacks.
 
 ### Official receive-loop failure modes
 
@@ -97,22 +95,21 @@ NetId; devices are told apart by AMS port only.
 
 ### GetLocalId (0x1002) **[live]**
 
-Official clients use `GetLocalId` to discover the router's
-local NetId before registering. The Go router answers it; without it, official
+Official clients use `GetLocalId` to discover the router's local NetId
+before registering. The Go router answers it; without it, official
 clients cannot learn the NetId to use in their PortConnect.
 
 ### GetRuntimeType (0x1003)
 
-Last assigned command in the reserved space. Payload not
-reproduced here; the Go router does not implement it.
+Last assigned command in the reserved space. Payload not reproduced here;
+the Go router does not implement it.
 
 ## 3. Router notes
 
 ### 3.1 Command 0x1001 (Router Notification)
 
-The official router's note format is **not publicly documented**. What is
-known from the C# stack: a 0x1001 frame's body is parsed as
-a **fixed 4-byte state**. A longer payload on 0x1001
+The official router's note format is **not publicly documented**: a 0x1001
+frame's body is parsed as a **fixed 4-byte state**. A longer payload on 0x1001
 desynchronises the official frame stream — the next bytes are parsed as a
 garbage TcpHeader, which (per §1) closes the connection.
 
@@ -130,6 +127,26 @@ local endpoint that client had forwarded packets to: frame
 notifications and fire `Server.OnClientDisconnect`. Official routers never
 send notes like this; official stacks consume-and-ignore 0x1004; Go clients
 drop note frames. Verified end-to-end in `interop/` scenario 1b **[live]**.
+
+### 3.4 Router hello (Go extension)
+
+Router-to-router links are announced with a hello:
+`[cmd 0x1005][len=6][NetId 6]` (see `ams.BuildRouterHello`). The dialing
+router sends it right after connecting; the peer adopts the connection as a
+remote route — but only for a NetId that is a configured `RemoteConnection`
+(gate), and only if no route for that NetId exists yet (**first wins**: two
+routers that dial each other converge on one link, the loser closes). The
+connection then carries plain AMS frames in both directions.
+
+The official stack identifies remote-router connections **by source address**
+instead — no handshake at all: an inbound connection is matched against the
+configured routes' IP addresses, and the dialing side just connects. Official
+stacks consume-and-ignore 0x1005 like any unknown-but-valid reserved flag, so
+a Go hello never desynchronises them; the hello is the Go-stack answer for
+links where the source address is not the trust anchor (NAT, multi-homing).
+
+A dropped route is re-dialed automatically (exponential backoff, capped);
+TCP keepalive detects half-open links.
 
 ## 4. Device notifications
 
@@ -159,10 +176,9 @@ Trans modes: `0` no-trans, `3` server-cycle, `4` server-on-change
   registered address).
 - **By symbol handle**: `ADSIGRP_SYM_VALBYHND (0xF005)` with the variable
   handle as index offset — the flow the official client uses for path-based
-  notifications. The official client resolves the symbol
-  path to a handle first (`CreateVariableHandle`), then registers on 0xF005;
-  on error `0x0711` (DeviceSymbolVersionInvalid) it resurrects the handle and
-  retries once.
+  notifications. The official client resolves the symbol path to a handle
+  first (`CreateVariableHandle`), then registers on 0xF005; on error `0x0711`
+  (DeviceSymbolVersionInvalid) it resurrects the handle and retries once.
 
 ### Push format — command 0x0008 (server → client)
 
@@ -386,6 +402,8 @@ Summary of everything in this document that is **not** official protocol:
 | Feature | Where | Official behaviour |
 |---|---|---|
 | Peer-closed note on 0x1004 | `router`, `ams`, `server` | unknown-but-valid flags consumed and ignored |
+| Router hello on 0x1005 | `router`, `ams` | remote routers identified by source address, no handshake |
+| Route re-dial with backoff + keepalive | `router` | n/a |
 | Symbol download (0xF00A) | `server`, `client` | no official download API |
 | Name → handle cache | `client` | official client re-resolves per call |
 | Dynamic port range 32768–65534 | `router` | same convention, range is this stack's choice |

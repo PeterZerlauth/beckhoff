@@ -722,18 +722,26 @@ func TestConnectRemoteDialFailure(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 	r := NewRouter()
 
-	// Point the dial at a closed port: the connection attempt fails and is
-	// logged, without registering a remote or panicking.
+	// Point the dial at a closed port: the single dial attempt fails and is
+	// logged, without registering a remote or panicking. (The retry loop
+	// around it is covered by TestConnectRemoteRetriesOnFailure.)
 	old := remoteRouterAddress
 	remoteRouterAddress = func(rc RemoteConnection) string { return "127.0.0.1:1" }
 	defer func() { remoteRouterAddress = old }()
 
-	r.connectRemote(RemoteConnection{
+	netid, err := ams.ParseNetId("192.168.1.21.1.1")
+	if err != nil {
+		t.Fatalf("parse netid: %v", err)
+	}
+	rc := RemoteConnection{
 		Name:    "remote",
 		Address: "127.0.0.1",
 		NetId:   "192.168.1.21.1.1",
 		Type:    "TCP_IP",
-	})
+	}
+	if err := r.dialRemote(rc, netid); err == nil {
+		t.Error("dialRemote to a closed port should fail")
+	}
 
 	r.mu.RLock()
 	n := len(r.remotes)

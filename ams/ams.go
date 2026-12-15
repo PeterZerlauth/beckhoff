@@ -63,6 +63,37 @@ func ParseRouterNotePeerClosed(payload []byte) (netId NetId, port uint16, ok boo
 	return netId, binary.LittleEndian.Uint16(payload[8:10]), true
 }
 
+// Router hello: the Go-stack identity announcement for router-to-router
+// links. A router that dials a peer sends the hello carrying its own AMS
+// NetId; the peer adopts the connection as a remote route. Official routers
+// identify remote connections by source address instead and never send a
+// hello; like the other notes it sits in the reserved router space
+// (0x1000-0x100F) that official stacks consume and ignore (specs/README.md
+// §3).
+const (
+	AmsTcpCmdRouterHello uint16 = 0x1005
+
+	// RouterHelloSize is the payload size of a hello: AMS NetId (6).
+	RouterHelloSize = 6
+)
+
+// BuildRouterHello builds a router-hello payload announcing netId.
+func BuildRouterHello(netId NetId) []byte {
+	payload := make([]byte, RouterHelloSize)
+	copy(payload, netId[:])
+	return payload
+}
+
+// ParseRouterHello decodes a router-hello payload. ok is false when the
+// payload is too short.
+func ParseRouterHello(payload []byte) (netId NetId, ok bool) {
+	if len(payload) < RouterHelloSize {
+		return NetId{}, false
+	}
+	copy(netId[:], payload[:RouterHelloSize])
+	return netId, true
+}
+
 // AMS header state flags: bit 2 marks an ADS command; bit 0 tells a
 // response from a request.
 const (

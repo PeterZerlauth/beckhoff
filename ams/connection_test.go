@@ -121,6 +121,28 @@ func TestRouterNotePeerClosedCodec(t *testing.T) {
 	}
 }
 
+// TestRouterHelloCodec covers the router-hello payload: round trip and short
+// payload rejected.
+func TestRouterHelloCodec(t *testing.T) {
+	netId := NetId{10, 0, 0, 2, 1, 1}
+	payload := BuildRouterHello(netId)
+	if len(payload) != RouterHelloSize {
+		t.Fatalf("payload = %d bytes, want %d", len(payload), RouterHelloSize)
+	}
+
+	gotNetId, ok := ParseRouterHello(payload)
+	if !ok {
+		t.Fatal("ParseRouterHello rejected its own payload")
+	}
+	if gotNetId != netId {
+		t.Errorf("parsed %v, want %v", gotNetId, netId)
+	}
+
+	if _, ok := ParseRouterHello(payload[:RouterHelloSize-1]); ok {
+		t.Error("ParseRouterHello accepted a short payload")
+	}
+}
+
 // TestLoopRouterNote checks that a router note frame goes to the note
 // handler and not to the packet handler, and is dropped without a note
 // handler.

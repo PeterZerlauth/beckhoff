@@ -234,27 +234,19 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 		remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
 		t.Cleanup(func() { remoteRouterAddress = orig })
 
-		r.connectRemote(RemoteConnection{
-			Name: "remote", Address: "127.0.0.1",
-			NetId: "10.0.0.2.1.1", Type: "TCP_IP",
-		})
-
-		// The remote must be registered under its NetId.
+		// dialRemote performs one synchronous dial: connect, adopt the
+		// route under the remote NetId and announce the link.
 		remoteNetId, err := ams.ParseNetId("10.0.0.2.1.1")
 		if err != nil {
 			t.Fatalf("parse netid: %v", err)
 		}
-		var fakeConn net.Conn
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			r.mu.RLock()
-			_, ok := r.remotes[remoteNetId]
-			r.mu.RUnlock()
-			if ok {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
+		if err := r.dialRemote(RemoteConnection{
+			Name: "remote", Address: "127.0.0.1",
+			NetId: "10.0.0.2.1.1", Type: "TCP_IP",
+		}, remoteNetId); err != nil {
+			t.Fatalf("dialRemote: %v", err)
 		}
+
 		r.mu.RLock()
 		_, ok := r.remotes[remoteNetId]
 		r.mu.RUnlock()
@@ -262,6 +254,7 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 			t.Fatal("remote router not registered")
 		}
 
+		var fakeConn net.Conn
 		select {
 		case fakeConn = <-accepted:
 		case <-time.After(2 * time.Second):
@@ -304,7 +297,7 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("InvalidNetIdClosesConn", func(t *testing.T) {
+	t.Run("InvalidNetIdNeverDials", func(t *testing.T) {
 		r := NewRouter()
 		t.Cleanup(r.Stop)
 
@@ -326,8 +319,8 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 		remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
 		t.Cleanup(func() { remoteRouterAddress = orig })
 
-		// Dial succeeds but the NetId is invalid: connectRemote must close
-		// the connection and register nothing.
+		// The NetId is invalid: connectRemote reports it and returns
+		// without entering the dial loop, so nothing is registered or dialed.
 		r.connectRemote(RemoteConnection{
 			Name: "remote", Address: "127.0.0.1",
 			NetId: "bogus", Type: "TCP_IP",
@@ -342,14 +335,10 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 
 		select {
 		case c := <-accepted:
-			// The connection was dialed then closed by connectRemote.
-			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-			if _, err := io.ReadFull(c, make([]byte, 1)); err == nil {
-				t.Error("expected closed connection, got data")
-			}
+			t.Error("connectRemote dialed with an invalid NetId")
 			_ = c.Close()
-		case <-time.After(2 * time.Second):
-			t.Fatal("fake remote did not accept a connection")
+		case <-time.After(200 * time.Millisecond):
+			// No dial: the NetId is rejected before connecting.
 		}
 	})
 }
