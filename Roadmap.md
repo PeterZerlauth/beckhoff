@@ -25,20 +25,26 @@ _No items recorded yet._
 
 <!-- Put accepted work that should follow the current priorities here. -->
 
-- **Status:** Todo
+- `Todo`
     All integrateion tests against c++ https://github.com/beckhoff/ads
     and c# aganinst https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads, do that also for the benchmarks
   
-- **Status:** Todo
+- `Todo`
     Improve the code for perfomance, i have seen some major errors in the buffer.go,
     i want 1mb preallocated in and array, if the packages are bigger or 1mb is not enough use the allocation.
   
-- **Status:** Todo
+- `Todo`
     investigate and verify the specifications/README.md use https://infosys.beckhoff.com/english.php?content=../content/1033/tcadscommon/12439470475.html&id=
     and https://github.com/beckhoff/ads and https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads
 
-- **Status:** Todo
+- `Todo`
     improve the unit testing
+
+  - `Todo`
+    improve performance
+
+  - `Todo`
+    check the beckoff docs what is acutaly missing
   
 
     
