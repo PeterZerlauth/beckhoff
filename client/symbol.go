@@ -141,12 +141,12 @@ func staleHandleErr(err error) bool {
 	return false
 }
 
-// cachedSymbolHandle resolves name to a symbol handle, serving from symCache
+// cachedSymbolHandle resolves name to a symbol handle, serving from symbolCache
 // on a hit and caching the HNDBYNAME resolution otherwise.
 func (c *Client) cachedSymbolHandle(name string) (uint32, error) {
-	c.symCacheMu.Lock()
-	h, ok := c.symCache[name]
-	c.symCacheMu.Unlock()
+	c.symbolCacheMu.Lock()
+	h, ok := c.symbolCache[name]
+	c.symbolCacheMu.Unlock()
 	if ok {
 		return h, nil
 	}
@@ -159,15 +159,15 @@ func (c *Client) cachedSymbolHandle(name string) (uint32, error) {
 }
 
 func (c *Client) cacheSymbolHandle(name string, handle uint32) {
-	c.symCacheMu.Lock()
-	c.symCache[name] = handle
-	c.symCacheMu.Unlock()
+	c.symbolCacheMu.Lock()
+	c.symbolCache[name] = handle
+	c.symbolCacheMu.Unlock()
 }
 
 func (c *Client) evictSymbolHandle(name string) {
-	c.symCacheMu.Lock()
-	delete(c.symCache, name)
-	c.symCacheMu.Unlock()
+	c.symbolCacheMu.Lock()
+	delete(c.symbolCache, name)
+	c.symbolCacheMu.Unlock()
 }
 
 // byName runs op against the symbol handle cached for name. When the server
@@ -429,11 +429,11 @@ func (c *Client) UploadSymbols() ([]SymbolInfo, error) {
 		blob = append(blob, buf...)
 	}
 
-	syms, err := symbol.ParseEntries(blob)
+	symbols, err := symbol.ParseEntries(blob)
 	if err != nil {
 		return nil, fmt.Errorf("ads %s: %w", op, err)
 	}
-	return syms, nil
+	return symbols, nil
 }
 
 // DownloadSymbols pushes a symbol table to the server with
@@ -445,8 +445,8 @@ func (c *Client) UploadSymbols() ([]SymbolInfo, error) {
 // symbol.BuildDownloadPayload), so this works between Go servers rather than
 // with TwinCAT tooling. The whole table travels in one Write; a table
 // larger than a single ADS packet is rejected.
-func (c *Client) DownloadSymbols(syms []SymbolInfo) error {
-	return c.Write(ads.IgrpSymDownload, 0, symbol.BuildDownloadPayload(syms))
+func (c *Client) DownloadSymbols(symbols []SymbolInfo) error {
+	return c.Write(ads.IgrpSymDownload, 0, symbol.BuildDownloadPayload(symbols))
 }
 
 /* ===================== CACHED SYMBOLS ===================== */
@@ -455,7 +455,8 @@ func (c *Client) DownloadSymbols(syms []SymbolInfo) error {
 // Resolve it once with Client.NewSymbol and reuse it for repeated access:
 // the handle is acquired on first use and cached, so every operation after
 // the first costs a single round trip. Release the symbol when done to free
-// the server-side handle.
+// the server-side handle. When the server drops the cached handle (e.g. a
+// link loss followed by Resurrect), the next operation re-acquires it.
 type Symbol struct {
 	c      *Client
 	info   SymbolInfo
@@ -482,20 +483,12 @@ func (s *Symbol) Info() SymbolInfo {
 
 // Read reads the symbol's value into buf using the cached handle.
 func (s *Symbol) Read(buf []byte) error {
-	h, err := s.cachedHandle()
-	if err != nil {
-		return err
-	}
-	return s.c.ReadByHandle(h, buf)
+	return s.doWithHandle(func(h uint32) error { return s.c.ReadByHandle(h, buf) })
 }
 
 // Write writes data to the symbol using the cached handle.
 func (s *Symbol) Write(data []byte) error {
-	h, err := s.cachedHandle()
-	if err != nil {
-		return err
-	}
-	return s.c.WriteByHandle(h, data)
+	return s.doWithHandle(func(h uint32) error { return s.c.WriteByHandle(h, data) })
 }
 
 // WriteString writes a Go string to the symbol, encoded according to its
@@ -511,11 +504,9 @@ func (s *Symbol) WriteString(str string) error {
 // ReadWrite writes data to the symbol and reads the response back into
 // readBuf, using the cached handle.
 func (s *Symbol) ReadWrite(readBuf, writeData []byte) error {
-	h, err := s.cachedHandle()
-	if err != nil {
-		return err
-	}
-	return s.c.ReadWriteByHandle(h, readBuf, writeData)
+	return s.doWithHandle(func(h uint32) error {
+		return s.c.ReadWriteByHandle(h, readBuf, writeData)
+	})
 }
 
 // Value reads the symbol's value and marshals it like Client.ReadValue.
@@ -559,6 +550,36 @@ func (s *Symbol) cachedHandle() (uint32, error) {
 	return h, nil
 }
 
+// invalidateHandle drops the cached value handle; the next operation
+// re-acquires it.
+func (s *Symbol) invalidateHandle() {
+	s.mu.Lock()
+	s.handle = 0
+	s.mu.Unlock()
+}
+
+// doWithHandle runs op against the symbol's cached handle, acquiring it on
+// first use. A stale-handle rejection (the server dropped the handle, e.g.
+// a Resurrect re-created it) drops the cache, re-acquires and retries once.
+func (s *Symbol) doWithHandle(op func(handle uint32) error) error {
+	h, err := s.cachedHandle()
+	if err != nil {
+		return err
+	}
+	err = op(h)
+	if err == nil || !staleHandleErr(err) {
+		return err
+	}
+	s.invalidateHandle()
+	if h, err = s.cachedHandle(); err != nil {
+		return err
+	}
+	if err = op(h); err != nil && staleHandleErr(err) {
+		s.invalidateHandle()
+	}
+	return err
+}
+
 // AddDeviceNotificationByName registers a device notification for a named
 // symbol. The name is resolved to a symbol handle and the notification is
 // registered on ADSIGRP_SYM_VALBYHND with that handle — official servers
@@ -572,19 +593,22 @@ func (c *Client) AddDeviceNotificationByName(name string, mode ads.AdsTransMode,
 	if info.Size == 0 {
 		return 0, errors.New("ads client: add device notification: zero length")
 	}
-	symHandle, err := c.SymbolHandleByName(name)
+	symbolHandle, err := c.SymbolHandleByName(name)
 	if err != nil {
 		return 0, err
 	}
-	h, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, symHandle, info.Size, mode, maxDelay, cycleTime, handler)
+	h, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, symbolHandle, info.Size, mode, maxDelay, cycleTime, handler)
 	if err != nil {
 		// The subscription did not take: release the symbol handle.
-		_ = c.ReleaseSymbolHandle(symHandle)
+		_ = c.ReleaseSymbolHandle(symbolHandle)
 		return 0, err
 	}
 
 	c.notifMu.Lock()
-	c.notifSyms[h] = symHandle
+	c.notifSymbols[h] = symbolHandle
+	if rec, ok := c.notifs[h]; ok {
+		rec.symbolName = name // Resurrect re-resolves the handle by this name
+	}
 	c.notifMu.Unlock()
 	return h, nil
 }
@@ -609,24 +633,24 @@ func (c *Client) RegisterSymbolVersionChanged(handler NotificationHandler) (uint
 // length 1. If any registration fails, everything registered so far is
 // rolled back.
 func (c *Client) SubscribeAll(mode ads.AdsTransMode, maxDelay, cycleTime time.Duration, handler NotificationHandler) ([]uint32, error) {
-	syms, err := c.UploadSymbols()
+	symbols, err := c.UploadSymbols()
 	if err != nil {
 		return nil, err
 	}
 
-	handles := make([]uint32, 0, len(syms))
-	for _, sym := range syms {
+	handles := make([]uint32, 0, len(symbols))
+	for _, symbol := range symbols {
 		// RPC method entries: the server does not support notifications
 		// on them.
-		if sym.DataType == ads.DtBigType && sym.IndexGroup == 0 && sym.IndexOffset == 0 {
+		if symbol.DataType == ads.DtBigType && symbol.IndexGroup == 0 && symbol.IndexOffset == 0 {
 			continue
 		}
 
-		size := sym.Size
+		size := symbol.Size
 		if size == 0 {
 			size = 1 // bit symbols: one byte is the smallest meaningful sample
 		}
-		h, err := c.AddDeviceNotification(sym.IndexGroup, sym.IndexOffset, size,
+		h, err := c.AddDeviceNotification(symbol.IndexGroup, symbol.IndexOffset, size,
 			mode, maxDelay, cycleTime, handler)
 		if err != nil {
 			// Roll back: a partial subscription set is more confusing

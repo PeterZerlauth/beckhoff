@@ -85,20 +85,21 @@ type Client struct {
 	inflightMu sync.Mutex
 	inflight   *inflightRequest
 
-	// notifMu guards the notification handlers, keyed by the server-assigned
-	// handle, and the symbol handles held by by-name subscriptions
-	// (notification handle -> symbol handle): official servers tear
-	// handle-based notifications down when the symbol handle goes away.
-	notifMu   sync.Mutex
-	notifs    map[uint32]NotificationHandler
-	notifSyms map[uint32]uint32
+	// notifMu guards the notification registrations, keyed by the
+	// server-assigned handle, and the symbol handles held by by-name
+	// subscriptions (notification handle -> symbol handle): official servers
+	// tear handle-based notifications down when the symbol handle goes away.
+	// The registration records outlive Close so Resurrect can re-apply them.
+	notifMu      sync.Mutex
+	notifs       map[uint32]*notification
+	notifSymbols map[uint32]uint32
 
-	// symCacheMu guards the symbol-name to symbol-handle cache the by-name
+	// symbolCacheMu guards the symbol-name to symbol-handle cache the by-name
 	// operations use to skip the HNDBYNAME round trip. Entries go stale when
 	// the server's symbol table changes; the operations re-resolve and retry
 	// once when the server rejects a cached handle.
-	symCacheMu sync.Mutex
-	symCache   map[string]uint32
+	symbolCacheMu sync.Mutex
+	symbolCache   map[string]uint32
 }
 
 // inflightRequest describes the request currently awaiting its response.
@@ -113,6 +114,29 @@ type inflightRequest struct {
 type responseResult struct {
 	body []byte
 	err  error
+}
+
+// notification is one active device-notification registration: the handler
+// plus the parameters it was registered with. Resurrect re-applies the
+// records after a link loss, when the server has dropped the subscriptions
+// and assigns fresh handles.
+type notification struct {
+	handler     NotificationHandler
+	indexGroup  uint32
+	indexOffset uint32
+	length      uint32
+	mode        ads.AdsTransMode
+	maxDelay    time.Duration
+	cycleTime   time.Duration
+
+	// old is the server-assigned handle before a Resurrect; reRegister uses
+	// it to build the old-to-new handle mapping.
+	old uint32
+
+	// symbolName is set for value registrations on a named symbol (see
+	// AddDeviceNotificationByName): Resurrect re-resolves the symbol handle
+	// by name instead of reusing the dead index offset.
+	symbolName string
 }
 
 // NotificationHandler is invoked whenever the server pushes a device
@@ -140,11 +164,11 @@ type DeviceNotification struct {
 // NewClient creates a new, not yet connected ADS client.
 func NewClient() *Client {
 	return &Client{
-		localNetId: ams.NetId{127, 0, 0, 1, 1, 1},
-		timeout:    defaultTimeout,
-		notifs:     make(map[uint32]NotificationHandler),
-		notifSyms:  make(map[uint32]uint32),
-		symCache:   make(map[string]uint32),
+		localNetId:   ams.NetId{127, 0, 0, 1, 1, 1},
+		timeout:      defaultTimeout,
+		notifs:       make(map[uint32]*notification),
+		notifSymbols: make(map[uint32]uint32),
+		symbolCache:  make(map[string]uint32),
 	}
 }
 
@@ -273,10 +297,12 @@ func (c *Client) Close() error {
 	err := conn.Close()
 
 	// The server drops the notifications when this client's route
-	// disappears; no samples can arrive anymore.
+	// disappears, and no samples can arrive without a connection. The
+	// registration records themselves survive so Resurrect can re-apply
+	// them after a reconnect; the symbol handles held by by-name
+	// subscriptions died with the route and are dropped.
 	c.notifMu.Lock()
-	c.notifs = make(map[uint32]NotificationHandler)
-	c.notifSyms = make(map[uint32]uint32)
+	c.notifSymbols = make(map[uint32]uint32)
 	c.notifMu.Unlock()
 
 	return err
@@ -292,6 +318,112 @@ func (c *Client) sendPortClose(conn net.Conn) {
 
 	_ = conn.SetWriteDeadline(time.Now().Add(c.timeout))
 	_, _ = conn.Write(req[:])
+}
+
+// markDisconnected drops conn as the client's connection when the reader
+// loop dies on it (link loss): IsConnected then reports false and
+// ConnectAddress/Resurrect can establish a fresh connection. A connection
+// that was already replaced (a newer Connect) is left alone.
+func (c *Client) markDisconnected(conn net.Conn) {
+	c.mu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+	}
+	c.mu.Unlock()
+}
+
+// Resurrect re-establishes the connection after a link loss and re-applies
+// every active notification registration. Servers drop notifications when a
+// route disappears, so the old server-assigned handles are invalid:
+// Resurrect re-registers each subscription and returns the mapping from old
+// to new handles — pass the new ones to DeleteDeviceNotification.
+//
+// If the client is disconnected, Resurrect re-dials the address of the last
+// successful Connect. Symbol-handle caches are dropped; by-name operations
+// re-resolve on next use. Calling Resurrect on a healthy connection
+// re-registers the subscriptions a second time — it is meant for recovery
+// after a link loss or a server restart, not as a refresh.
+//
+// Every registration is re-applied even if one fails; the first error is
+// returned after the attempt, and the successfully re-registered handles are
+// in the mapping.
+func (c *Client) Resurrect() (map[uint32]uint32, error) {
+	c.mu.Lock()
+	connected := c.conn != nil
+	addr := c.addr
+	c.mu.Unlock()
+
+	if !connected {
+		if addr == (ams.Address{}) {
+			return nil, errors.New("ads client: resurrect: not connected and no address to reconnect to")
+		}
+		if err := c.ConnectAddress(addr); err != nil {
+			return nil, fmt.Errorf("ads client: resurrect: reconnect: %w", err)
+		}
+	}
+
+	// Snapshot the registrations (copies: a concurrent Resurrect must not
+	// observe half-updated records) and reset the live maps — the old
+	// handles are dead even if a re-registration fails.
+	c.notifMu.Lock()
+	regs := make([]*notification, 0, len(c.notifs))
+	for h, n := range c.notifs {
+		cp := *n
+		cp.old = h
+		regs = append(regs, &cp)
+	}
+	c.notifs = make(map[uint32]*notification)
+	c.notifSymbols = make(map[uint32]uint32)
+	c.notifMu.Unlock()
+
+	// Symbol handles died with the route; by-name operations re-resolve.
+	c.symbolCacheMu.Lock()
+	c.symbolCache = make(map[string]uint32)
+	c.symbolCacheMu.Unlock()
+
+	mapping := make(map[uint32]uint32, len(regs))
+	var firstErr error
+	for _, n := range regs {
+		newH, err := c.reRegister(n)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("ads resurrect: %w", err)
+			}
+			continue
+		}
+		mapping[n.old] = newH
+	}
+	return mapping, firstErr
+}
+
+// reRegister re-applies one recorded notification registration and returns
+// the fresh server-assigned handle.
+func (c *Client) reRegister(n *notification) (uint32, error) {
+	if n.symbolName == "" {
+		return c.AddDeviceNotification(n.indexGroup, n.indexOffset, n.length,
+			n.mode, n.maxDelay, n.cycleTime, n.handler)
+	}
+
+	// Value registrations re-resolve the symbol handle by name.
+	symbolHandle, err := c.SymbolHandleByName(n.symbolName)
+	if err != nil {
+		return 0, err
+	}
+	h, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, symbolHandle,
+		n.length, n.mode, n.maxDelay, n.cycleTime, n.handler)
+	if err != nil {
+		// The subscription did not take: release the symbol handle.
+		_ = c.ReleaseSymbolHandle(symbolHandle)
+		return 0, err
+	}
+
+	c.notifMu.Lock()
+	c.notifSymbols[h] = symbolHandle
+	if rec, ok := c.notifs[h]; ok {
+		rec.symbolName = n.symbolName // keep the name for a later Resurrect
+	}
+	c.notifMu.Unlock()
+	return h, nil
 }
 
 // IsConnected reports whether the client currently holds a router connection.
@@ -635,7 +767,15 @@ func (c *Client) AddDeviceNotification(indexGroup, indexOffset uint32, length ui
 	handle := binary.LittleEndian.Uint32(resp[4:8])
 
 	c.notifMu.Lock()
-	c.notifs[handle] = handler
+	c.notifs[handle] = &notification{
+		handler:     handler,
+		indexGroup:  indexGroup,
+		indexOffset: indexOffset,
+		length:      length,
+		mode:        mode,
+		maxDelay:    maxDelay,
+		cycleTime:   cycleTime,
+	}
 	c.notifMu.Unlock()
 
 	return handle, nil
@@ -659,15 +799,15 @@ func (c *Client) DeleteDeviceNotification(handle uint32) error {
 
 	c.notifMu.Lock()
 	delete(c.notifs, handle)
-	symHandle, heldSym := c.notifSyms[handle]
-	delete(c.notifSyms, handle)
+	symbolHandle, heldSymbol := c.notifSymbols[handle]
+	delete(c.notifSymbols, handle)
 	c.notifMu.Unlock()
 
-	if heldSym {
+	if heldSymbol {
 		// By-name subscriptions hold a symbol handle; release it now.
 		// Best effort: the deletion already succeeded, and the server
 		// drops the handle with the connection anyway.
-		_ = c.ReleaseSymbolHandle(symHandle)
+		_ = c.ReleaseSymbolHandle(symbolHandle)
 	}
 
 	return nil
@@ -704,13 +844,13 @@ func (c *Client) dispatchNotification(payload []byte) {
 // notification handle; unknown handles are dropped.
 func (c *Client) deliverNotification(handle uint32, filetime uint64, data []byte) {
 	c.notifMu.Lock()
-	handler := c.notifs[handle]
+	n := c.notifs[handle]
 	c.notifMu.Unlock()
 
-	if handler != nil {
+	if n != nil {
 		sample := make([]byte, len(data))
 		copy(sample, data)
-		handler(DeviceNotification{
+		n.handler(DeviceNotification{
 			Handle:    handle,
 			Timestamp: filetimeToTime(filetime),
 			Data:      sample,
@@ -832,8 +972,11 @@ var errTimeout = errors.New("timeout waiting for response")
 // readLoop reads frames from the router connection and demultiplexes them:
 // device notifications (command 0x0008) are dispatched to the registered
 // handlers, everything else completes the in-flight request. On connection
-// loss the in-flight request is failed so callers do not hang.
+// loss the in-flight request is failed so callers do not hang, and the
+// connection is marked dead so IsConnected reports false and Connect/
+// Resurrect can establish a fresh one.
 func (c *Client) readLoop(conn net.Conn) {
+	defer c.markDisconnected(conn)
 	defer c.failInflight(func(op string, err error) error {
 		return fmt.Errorf("ads %s: read: %w", op, err)
 	})

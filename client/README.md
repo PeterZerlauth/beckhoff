@@ -167,6 +167,28 @@ subscription collapses duplicate pushes. The server triggers the pushes via
 `SetState`/`SetDeviceState` or a `WriteControl` request. Wire format:
 [specs/README.md](../specs/README.md) §5.
 
+## Reconnection (Resurrect)
+
+Servers drop device notifications when a client's route disappears — after a
+link loss or a server restart the old notification handles are invalid.
+`Resurrect` re-establishes the connection (re-dialling the last address when
+the client is disconnected) and re-applies every active registration —
+device, by-name and state notifications:
+
+```go
+mapping, err := c.Resurrect()
+// mapping maps each old server-assigned notification handle to its fresh
+// one; pass the new handles to DeleteDeviceNotification.
+```
+
+Symbol-handle caches are dropped: by-name operations and cached `Symbol`
+handles re-resolve on next use — a cached handle the server rejects is
+re-acquired and the operation retried once. Every registration is re-applied
+even if one fails; the first error is returned after the attempt. Calling
+`Resurrect` on a healthy connection re-registers the subscriptions a second
+time — it is meant for recovery after a link loss or a server restart, not
+as a refresh.
+
 ## Named symbols
 
 When the server is a `SymbolicServer` (see the
@@ -178,12 +200,12 @@ When the server is a `SymbolicServer` (see the
 // flow (ADSIGRP_SYM_UPLOADINFO + ADSIGRP_SYM_UPLOAD) that TwinCAT XAE and
 // Get-TcSymbol use to browse a server.
 uploadInfo, err := c.SymbolUploadInfo() // symbol count, blob size
-syms, err := c.UploadSymbols()          // []SymbolInfo for every symbol
+symbols, err := c.UploadSymbols()          // []SymbolInfo for every symbol
 
 // Migrate a table into another server: upload it from one, download it
 // into the other (ADSIGRP_SYM_DOWNLOAD — a Go-stack convention, the upload
 // format mirrored back; same-name entries are replaced).
-err = c.DownloadSymbols(syms)
+err = c.DownloadSymbols(symbols)
 
 // Resolve metadata.
 info, err := c.SymbolInfoByName("MAIN.nCounter")
@@ -221,7 +243,7 @@ counter, err = client.ReadValueByNameAs[uint32](c, "MAIN.nCounter")
 // ReadValue): STRING -> raw bytes + NUL, WSTRING -> UTF-16LE + NUL code unit.
 err = c.WriteString(info, "hello")
 err = c.WriteStringByName("MAIN.sGreeting", "hello")
-err = sym.WriteString("hello") // cached-symbol variant
+err = symbol.WriteString("hello") // cached-symbol variant
 
 // Lower-level handle access, if you want to reuse a handle across calls.
 handle, err := c.SymbolHandleByName("MAIN.nCounter")
@@ -231,9 +253,9 @@ err = c.ReleaseSymbolHandle(handle)
 // Or let the client cache the handle for you: NewSymbol resolves the name
 // once, and every Read/Write/Value after the first costs a single round trip
 // instead of the three-round-trip handle flow.
-sym, err := c.NewSymbol("MAIN.nCounter")
-value, err = sym.Value()
-err = sym.Release() // free the server-side handle when done
+symbol, err := c.NewSymbol("MAIN.nCounter")
+value, err = symbol.Value()
+err = symbol.Release() // free the server-side handle when done
 
 // Register a notification by name.
 handle, err = c.AddDeviceNotificationByName("MAIN.nCounter",
@@ -319,16 +341,16 @@ one round trip instead of *k*.
 
 ```go
 // Resolve the symbols once (cached handles — see Named symbols).
-symA, err := c.NewSymbol("MAIN.nValue")
-symB, err := c.NewSymbol("MAIN.nCounter")
+symbolA, err := c.NewSymbol("MAIN.nValue")
+symbolB, err := c.NewSymbol("MAIN.nCounter")
 
-// Batch read: values[i] <-> syms[i]. A failed entry's slot is nil and its
+// Batch read: values[i] <-> symbols[i]. A failed entry's slot is nil and its
 // result code lands in res.Errors[i]; res.Result is the first entry error
 // (NoError when every entry succeeded).
-res, err := c.SumRead(symA, symB)
+res, err := c.SumRead(symbolA, symbolB)
 
-// Batch write: values[i] is written to syms[i].
-res, err = c.SumWrite([]*client.Symbol{symA, symB}, [][]byte{vA, vB})
+// Batch write: values[i] is written to symbols[i].
+res, err = c.SumWrite([]*client.Symbol{symbolA, symbolB}, [][]byte{vA, vB})
 ```
 
 When the server rejects the sum command, the client falls back to individual
@@ -342,8 +364,8 @@ sorted key and return the per-symbol results keyed by the same keys:
 
 ```go
 res, err := c.SumReadMap(map[string]*client.Symbol{
-    "value":   symValue,
-    "counter": symCounter,
+    "value":   symbolValue,
+    "counter": symbolCounter,
 })
 // res["value"].Err / res["value"].Data — keyed by the map keys.
 ```

@@ -687,12 +687,12 @@ func TestSymbolWriteString(t *testing.T) {
 	symCh := make(chan *Symbol, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		sym, err := c.NewSymbol("MAIN.sName")
+		symbol, err := c.NewSymbol("MAIN.sName")
 		if err != nil {
 			errCh <- err
 			return
 		}
-		symCh <- sym
+		symCh <- symbol
 	}()
 
 	body := readRequestFrame(t, peer)
@@ -700,17 +700,17 @@ func TestSymbolWriteString(t *testing.T) {
 	entry := symbolEntry("MAIN.sName", "STRING(3)", "", 1, 2, 4, ads.DtString, 0)
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
 
-	var sym *Symbol
+	var symbol *Symbol
 	select {
-	case sym = <-symCh:
+	case symbol = <-symCh:
 	case err := <-errCh:
 		t.Fatalf("NewSymbol: %v", err)
 	}
-	defer func() { _ = sym.Release() }()
+	defer func() { _ = symbol.Release() }()
 
 	// First WriteString: HNDBYNAME -> handle 6, then the encoded write.
 	writeCh := make(chan error, 1)
-	go func() { writeCh <- sym.WriteString("hi") }()
+	go func() { writeCh <- symbol.WriteString("hi") }()
 
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
@@ -1204,12 +1204,12 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	symCh := make(chan *Symbol, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		sym, err := c.NewSymbol("BENCH.sym")
+		symbol, err := c.NewSymbol("BENCH.symbol")
 		if err != nil {
 			errCh <- err
 			return
 		}
-		symCh <- sym
+		symCh <- symbol
 	}()
 
 	body := readRequestFrame(t, peer)
@@ -1217,24 +1217,24 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymInfoByNameEx {
 		t.Fatalf("group = 0x%04X, want INFOBYNAMEEX", got)
 	}
-	entry := symbolEntry("BENCH.sym", "INT", "", 1, 2, 2, ads.DtInt16, 0)
+	entry := symbolEntry("BENCH.symbol", "INT", "", 1, 2, 2, ads.DtInt16, 0)
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
 
-	var sym *Symbol
+	var symbol *Symbol
 	select {
-	case sym = <-symCh:
+	case symbol = <-symCh:
 	case err := <-errCh:
 		t.Fatalf("NewSymbol: %v", err)
 	}
-	if sym.Info().Name != "BENCH.sym" || sym.Info().IndexGroup != 1 || sym.Info().Size != 2 {
-		t.Errorf("Info() = %+v, want the resolved entry", sym.Info())
+	if symbol.Info().Name != "BENCH.symbol" || symbol.Info().IndexGroup != 1 || symbol.Info().Size != 2 {
+		t.Errorf("Info() = %+v, want the resolved entry", symbol.Info())
 	}
-	defer func() { _ = sym.Release() }()
+	defer func() { _ = symbol.Release() }()
 
 	// First Read: HNDBYNAME -> handle 7, then VALBYHND read at handle 7.
 	readCh := make(chan error, 1)
 	buf := make([]byte, 2)
-	go func() { readCh <- sym.Read(buf) }()
+	go func() { readCh <- symbol.Read(buf) }()
 
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
@@ -1260,7 +1260,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	}
 
 	// Second Read: the handle is cached — VALBYHND only, no HNDBYNAME.
-	go func() { readCh <- sym.Read(buf) }()
+	go func() { readCh <- symbol.Read(buf) }()
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
@@ -1280,7 +1280,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 
 	// Write: cached handle, VALBYHND write.
 	writeCh := make(chan error, 1)
-	go func() { writeCh <- sym.Write([]byte{0x01, 0x00}) }()
+	go func() { writeCh <- symbol.Write([]byte{0x01, 0x00}) }()
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
@@ -1297,7 +1297,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	// Value: cached handle read, marshalled to int16.
 	valCh := make(chan any, 1)
 	go func() {
-		v, err := sym.Value()
+		v, err := symbol.Value()
 		if err != nil {
 			valCh <- err
 			return
@@ -1315,7 +1315,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	// ReadWrite: cached handle, VALBYHND via the Read/Write command.
 	rwCh := make(chan error, 1)
 	readBuf := make([]byte, 4)
-	go func() { rwCh <- sym.ReadWrite(readBuf, []byte{0x2A, 0x00, 0x00, 0x00}) }()
+	go func() { rwCh <- symbol.ReadWrite(readBuf, []byte{0x2A, 0x00, 0x00, 0x00}) }()
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
@@ -1334,7 +1334,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 
 	// Release: RELEASEHND at handle 7; a second Release is a no-op.
 	relCh := make(chan error, 1)
-	go func() { relCh <- sym.Release() }()
+	go func() { relCh <- symbol.Release() }()
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
@@ -1347,12 +1347,12 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	if err := <-relCh; err != nil {
 		t.Fatalf("Release: %v", err)
 	}
-	if err := sym.Release(); err != nil {
+	if err := symbol.Release(); err != nil {
 		t.Errorf("second Release: %v, want nil (no-op)", err)
 	}
 
 	// A Read after Release acquires a fresh handle.
-	go func() { readCh <- sym.Read(buf) }()
+	go func() { readCh <- symbol.Read(buf) }()
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
@@ -1397,19 +1397,19 @@ func TestSymbolOperationErrors(t *testing.T) {
 	// Resolve the symbol once.
 	symCh := make(chan *Symbol, 1)
 	go func() {
-		sym, err := c.NewSymbol("BENCH.sym")
+		symbol, err := c.NewSymbol("BENCH.symbol")
 		if err != nil {
 			symCh <- nil
 			return
 		}
-		symCh <- sym
+		symCh <- symbol
 	}()
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	entry := symbolEntry("BENCH.sym", "INT", "", 1, 2, 2, ads.DtInt16, 0)
+	entry := symbolEntry("BENCH.symbol", "INT", "", 1, 2, 2, ads.DtInt16, 0)
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
-	sym := <-symCh
-	if sym == nil {
+	symbol := <-symCh
+	if symbol == nil {
 		t.Fatal("NewSymbol failed")
 	}
 
@@ -1417,10 +1417,10 @@ func TestSymbolOperationErrors(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"Read", func() error { return sym.Read(make([]byte, 2)) }},
-		{"Write", func() error { return sym.Write([]byte{1}) }},
-		{"ReadWrite", func() error { return sym.ReadWrite(make([]byte, 2), []byte{1}) }},
-		{"Value", func() error { _, err := sym.Value(); return err }},
+		{"Read", func() error { return symbol.Read(make([]byte, 2)) }},
+		{"Write", func() error { return symbol.Write([]byte{1}) }},
+		{"ReadWrite", func() error { return symbol.ReadWrite(make([]byte, 2), []byte{1}) }},
+		{"Value", func() error { _, err := symbol.Value(); return err }},
 	}
 	for _, op := range ops {
 		errCh := make(chan error, 1)
@@ -1730,13 +1730,13 @@ func TestSymbolUploadFlow(t *testing.T) {
 	})
 
 	type result struct {
-		syms []SymbolInfo
-		err  error
+		symbols []SymbolInfo
+		err     error
 	}
 	resCh := make(chan result, 1)
 	go func() {
-		syms, err := c.UploadSymbols()
-		resCh <- result{syms: syms, err: err}
+		symbols, err := c.UploadSymbols()
+		resCh <- result{symbols: symbols, err: err}
 	}()
 
 	// Step 1: UPLOADINFO -> count and blob size (the version-1 record).
@@ -1770,14 +1770,14 @@ func TestSymbolUploadFlow(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("UploadSymbols: %v", res.err)
 	}
-	if len(res.syms) != 2 {
-		t.Fatalf("uploaded %d symbols, want 2", len(res.syms))
+	if len(res.symbols) != 2 {
+		t.Fatalf("uploaded %d symbols, want 2", len(res.symbols))
 	}
-	if res.syms[0].Name != "MAIN.nCounter" || res.syms[0].DataType != ads.DtUInt32 || res.syms[0].Type != "UDINT" {
-		t.Errorf("first symbol = %+v, want the MAIN.nCounter record", res.syms[0])
+	if res.symbols[0].Name != "MAIN.nCounter" || res.symbols[0].DataType != ads.DtUInt32 || res.symbols[0].Type != "UDINT" {
+		t.Errorf("first symbol = %+v, want the MAIN.nCounter record", res.symbols[0])
 	}
-	if res.syms[1].Name != "MAIN.sGreeting" || res.syms[1].Size != 8 || res.syms[1].DataType != ads.DtString {
-		t.Errorf("second symbol = %+v, want the MAIN.sGreeting record", res.syms[1])
+	if res.symbols[1].Name != "MAIN.sGreeting" || res.symbols[1].Size != 8 || res.symbols[1].DataType != ads.DtString {
+		t.Errorf("second symbol = %+v, want the MAIN.sGreeting record", res.symbols[1])
 	}
 }
 
@@ -1797,13 +1797,13 @@ func TestSymbolUploadChunked(t *testing.T) {
 	defer func() { uploadChunkSize = old }()
 
 	type result struct {
-		syms []SymbolInfo
-		err  error
+		symbols []SymbolInfo
+		err     error
 	}
 	resCh := make(chan result, 1)
 	go func() {
-		syms, err := c.UploadSymbols()
-		resCh <- result{syms: syms, err: err}
+		symbols, err := c.UploadSymbols()
+		resCh <- result{symbols: symbols, err: err}
 	}()
 
 	// Step 1: UPLOADINFO.
@@ -1844,8 +1844,8 @@ func TestSymbolUploadChunked(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("UploadSymbols(chunked): %v", res.err)
 	}
-	if len(res.syms) != 2 || res.syms[0].Name != "MAIN.a" || res.syms[1].Name != "MAIN.b" {
-		t.Errorf("chunked upload = %+v, want MAIN.a and MAIN.b", res.syms)
+	if len(res.symbols) != 2 || res.symbols[0].Name != "MAIN.a" || res.symbols[1].Name != "MAIN.b" {
+		t.Errorf("chunked upload = %+v, want MAIN.a and MAIN.b", res.symbols)
 	}
 }
 
@@ -2055,9 +2055,9 @@ func TestSymbolWriteStringNonStringType(t *testing.T) {
 
 	symCh := make(chan *Symbol, 1)
 	go func() {
-		sym, err := c.NewSymbol("MAIN.nCounter")
+		symbol, err := c.NewSymbol("MAIN.nCounter")
 		if err == nil {
-			symCh <- sym
+			symCh <- symbol
 		}
 	}()
 
@@ -2065,10 +2065,10 @@ func TestSymbolWriteStringNonStringType(t *testing.T) {
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	entry := symbolEntry("MAIN.nCounter", "UDINT", "", 1, 2, 4, ads.DtUInt32, 0)
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
-	sym := <-symCh
+	symbol := <-symCh
 
 	// EncodeString refuses non-string types — no write request may follow.
-	if err := sym.WriteString("42"); err == nil {
+	if err := symbol.WriteString("42"); err == nil {
 		t.Error("WriteString on a UDINT symbol err = nil, want error")
 	}
 	peer.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
@@ -2086,9 +2086,9 @@ func TestSymbolValueBitSizeZero(t *testing.T) {
 
 	symCh := make(chan *Symbol, 1)
 	go func() {
-		sym, err := c.NewSymbol("MAIN.bFlag")
+		symbol, err := c.NewSymbol("MAIN.bFlag")
 		if err == nil {
-			symCh <- sym
+			symCh <- symbol
 		}
 	}()
 
@@ -2097,12 +2097,12 @@ func TestSymbolValueBitSizeZero(t *testing.T) {
 	// A bit symbol: BOOL with Size 0.
 	entry := symbolEntry("MAIN.bFlag", "BOOL", "", 1, 3, 0, ads.DtBit, 0)
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
-	sym := <-symCh
+	symbol := <-symCh
 
 	// Value: HNDBYNAME -> handle, then a one-byte read of the value.
 	valCh := make(chan any, 1)
 	go func() {
-		v, err := sym.Value()
+		v, err := symbol.Value()
 		if err != nil {
 			t.Errorf("Value: %v", err)
 		}
@@ -2396,14 +2396,14 @@ func TestSymbolDownloadRequest(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := []SymbolInfo{
+	symbols := []SymbolInfo{
 		{Name: "MAIN.nCounter", IndexGroup: 1, IndexOffset: 5, Size: 4, DataType: ads.DtUInt32, Type: "UDINT"},
 		{Name: "MAIN.injected", IndexGroup: 1, IndexOffset: 200, Size: 2, DataType: ads.DtInt16, Type: "INT"},
 	}
-	wantPayload := symbol.BuildDownloadPayload(syms)
+	wantPayload := symbol.BuildDownloadPayload(symbols)
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- c.DownloadSymbols(syms) }()
+	go func() { errCh <- c.DownloadSymbols(symbols) }()
 
 	body := readRequestFrame(t, peer)
 	hdr, err := ams.Decode(body[:ams.HeaderSize])

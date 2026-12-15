@@ -233,6 +233,7 @@ route lookup (router):
 | client `BenchmarkClientReadValueByName` | ~5,940 | type-info + value read by name |
 | client `BenchmarkSymbolRead` | ~2,820 | cached `Symbol` handle read |
 | client `BenchmarkClientReadValueByInfo` | ~2,880 | direct-address value read |
+| client `BenchmarkResurrectReapply` | ~24,500 | re-applying 8 notification registrations |
 | server `BenchmarkHandlePacketRead` | ~25 | packet dispatch + OnRead + framing |
 | server `BenchmarkHandlePacketConcurrent` | ~84 | same, concurrent load |
 | server `BenchmarkSymbolValueRead` | ~26 | symbol value read path |

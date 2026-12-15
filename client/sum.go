@@ -28,7 +28,7 @@ type SumResult struct {
 
 // SumRead reads the values of the given symbols in a single batch request
 // (ADSIGRP_SUMUP_READ), falling back to individual reads when the server
-// rejects the sum command. values[i] corresponds to syms[i]; a returned
+// rejects the sum command. values[i] corresponds to symbols[i]; a returned
 // error means the batch never completed (a transport failure or a server
 // error that is not a sum-command rejection) — per-entry failures are
 // reported in the result instead.
@@ -36,29 +36,29 @@ type SumResult struct {
 // Symbol handles are resolved through the symbols' cached handles (see
 // Symbol.Read); a symbol table that changes mid-batch leaves the affected
 // entries with a stale-handle error — re-resolve them with NewSymbol.
-func (c *Client) SumRead(syms ...*Symbol) (*SumResult, error) {
-	if len(syms) == 0 {
+func (c *Client) SumRead(symbols ...*Symbol) (*SumResult, error) {
+	if len(symbols) == 0 {
 		return &SumResult{Result: ads.NoError}, nil
 	}
 
-	handles, err := c.sumHandles(syms)
+	handles, err := c.sumHandles(symbols)
 	if err != nil {
 		return nil, err
 	}
-	sizes := make([]int, len(syms))
-	for i, s := range syms {
+	sizes := make([]int, len(symbols))
+	for i, s := range symbols {
 		sizes[i] = sumSymbolSize(s.info.Size)
 	}
 
 	result := &SumResult{
-		Errors: make([]ads.ErrorCode, len(syms)),
-		Data:   make([][]byte, len(syms)),
+		Errors: make([]ads.ErrorCode, len(symbols)),
+		Data:   make([][]byte, len(symbols)),
 	}
-	for start := 0; start < len(syms); {
+	for start := 0; start < len(symbols); {
 		// Grow the batch while the request headers and the response fit
 		// the packet limit.
 		end := start + 1
-		for end < len(syms) {
+		for end < len(symbols) {
 			n := end - start + 1
 			req := uint64(sum.HeaderSize) * uint64(n)
 			resp := 4*uint64(n) + sumSizes(sizes, start, end+1)
@@ -75,29 +75,29 @@ func (c *Client) SumRead(syms ...*Symbol) (*SumResult, error) {
 	return finishSum(result), nil
 }
 
-// SumWrite writes values[i] to syms[i] in a single batch request
+// SumWrite writes values[i] to symbols[i] in a single batch request
 // (ADSIGRP_SUMUP_WRITE), falling back to individual writes when the server
 // rejects the sum command. A returned error means the batch never completed;
 // per-entry failures are reported in the result instead.
-func (c *Client) SumWrite(syms []*Symbol, values [][]byte) (*SumResult, error) {
-	if len(syms) != len(values) {
+func (c *Client) SumWrite(symbols []*Symbol, values [][]byte) (*SumResult, error) {
+	if len(symbols) != len(values) {
 		return nil, errors.New("ads client: SumWrite: symbol and value count mismatch")
 	}
-	if len(syms) == 0 {
+	if len(symbols) == 0 {
 		return &SumResult{Result: ads.NoError}, nil
 	}
 
-	handles, err := c.sumHandles(syms)
+	handles, err := c.sumHandles(symbols)
 	if err != nil {
 		return nil, err
 	}
 
-	result := &SumResult{Errors: make([]ads.ErrorCode, len(syms))}
-	for start := 0; start < len(syms); {
+	result := &SumResult{Errors: make([]ads.ErrorCode, len(symbols))}
+	for start := 0; start < len(symbols); {
 		// Grow the batch while the request (headers + data) fits the
 		// packet limit.
 		end := start + 1
-		for end < len(syms) {
+		for end < len(symbols) {
 			req := uint64(sum.HeaderSize)*uint64(end-start+1) + sumDataSizes(values, start, end+1)
 			if req > sumChunkLimit {
 				break
@@ -125,16 +125,16 @@ type SumEntryResult struct {
 // in a single batch request and returns the per-symbol results keyed by the
 // map keys (which may be any labels, not necessarily symbol names). The
 // batch order follows the sorted keys, so the request layout is stable.
-func (c *Client) SumReadMap(syms map[string]*Symbol) (map[string]SumEntryResult, error) {
-	if len(syms) == 0 {
+func (c *Client) SumReadMap(symbols map[string]*Symbol) (map[string]SumEntryResult, error) {
+	if len(symbols) == 0 {
 		return map[string]SumEntryResult{}, nil
 	}
-	keys, symList, err := sumMapPlan(syms)
+	keys, symbolList, err := sumMapPlan(symbols)
 	if err != nil {
 		return nil, err
 	}
 
-	res, err := c.SumRead(symList...)
+	res, err := c.SumRead(symbolList...)
 	if err != nil {
 		return nil, err
 	}
@@ -146,15 +146,15 @@ func (c *Client) SumReadMap(syms map[string]*Symbol) (map[string]SumEntryResult,
 	return out, nil
 }
 
-// SumWriteMap is the map form of SumWrite: it writes values[k] to syms[k] in
+// SumWriteMap is the map form of SumWrite: it writes values[k] to symbols[k] in
 // a single batch request and returns the per-symbol results keyed by the map
 // keys (their Data is always nil). Every symbol needs a value; the batch
 // order follows the sorted keys.
-func (c *Client) SumWriteMap(syms map[string]*Symbol, values map[string][]byte) (map[string]SumEntryResult, error) {
-	if len(syms) == 0 {
+func (c *Client) SumWriteMap(symbols map[string]*Symbol, values map[string][]byte) (map[string]SumEntryResult, error) {
+	if len(symbols) == 0 {
 		return map[string]SumEntryResult{}, nil
 	}
-	keys, symList, err := sumMapPlan(syms)
+	keys, symbolList, err := sumMapPlan(symbols)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func (c *Client) SumWriteMap(syms map[string]*Symbol, values map[string][]byte) 
 		valList[i] = v
 	}
 
-	res, err := c.SumWrite(symList, valList)
+	res, err := c.SumWrite(symbolList, valList)
 	if err != nil {
 		return nil, err
 	}
@@ -181,29 +181,29 @@ func (c *Client) SumWriteMap(syms map[string]*Symbol, values map[string][]byte) 
 
 // sumMapPlan extracts the sorted keys and the matching symbol list from a
 // map-form batch; nil symbols are rejected.
-func sumMapPlan(syms map[string]*Symbol) (keys []string, symList []*Symbol, err error) {
-	keys = make([]string, 0, len(syms))
-	for k := range syms {
+func sumMapPlan(symbols map[string]*Symbol) (keys []string, symbolList []*Symbol, err error) {
+	keys = make([]string, 0, len(symbols))
+	for k := range symbols {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 
-	symList = make([]*Symbol, len(keys))
+	symbolList = make([]*Symbol, len(keys))
 	for i, k := range keys {
-		s := syms[k]
+		s := symbols[k]
 		if s == nil {
 			return nil, nil, fmt.Errorf("ads client: sum batch: nil symbol for key %q", k)
 		}
-		symList[i] = s
+		symbolList[i] = s
 	}
-	return keys, symList, nil
+	return keys, symbolList, nil
 }
 
 // sumHandles resolves the batch's symbol handles through the symbols'
 // cached handles.
-func (c *Client) sumHandles(syms []*Symbol) ([]uint32, error) {
-	handles := make([]uint32, len(syms))
-	for i, s := range syms {
+func (c *Client) sumHandles(symbols []*Symbol) ([]uint32, error) {
+	handles := make([]uint32, len(symbols))
+	for i, s := range symbols {
 		h, err := s.cachedHandle()
 		if err != nil {
 			return nil, fmt.Errorf("ads sum: %w", err)

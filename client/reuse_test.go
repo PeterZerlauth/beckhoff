@@ -124,7 +124,7 @@ func reuseRespond(req *ams.Header, payload []byte) (hdr *ams.Header, body []byte
 		case ads.IgrpSymHandleByName:
 			return respHeader(ads.CmdReadWrite, req.InvokeID, 0, 12), readBody(0, le32(0x1234)), true
 		case ads.IgrpSymInfoByNameEx:
-			entry := symbolEntry("REUSE.sym", "INT", "", 1, 2, 2, ads.DtInt16, 0)
+			entry := symbolEntry("REUSE.symbol", "INT", "", 1, 2, 2, ads.DtInt16, 0)
 			return respHeader(ads.CmdReadWrite, req.InvokeID, 0, len(entry)+8), readBody(0, entry), true
 		default:
 			readLen := int(binary.LittleEndian.Uint32(payload[8:12]))
@@ -188,17 +188,17 @@ func TestConnectionReuseAcrossRequestModes(t *testing.T) {
 
 	// Handle-based symbol flow: NewSymbol resolves the name and caches the
 	// value handle; Read/Write then go through ADSIGRP_SYM_VALBYHND.
-	sym, err := c.NewSymbol("REUSE.sym")
+	symbol, err := c.NewSymbol("REUSE.symbol")
 	if err != nil {
 		t.Fatalf("NewSymbol: %v", err)
 	}
-	if err := sym.Read(buf2); err != nil {
+	if err := symbol.Read(buf2); err != nil {
 		t.Fatalf("symbol read: %v", err)
 	}
-	if err := sym.Write(wdata); err != nil {
+	if err := symbol.Write(wdata); err != nil {
 		t.Fatalf("symbol write: %v", err)
 	}
-	if err := sym.Release(); err != nil {
+	if err := symbol.Release(); err != nil {
 		t.Fatalf("symbol release: %v", err)
 	}
 

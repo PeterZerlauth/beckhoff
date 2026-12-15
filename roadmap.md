@@ -58,12 +58,6 @@ access and bulk subscriptions.
 from .NET types. Go `ReadValue` returns raw `any` (bytes); there is no typed
 codec. Depends on the data-type upload above.
 
-### Reconnection (Resurrect)
-
-**Status: missing.** Official `ResurrectAsync` re-establishes a dropped
-connection and re-applies registrations. The Go client closes on link loss and
-relies on the caller to dial again; there is no automatic resurrect.
-
 ### Router state and router notifications
 
 **Status: missing.** Official `RouterState` / `IRouterNotificationProvider`

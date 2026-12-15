@@ -13,14 +13,14 @@ import (
 // newSumSymbols builds symbols with pre-cached handles so the tests drive
 // the batch path without name resolution round trips.
 func newSumSymbols(names ...string) []*Symbol {
-	syms := make([]*Symbol, len(names))
+	symbols := make([]*Symbol, len(names))
 	for i, n := range names {
-		syms[i] = &Symbol{
+		symbols[i] = &Symbol{
 			info:   SymbolInfo{Name: n, Size: 4},
 			handle: uint32(10 + i),
 		}
 	}
-	return syms
+	return symbols
 }
 
 // sumReq decodes a sum request payload: the ReadWrite frame after the AMS
@@ -52,8 +52,8 @@ func TestSumReadRequestAndResult(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := newSumSymbols("MAIN.a", "MAIN.b")
-	syms[1].info.Size = 2 // a 2-byte symbol
+	symbols := newSumSymbols("MAIN.a", "MAIN.b")
+	symbols[1].info.Size = 2 // a 2-byte symbol
 
 	type result struct {
 		res *SumResult
@@ -61,7 +61,7 @@ func TestSumReadRequestAndResult(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumRead(syms...)
+		res, err := c.SumRead(symbols...)
 		errCh <- result{res, err}
 	}()
 
@@ -129,7 +129,7 @@ func TestSumReadFallbackOnRejection(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := newSumSymbols("MAIN.a", "MAIN.b")
+	symbols := newSumSymbols("MAIN.a", "MAIN.b")
 
 	type result struct {
 		res *SumResult
@@ -137,7 +137,7 @@ func TestSumReadFallbackOnRejection(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumRead(syms...)
+		res, err := c.SumRead(symbols...)
 		errCh <- result{res, err}
 	}()
 
@@ -148,7 +148,7 @@ func TestSumReadFallbackOnRejection(t *testing.T) {
 		readBody(uint32(ads.DeviceServiceNotSupported), nil))
 
 	// Fallback: two individual reads on ADSIGRP_SYM_VALBYHND.
-	for i, sym := range syms {
+	for i, symbol := range symbols {
 		body := readRequestFrame(t, peer)
 		hdr, _ := ams.Decode(body[:ams.HeaderSize])
 		if hdr.CommandID != ads.CmdRead {
@@ -158,8 +158,8 @@ func TestSumReadFallbackOnRejection(t *testing.T) {
 		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
 			t.Errorf("fallback request %d: indexGroup = 0x%04X, want VALBYHND", i, got)
 		}
-		if got := binary.LittleEndian.Uint32(req[4:8]); got != sym.handle {
-			t.Errorf("fallback request %d: indexOffset = %d, want handle %d", i, got, sym.handle)
+		if got := binary.LittleEndian.Uint32(req[4:8]); got != symbol.handle {
+			t.Errorf("fallback request %d: indexOffset = %d, want handle %d", i, got, symbol.handle)
 		}
 		value := le32(uint32(1000 + i))
 		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(value)), readBody(0, value))
@@ -172,7 +172,7 @@ func TestSumReadFallbackOnRejection(t *testing.T) {
 	if res.res.Result != ads.NoError {
 		t.Errorf("Result = 0x%04X, want NoError", res.res.Result)
 	}
-	for i := range syms {
+	for i := range symbols {
 		got := res.res.Data[i]
 		want := uint32(1000 + i)
 		if len(got) != 4 || binary.LittleEndian.Uint32(got) != want {
@@ -185,11 +185,11 @@ func TestSumReadNoFallbackOnOtherErrors(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := newSumSymbols("MAIN.a")
+	symbols := newSumSymbols("MAIN.a")
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.SumRead(syms...)
+		_, err := c.SumRead(symbols...)
 		errCh <- err
 	}()
 
@@ -213,9 +213,9 @@ func TestSumWriteRequestAndResult(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := newSumSymbols("MAIN.a", "MAIN.b")
+	symbols := newSumSymbols("MAIN.a", "MAIN.b")
 	values := [][]byte{{1, 2, 3, 4}, {9}}
-	syms[1].info.Size = 1
+	symbols[1].info.Size = 1
 
 	type result struct {
 		res *SumResult
@@ -223,7 +223,7 @@ func TestSumWriteRequestAndResult(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumWrite(syms, values)
+		res, err := c.SumWrite(symbols, values)
 		errCh <- result{res, err}
 	}()
 
@@ -293,7 +293,7 @@ func TestSumChunking(t *testing.T) {
 
 	// Three 4-byte symbols: the request limit (12 bytes per header) splits
 	// the batch into 2 + 1 entries.
-	syms := newSumSymbols("MAIN.a", "MAIN.b", "MAIN.c")
+	symbols := newSumSymbols("MAIN.a", "MAIN.b", "MAIN.c")
 
 	type result struct {
 		res *SumResult
@@ -301,7 +301,7 @@ func TestSumChunking(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumRead(syms...)
+		res, err := c.SumRead(symbols...)
 		errCh <- result{res, err}
 	}()
 
@@ -354,7 +354,7 @@ func TestSumReadMap(t *testing.T) {
 	a := &Symbol{info: SymbolInfo{Name: "MAIN.a", Size: 2}, handle: 10}
 	b := &Symbol{info: SymbolInfo{Name: "MAIN.b", Size: 4}, handle: 11}
 	// The sorted keys put alpha (2 bytes) before beta (4 bytes).
-	syms := map[string]*Symbol{"beta": b, "alpha": a}
+	symbols := map[string]*Symbol{"beta": b, "alpha": a}
 
 	type result struct {
 		res map[string]SumEntryResult
@@ -362,7 +362,7 @@ func TestSumReadMap(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumReadMap(syms)
+		res, err := c.SumReadMap(symbols)
 		errCh <- result{res, err}
 	}()
 
@@ -409,12 +409,12 @@ func TestSumWriteMap(t *testing.T) {
 
 	a := &Symbol{info: SymbolInfo{Name: "MAIN.a", Size: 2}, handle: 10}
 	b := &Symbol{info: SymbolInfo{Name: "MAIN.b", Size: 4}, handle: 11}
-	syms := map[string]*Symbol{"beta": b, "alpha": a}
+	symbols := map[string]*Symbol{"beta": b, "alpha": a}
 	values := map[string][]byte{"alpha": {1, 2}, "beta": {3, 4, 5, 6}}
 
 	errCh := make(chan map[string]SumEntryResult, 1)
 	go func() {
-		res, _ := c.SumWriteMap(syms, values)
+		res, _ := c.SumWriteMap(symbols, values)
 		errCh <- res
 	}()
 
@@ -451,8 +451,8 @@ func TestSumMapErrors(t *testing.T) {
 	}
 
 	// A symbol without a value is rejected before any request.
-	sym := &Symbol{info: SymbolInfo{Name: "MAIN.a", Size: 2}, handle: 10}
-	if _, err := c.SumWriteMap(map[string]*Symbol{"a": sym}, nil); err == nil {
+	symbol := &Symbol{info: SymbolInfo{Name: "MAIN.a", Size: 2}, handle: 10}
+	if _, err := c.SumWriteMap(map[string]*Symbol{"a": symbol}, nil); err == nil {
 		t.Error("SumWriteMap accepted a missing value")
 	}
 
@@ -544,7 +544,7 @@ func TestSumWriteChunking(t *testing.T) {
 
 	// Two 4-byte symbols: the request limit (12 bytes per header plus the
 	// data) splits the batch into 1 + 1 entries.
-	syms := newSumSymbols("MAIN.a", "MAIN.b")
+	symbols := newSumSymbols("MAIN.a", "MAIN.b")
 	values := [][]byte{{1, 2, 3, 4}, {5, 6, 7, 8}}
 
 	type result struct {
@@ -553,7 +553,7 @@ func TestSumWriteChunking(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumWrite(syms, values)
+		res, err := c.SumWrite(symbols, values)
 		errCh <- result{res, err}
 	}()
 
@@ -586,11 +586,11 @@ func TestSumWriteNoFallbackOnOtherErrors(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := newSumSymbols("MAIN.a")
+	symbols := newSumSymbols("MAIN.a")
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.SumWrite(syms, [][]byte{{1, 2, 3, 4}})
+		_, err := c.SumWrite(symbols, [][]byte{{1, 2, 3, 4}})
 		errCh <- err
 	}()
 
@@ -616,7 +616,7 @@ func TestSumReadFallbackEntryError(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := newSumSymbols("MAIN.a", "MAIN.b")
+	symbols := newSumSymbols("MAIN.a", "MAIN.b")
 
 	type result struct {
 		res *SumResult
@@ -624,7 +624,7 @@ func TestSumReadFallbackEntryError(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumRead(syms...)
+		res, err := c.SumRead(symbols...)
 		errCh <- result{res, err}
 	}()
 
@@ -668,7 +668,7 @@ func TestSumWriteFallbackEntryError(t *testing.T) {
 	c, peer := newPipeClient(t)
 	startReader(c)
 
-	syms := newSumSymbols("MAIN.a", "MAIN.b")
+	symbols := newSumSymbols("MAIN.a", "MAIN.b")
 
 	type result struct {
 		res *SumResult
@@ -676,7 +676,7 @@ func TestSumWriteFallbackEntryError(t *testing.T) {
 	}
 	errCh := make(chan result, 1)
 	go func() {
-		res, err := c.SumWrite(syms, [][]byte{{1, 2, 3, 4}, {5, 6, 7, 8}})
+		res, err := c.SumWrite(symbols, [][]byte{{1, 2, 3, 4}, {5, 6, 7, 8}})
 		errCh <- result{res, err}
 	}()
 
@@ -819,8 +819,8 @@ func TestSumMapBatchErrors(t *testing.T) {
 	startReader(c2)
 	errCh2 := make(chan error, 1)
 	go func() {
-		sym := &Symbol{info: SymbolInfo{Name: "MAIN.a", Size: 4}, handle: 10}
-		_, err := c2.SumWriteMap(map[string]*Symbol{"a": sym}, map[string][]byte{"a": {1, 2, 3, 4}})
+		symbol := &Symbol{info: SymbolInfo{Name: "MAIN.a", Size: 4}, handle: 10}
+		_, err := c2.SumWriteMap(map[string]*Symbol{"a": symbol}, map[string][]byte{"a": {1, 2, 3, 4}})
 		errCh2 <- err
 	}()
 	body = readRequestFrame(t, peer2)

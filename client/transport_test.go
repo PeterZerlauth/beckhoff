@@ -361,7 +361,7 @@ func TestNotificationDispatch(t *testing.T) {
 	const handle = uint32(7)
 	got := make(chan DeviceNotification, 1)
 	c.notifMu.Lock()
-	c.notifs[handle] = func(n DeviceNotification) { got <- n }
+	c.notifs[handle] = &notification{handler: func(n DeviceNotification) { got <- n }}
 	c.notifMu.Unlock()
 
 	// A fixed moment: 1765680000 Unix seconds expressed as FILETIME
@@ -406,8 +406,8 @@ func TestNotificationDispatchMultiSampleStream(t *testing.T) {
 	)
 	got := make(chan DeviceNotification, 2)
 	c.notifMu.Lock()
-	c.notifs[7] = func(n DeviceNotification) { got <- n }
-	c.notifs[8] = func(n DeviceNotification) { got <- n }
+	c.notifs[7] = &notification{handler: func(n DeviceNotification) { got <- n }}
+	c.notifs[8] = &notification{handler: func(n DeviceNotification) { got <- n }}
 	c.notifMu.Unlock()
 
 	// Two stamps, one sample each — built by hand to exercise the multi-stamp
@@ -461,7 +461,7 @@ func TestNotificationDispatchClassic(t *testing.T) {
 	const handle = uint32(7)
 	got := make(chan DeviceNotification, 1)
 	c.notifMu.Lock()
-	c.notifs[handle] = func(n DeviceNotification) { got <- n }
+	c.notifs[handle] = &notification{handler: func(n DeviceNotification) { got <- n }}
 	c.notifMu.Unlock()
 
 	const unix = int64(1765680000)
@@ -660,7 +660,7 @@ func TestDeleteDeviceNotification(t *testing.T) {
 	startReader(c)
 
 	c.notifMu.Lock()
-	c.notifs[42] = func(n DeviceNotification) {}
+	c.notifs[42] = &notification{handler: func(n DeviceNotification) {}}
 	c.notifMu.Unlock()
 
 	errCh := make(chan error, 1)

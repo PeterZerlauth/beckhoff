@@ -67,10 +67,11 @@ func writeBenchResponse(b *testing.B, peer net.Conn, h *ams.Header, body []byte)
 //   - Read: readLen bytes of 0x2A (dataFrom needs at least the requested size)
 //   - Write: ok
 //   - ReadWrite on HNDBYNAME: handle 1
-//   - ReadWrite on INFOBYNAMEEX: a symbol entry for BENCH.sym at (1,2), size 2
+//   - ReadWrite on INFOBYNAMEEX: a symbol entry for BENCH.symbol at (1,2), size 2
 //   - ReadWrite elsewhere: readLen bytes of 0x2A
 func startBenchResponder(b *testing.B, peer net.Conn) {
 	go func() {
+		addCounter := uint32(1000)
 		for {
 			body, ok := readBenchFrame(b, peer)
 			if !ok {
@@ -87,6 +88,11 @@ func startBenchResponder(b *testing.B, peer net.Conn) {
 			group := binary.LittleEndian.Uint32(req[0:4])
 
 			switch hdr.CommandID {
+			case ads.CmdAddNotification:
+				addCounter++
+				resp := append(le32(uint32(ads.NoError)), le32(addCounter)...)
+				writeBenchResponse(b, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, len(resp)), resp)
+
 			case ads.CmdRead:
 				readLen := int(binary.LittleEndian.Uint32(req[8:12]))
 				data := make([]byte, readLen)
@@ -103,7 +109,7 @@ func startBenchResponder(b *testing.B, peer net.Conn) {
 				case ads.IgrpSymHandleByName:
 					writeBenchResponse(b, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(1)))
 				case ads.IgrpSymInfoByNameEx:
-					entry := symbolEntry("BENCH.sym", "INT", "", 1, 2, 2, ads.DtInt16, 0)
+					entry := symbolEntry("BENCH.symbol", "INT", "", 1, 2, 2, ads.DtInt16, 0)
 					writeBenchResponse(b, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
 				default:
 					readLen := int(binary.LittleEndian.Uint32(req[8:12]))
@@ -142,7 +148,7 @@ func BenchmarkClientReadByName(b *testing.B) {
 	buf := make([]byte, 4)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := c.ReadByName("BENCH.sym", buf); err != nil {
+		if err := c.ReadByName("BENCH.symbol", buf); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -157,7 +163,7 @@ func BenchmarkClientReadValueByName(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := c.ReadValueByName("BENCH.sym"); err != nil {
+		if _, err := c.ReadValueByName("BENCH.symbol"); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -170,21 +176,21 @@ func BenchmarkSymbolRead(b *testing.B) {
 	startReader(c)
 	startBenchResponder(b, peer)
 
-	sym, err := c.NewSymbol("BENCH.sym")
+	symbol, err := c.NewSymbol("BENCH.symbol")
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer func() { _ = sym.Release() }()
+	defer func() { _ = symbol.Release() }()
 
 	// Warm the cached handle outside the measurement.
 	buf := make([]byte, 2)
-	if err := sym.Read(buf); err != nil {
+	if err := symbol.Read(buf); err != nil {
 		b.Fatal(err)
 	}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := sym.Read(buf); err != nil {
+		if err := symbol.Read(buf); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -197,7 +203,7 @@ func BenchmarkClientReadValueByInfo(b *testing.B) {
 	startReader(c)
 	startBenchResponder(b, peer)
 
-	info := &SymbolInfo{Name: "BENCH.sym", IndexGroup: 1, IndexOffset: 2, Size: 2, DataType: ads.DtInt16}
+	info := &SymbolInfo{Name: "BENCH.symbol", IndexGroup: 1, IndexOffset: 2, Size: 2, DataType: ads.DtInt16}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if _, err := c.ReadValue(info); err != nil {
@@ -259,5 +265,29 @@ func BenchmarkStateNotificationDispatch(b *testing.B) {
 	b.StopTimer()
 	if got, want := fired.Load(), int64(b.N); got != want {
 		b.Fatalf("handler fired %d times, want %d", got, want)
+	}
+}
+
+// BenchmarkResurrectReapply measures the Resurrect re-registration cycle:
+// eight device notifications are recorded up front, and every iteration
+// re-applies them (the records survive a Resurrect, so the cycle repeats
+// with fresh server handles each time).
+func BenchmarkResurrectReapply(b *testing.B) {
+	c, peer := newPipeClientBench(b)
+	startReader(c)
+	startBenchResponder(b, peer)
+
+	for i := 0; i < 8; i++ {
+		if _, err := c.AddDeviceNotification(uint32(1000+i), 0, 4,
+			ads.AdsTransServerOnCha, 0, 0, func(n DeviceNotification) {}); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.Resurrect(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

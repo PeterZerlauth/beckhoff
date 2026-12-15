@@ -461,6 +461,72 @@ func TestServerRestart(t *testing.T) {
 	}
 }
 
+// TestServerRestartResurrect verifies the Resurrect flow end to end: a
+// notification registered before the server restart is gone afterwards (the
+// server dropped it with the route), Resurrect re-applies it, and samples
+// flow again on the fresh handle.
+func TestServerRestartResurrect(t *testing.T) {
+	startRouter(t)
+	srv1 := startServer(t, serverPort1, "PLC-1", 42)
+
+	c := connectClient(t, serverPort1)
+
+	notes := make(chan client.DeviceNotification, 4)
+	oldH, err := c.AddDeviceNotification(1, 7, 2, ads.AdsTransServerOnCha, 0, 0,
+		func(n client.DeviceNotification) { notes <- n })
+	if err != nil {
+		t.Fatalf("AddDeviceNotification: %v", err)
+	}
+
+	// Sanity: the write pushes a sample on the original handle.
+	if err := c.Write(1, 7, []byte{0x39, 0x00}); err != nil { // 57
+		t.Fatalf("Write: %v", err)
+	}
+	select {
+	case n := <-notes:
+		if n.Handle != oldH {
+			t.Errorf("Handle = %d, want %d", n.Handle, oldH)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification before the restart")
+	}
+
+	// Restart the server on the same AMS port; the client connection
+	// survives, but the server-side notification is gone.
+	srv1.Stop()
+	srv2 := startServer(t, serverPort1, "PLC-1-restarted", 77)
+	if srv2 == nil {
+		t.Fatal("startServer returned nil")
+	}
+
+	// Resurrect re-applies the registration and maps the old handle to the
+	// fresh one.
+	mapping, err := c.Resurrect()
+	if err != nil {
+		t.Fatalf("Resurrect: %v", err)
+	}
+	newH, ok := mapping[oldH]
+	if !ok || newH == 0 {
+		t.Fatalf("mapping = %v, want old %d re-registered", mapping, oldH)
+	}
+
+	// Samples flow again on the fresh handle.
+	if err := c.Write(1, 7, []byte{0x3A, 0x00}); err != nil { // 58
+		t.Fatalf("Write after resurrect: %v", err)
+	}
+	select {
+	case n := <-notes:
+		if n.Handle != newH {
+			t.Errorf("Handle = %d, want new %d", n.Handle, newH)
+		}
+		if len(n.Data) < 2 || binary.LittleEndian.Uint16(n.Data) != 58 {
+			t.Errorf("Data = % X, want sample 58", n.Data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification after resurrect")
+	}
+}
+
 // TestRouterUnreachable verifies that servers and clients fail cleanly (and
 // fast) when no router is listening.
 func TestRouterUnreachable(t *testing.T) {
