@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/allocator"
 	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/symbol"
 )
@@ -942,7 +943,7 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 	// Wire frame: [6-byte TCP header][32-byte AMS header][payload]. Pooled
 	// buffer; the command word is written explicitly because pooled buffers
 	// carry previous contents.
-	frame := ams.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + len(payload))
+	frame := allocator.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + len(payload))
 	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPacket)
 	binary.LittleEndian.PutUint32(frame[2:6], uint32(ams.HeaderSize+len(payload)))
 	h.EncodeTo(frame[ams.TcpHeaderSize:])
@@ -961,12 +962,12 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 	c.inflightMu.Unlock()
 
 	if err := c.conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
-		ams.PutBuffer(frame)
+		allocator.PutBuffer(frame)
 		c.clearInflight(inf)
 		return nil, err
 	}
 	_, writeErr := c.conn.Write(frame)
-	ams.PutBuffer(frame) // the write consumed the frame; recycle it
+	allocator.PutBuffer(frame) // the write consumed the frame; recycle it
 	if writeErr != nil {
 		c.clearInflight(inf)
 		return nil, fmt.Errorf("ads %s: write: %w", op, writeErr)

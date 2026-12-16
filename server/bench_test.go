@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/allocator"
 	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/logger"
 	"github.com/PeterZerlauth/beckhoff/server"
@@ -39,7 +40,7 @@ func BenchmarkHandlePacketRead(b *testing.B) {
 		}
 		// Recycle the response frame, as the connection worker does:
 		// keeps the pool warm and the benchmark allocation-free.
-		ams.PutBuffer(resp)
+		allocator.PutBuffer(resp)
 	}
 }
 
@@ -79,14 +80,14 @@ func BenchmarkHandlePacketConcurrent(b *testing.B) {
 				b.Error(err)
 				return
 			}
-			ams.PutBuffer(resp)
+			allocator.PutBuffer(resp)
 
 			resp, err = srv.HandlePacket(writeReq)
 			if err != nil {
 				b.Error(err)
 				return
 			}
-			ams.PutBuffer(resp)
+			allocator.PutBuffer(resp)
 		}
 	})
 }
@@ -111,7 +112,7 @@ func acquireBenchSymbolHandle(b *testing.B, ss *server.SymbolicServer, name stri
 	}
 	// Response payload: [result][handle].
 	h := binary.LittleEndian.Uint32(resp[ams.TcpHeaderSize+ams.HeaderSize+4:])
-	ams.PutBuffer(resp)
+	allocator.PutBuffer(resp)
 	if h == 0 {
 		b.Fatal("HNDBYNAME returned handle 0")
 	}
@@ -163,7 +164,7 @@ func BenchmarkSymbolValueRead(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		ams.PutBuffer(resp)
+		allocator.PutBuffer(resp)
 	}
 }
 
@@ -188,7 +189,7 @@ func BenchmarkSymbolValueWrite(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		ams.PutBuffer(resp)
+		allocator.PutBuffer(resp)
 	}
 }
 
@@ -214,7 +215,7 @@ func BenchmarkSymbolValueReadWrite(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		ams.PutBuffer(resp)
+		allocator.PutBuffer(resp)
 	}
 }
 
@@ -314,7 +315,7 @@ func BenchmarkNotifyPush(b *testing.B) {
 		}
 		// Recycle the write response, as the ams connection worker does
 		// after sending it.
-		ams.PutBuffer(resp)
+		allocator.PutBuffer(resp)
 	}
 }
 
@@ -380,6 +381,6 @@ func BenchmarkSymbolDataTypeUpload(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		ams.PutBuffer(resp)
+		allocator.PutBuffer(resp)
 	}
 }

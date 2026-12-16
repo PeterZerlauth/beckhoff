@@ -4,16 +4,17 @@ import (
 	"encoding/binary"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/allocator"
 	"github.com/PeterZerlauth/beckhoff/ams"
 )
 
 /* ===================== RESPONSE BUILDERS ===================== */
 
 // respBuffer returns a pooled frame buffer for a response: [TCP header]
-// [AMS header][payload]. The connection recycles it with ams.PutBuffer after
+// [AMS header][payload]. The connection recycles it with allocator.PutBuffer after
 // sending.
 func respBuffer(payloadLen int) []byte {
-	return ams.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + payloadLen)
+	return allocator.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + payloadLen)
 }
 
 // beginFrame writes the AMS/TCP framing into out (a respBuffer(payloadLen))

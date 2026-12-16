@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/allocator"
 	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/logger"
 )
@@ -185,7 +186,7 @@ func (s *Server) teardownLocked(n *deviceNotification) {
 	// Recycle the baseline: pushes carry their own copy, and the caller
 	// holds notifMu.
 	if n.baseline != nil {
-		ams.PutBuffer(n.baseline)
+		allocator.PutBuffer(n.baseline)
 		n.baseline = nil
 	}
 	s.notifCount.Add(-1)
@@ -623,17 +624,17 @@ func (s *Server) checkNotifications(group, offset uint32) {
 			continue
 		}
 		if n.hasBaseline && bytes.Equal(n.baseline, buf) {
-			ams.PutBuffer(buf) // unchanged: recycle the sample right away
+			allocator.PutBuffer(buf) // unchanged: recycle the sample right away
 			continue
 		}
 
 		// Changed: the push gets its own copy, so a later change can recycle
 		// the baseline while this push is in flight. Under this lock only
 		// the baseline slot still references the old baseline.
-		push := ams.GetBuffer(len(buf))
+		push := allocator.GetBuffer(len(buf))
 		copy(push, buf)
 		if n.baseline != nil {
-			ams.PutBuffer(n.baseline)
+			allocator.PutBuffer(n.baseline)
 		}
 		n.baseline = buf
 		n.hasBaseline = true
@@ -643,7 +644,7 @@ func (s *Server) checkNotifications(group, offset uint32) {
 
 	for _, p := range toPush {
 		s.pushNotification(p.n, p.data)
-		ams.PutBuffer(p.data)
+		allocator.PutBuffer(p.data)
 	}
 }
 
@@ -665,7 +666,7 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 				}
 				s.pushNotification(n, buf)
 				// No baseline: the push copied the sample; recycle.
-				ams.PutBuffer(buf)
+				allocator.PutBuffer(buf)
 			}
 		}
 	}()
@@ -680,7 +681,7 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 // The sample comes from the ams buffer pool: on success the caller owns it
 // (retain it or PutBuffer); on error it is recycled here and nil returned.
 func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
-	buf := ams.GetBuffer(int(n.length))
+	buf := allocator.GetBuffer(int(n.length))
 
 	s.mu.RLock()
 	if n.group == ads.IgrpDeviceData {
@@ -716,7 +717,7 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 	s.mu.RUnlock()
 
 	if err != ads.NoError {
-		ams.PutBuffer(buf)
+		allocator.PutBuffer(buf)
 		return nil, err
 	}
 	return buf, ads.NoError
@@ -745,7 +746,7 @@ func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 	// requests (state flags 0x0004): the official client dispatches command 8
 	// only from its request path and drops response-flagged frames.
 	streamLen := ads.NotificationStreamSize(len(data))
-	out := ams.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + streamLen)
+	out := allocator.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + streamLen)
 
 	binary.LittleEndian.PutUint16(out[0:2], ams.AmsTcpCmdPacket)
 	binary.LittleEndian.PutUint32(out[2:6], uint32(ams.HeaderSize+streamLen))
@@ -763,7 +764,7 @@ func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 		filetimeNow(), ads.NotificationSample{Handle: n.handle, Data: data})
 
 	err := conn.Push(out)
-	ams.PutBuffer(out)
+	allocator.PutBuffer(out)
 	if err != nil {
 		s.log.Warn("Device notification push failed, deleting notification",
 			"handle", n.handle,

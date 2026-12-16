@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/PeterZerlauth/beckhoff/allocator"
 )
 
 // handlerFunc adapts a function to the Handler interface.
@@ -88,6 +90,47 @@ func TestReadPacket(t *testing.T) {
 		if _, _, err := c.readPacket(); err == nil {
 			t.Error("truncated packet should fail")
 		}
+	})
+}
+
+// sliceConn serves reads from a fixed buffer; used by the readPacket fuzzer.
+type sliceConn struct {
+	net.Conn
+	r *bytes.Reader
+}
+
+func (s *sliceConn) Read(p []byte) (int, error) { return s.r.Read(p) }
+
+// FuzzReadPacket feeds arbitrary bytes as an AMS/TCP stream. A successful
+// read must return the declared body exactly, and the returned buffer must
+// always be recyclable.
+func FuzzReadPacket(f *testing.F) {
+	frame := binary.LittleEndian.AppendUint16(nil, AmsTcpCmdPacket)
+	frame = binary.LittleEndian.AppendUint32(frame, 4)
+	frame = append(frame, 1, 2, 3, 4)
+	f.Add(frame)
+	f.Add([]byte{})
+	f.Add([]byte{0})
+	f.Add([]byte{0, 0, 0, 0, 0, 0})
+	f.Add(binary.LittleEndian.AppendUint16(nil, AmsTcpCmdPortConnect))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		c := &Connection{conn: &sliceConn{r: bytes.NewReader(data)}}
+
+		command, buf, err := c.readPacket()
+		if err != nil {
+			return
+		}
+
+		wantLen := int(binary.LittleEndian.Uint32(data[2:6]))
+		if len(buf) != wantLen {
+			t.Fatalf("readPacket returned %d bytes, frame declares %d", len(buf), wantLen)
+		}
+		if want := binary.LittleEndian.Uint16(data[0:2]); command != want {
+			t.Fatalf("command = 0x%04X, want 0x%04X", command, want)
+		}
+		// The buffer must be recyclable without panicking.
+		allocator.PutBuffer(buf)
 	})
 }
 

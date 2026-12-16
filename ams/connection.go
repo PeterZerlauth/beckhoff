@@ -7,8 +7,13 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+
+	"github.com/PeterZerlauth/beckhoff/allocator"
 )
 
+// Handler processes one AMS packet. The connection owns both buffers: it
+// recycles req and the returned response with allocator.PutBuffer after the
+// call, so implementations must not retain either buffer.
 type Handler interface {
 	HandlePacket(req []byte) ([]byte, error)
 }
@@ -173,6 +178,7 @@ func (c *Connection) loop() {
 			select {
 			case c.jobs <- p:
 			case <-c.stop:
+				allocator.PutBuffer(p)
 				return
 			}
 			continue
@@ -183,7 +189,7 @@ func (c *Connection) loop() {
 		if (command == AmsTcpCmdRouterNote || command == AmsTcpCmdPeerClosedNote) && c.noteHandler != nil {
 			c.noteHandler(p)
 		}
-		PutBuffer(p)
+		allocator.PutBuffer(p)
 	}
 }
 
@@ -210,18 +216,21 @@ func (c *Connection) worker() {
 			resp, err := c.handler.HandlePacket(p)
 			if err == nil && resp != nil {
 				c.send(resp)
-				// The response came from the pool: recycle it once sent.
-				PutBuffer(resp)
+			}
+			// The response came from the pool: recycle it once sent or
+			// dropped.
+			if resp != nil {
+				allocator.PutBuffer(resp)
 			}
 
-			PutBuffer(p)
+			allocator.PutBuffer(p)
 		}
 	}
 }
 
 // readPacket reads one AMS/TCP frame into a pooled buffer and returns the
 // frame's command word plus the body. The caller owns buf and recycles it
-// with PutBuffer.
+// with allocator.PutBuffer.
 func (c *Connection) readPacket() (command uint16, buf []byte, err error) {
 	var tcp [TcpHeaderSize]byte
 
@@ -235,12 +244,17 @@ func (c *Connection) readPacket() (command uint16, buf []byte, err error) {
 	if length > MaxPacketSize {
 		return command, nil, fmt.Errorf("packet length %d exceeds maximum %d", length, MaxPacketSize)
 	}
+	if length == 0 {
+		// A frame always declares its body length; zero is malformed.
+		return command, nil, fmt.Errorf("zero-length packet")
+	}
 
-	// Pooled buffer; the worker recycles it with PutBuffer.
-	buf = GetBuffer(int(length))
+	// Pooled buffer; the worker recycles it with allocator.PutBuffer.
+	buf = allocator.GetBuffer(int(length))
 
 	_, err = io.ReadFull(c.conn, buf)
 	if err != nil {
+		allocator.PutBuffer(buf)
 		return command, nil, err
 	}
 

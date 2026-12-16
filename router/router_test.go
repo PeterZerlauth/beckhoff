@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PeterZerlauth/beckhoff/allocator"
 	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/logger"
 )
@@ -515,7 +516,7 @@ func TestRouteAMS(t *testing.T) {
 		TargetPort:  851,
 		CommandID:   2,
 	}).Encode()
-	frame := ams.GetBuffer(ams.TcpHeaderSize + len(amsBody))
+	frame := allocator.GetBuffer(ams.TcpHeaderSize + len(amsBody))
 	copy(frame[ams.TcpHeaderSize:], amsBody)
 	want := append([]byte(nil), frame...)
 
@@ -814,7 +815,7 @@ func TestPeerClosedNoteOnDisconnect(t *testing.T) {
 		TargetPort:  851,
 		CommandID:   2,
 	}).Encode()
-	frame := ams.GetBuffer(ams.TcpHeaderSize + len(amsBody))
+	frame := allocator.GetBuffer(ams.TcpHeaderSize + len(amsBody))
 	copy(frame[ams.TcpHeaderSize:], amsBody)
 
 	forwardDone := make(chan struct{})
@@ -833,7 +834,7 @@ func TestPeerClosedNoteOnDisconnect(t *testing.T) {
 		TargetPort:  851,
 		CommandID:   2,
 	}).Encode()
-	f2 := ams.GetBuffer(ams.TcpHeaderSize + len(unknown))
+	f2 := allocator.GetBuffer(ams.TcpHeaderSize + len(unknown))
 	copy(f2[ams.TcpHeaderSize:], unknown)
 	cli.routeAMS(f2) // no write happens: the destination is unknown
 	if len(cli.peers) != 1 {
@@ -922,7 +923,7 @@ func TestPeerClosedNoteNotAnnouncedByRemotes(t *testing.T) {
 		TargetPort:  851,
 		CommandID:   2,
 	}).Encode()
-	frame := ams.GetBuffer(ams.TcpHeaderSize + len(amsBody))
+	frame := allocator.GetBuffer(ams.TcpHeaderSize + len(amsBody))
 	copy(frame[ams.TcpHeaderSize:], amsBody)
 
 	remoteDone := make(chan struct{})

@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 
+	"github.com/PeterZerlauth/beckhoff/allocator"
 	"github.com/PeterZerlauth/beckhoff/ams"
 )
 
@@ -62,7 +63,7 @@ func (c *Client) RunWithoutRegister() {
 // readPacket reads one AMS/TCP frame into a single pooled buffer: the
 // 6-byte header (command word + LE32 length) plus the body. It returns the
 // command word and the whole frame; the caller recycles it with
-// ams.PutBuffer.
+// allocator.PutBuffer.
 func (c *Client) readPacket() (command uint16, frame []byte, err error) {
 	var tcp [ams.TcpHeaderSize]byte
 	if _, err = io.ReadFull(c.conn, tcp[:]); err != nil {
@@ -76,9 +77,10 @@ func (c *Client) readPacket() (command uint16, frame []byte, err error) {
 	}
 
 	// One pooled buffer for the whole frame, read directly into place.
-	frame = ams.GetBuffer(ams.TcpHeaderSize + int(length))
+	frame = allocator.GetBuffer(ams.TcpHeaderSize + int(length))
 	copy(frame[0:ams.TcpHeaderSize], tcp[:])
 	if _, err = io.ReadFull(c.conn, frame[ams.TcpHeaderSize:]); err != nil {
+		allocator.PutBuffer(frame)
 		return command, nil, err
 	}
 
@@ -107,7 +109,7 @@ func (c *Client) processFrame(frame []byte) bool {
 	case ams.AmsTcpCmdPacket:
 		if len(frame)-ams.TcpHeaderSize < ams.HeaderSize {
 			log.Println("AMS packet too short:", len(frame)-ams.TcpHeaderSize)
-			ams.PutBuffer(frame)
+			allocator.PutBuffer(frame)
 			return false
 		}
 		c.routeAMS(frame) // takes ownership: recycles the frame
@@ -116,13 +118,13 @@ func (c *Client) processFrame(frame []byte) bool {
 	case ams.AmsTcpCmdPortClose:
 		// The peer releases its AMS port; the deferred shutdown
 		// unregisters the route and closes the connection.
-		ams.PutBuffer(frame)
+		allocator.PutBuffer(frame)
 		log.Printf("Port close: %v:%d\n", c.netId, c.port)
 		return false
 
 	default:
 		log.Println("Unsupported AMS/TCP command:", command)
-		ams.PutBuffer(frame)
+		allocator.PutBuffer(frame)
 		return true
 	}
 }
@@ -146,7 +148,7 @@ func (c *Client) routeAMS(frame []byte) {
 	if err != nil {
 		log.Println("Forward error:", err)
 	}
-	ams.PutBuffer(frame)
+	allocator.PutBuffer(frame)
 }
 
 // handleRegister performs the router side of the PortConnect handshake (see
@@ -167,25 +169,27 @@ func (c *Client) handleRegister() ([]byte, error) {
 		switch command {
 		case ams.AmsTcpCmdGetLocalId:
 			err = c.writeLocalId()
-			ams.PutBuffer(pkt)
+			allocator.PutBuffer(pkt)
 			if err != nil {
 				return nil, err
 			}
 
 		case ams.AmsTcpCmdPortConnect:
 			err = c.handlePortConnect(pkt[ams.TcpHeaderSize:])
-			ams.PutBuffer(pkt)
+			allocator.PutBuffer(pkt)
 			return nil, err
 
 		case ams.AmsTcpCmdRouterHello:
-			return nil, c.handleRouterHello(pkt[ams.TcpHeaderSize:])
+			err = c.handleRouterHello(pkt[ams.TcpHeaderSize:])
+			allocator.PutBuffer(pkt)
+			return nil, err
 
 		default:
 			if command == ams.AmsTcpCmdPacket && c.adoptRemoteByIP() {
 				return pkt, nil
 			}
 			err = fmt.Errorf("expected PortConnect (0x1000) or GetLocalId (0x1002), got 0x%04X", command)
-			ams.PutBuffer(pkt)
+			allocator.PutBuffer(pkt)
 			return nil, err
 		}
 	}
