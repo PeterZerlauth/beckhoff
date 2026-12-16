@@ -10,7 +10,10 @@ package internals.
 
 - **End-to-end baselines** — every official ADS command the stack implements,
   measured as client → router → server round trips over real TCP. These are the
-  Go-side numbers that cross-stack comparisons are measured against.
+  Go-side numbers that the cross-stack comparison below measures the C# and C++
+  clients against.
+- **Cross-stack comparison** — the same router + server path driven by the
+  official C# and C++ clients, so the Go, C# and C++ numbers sit side by side.
 
 ## Go end-to-end baselines
 
@@ -49,30 +52,69 @@ Notes:
   and a `Read` into one measurement as a single-number proxy for request
   latency.
 
-## Cross-stack comparison (manual, C++)
+## Cross-stack comparison (Go | C# | C++)
 
-The official C++ stack's numbers come from the standalone AdsLib harness
-(`cpp/`, see `cpp/README.md`) run **manually** against the Go router and
-Go server — there is deliberately no Go test driver, the C++ side stays a
-pure-C++ project. The `bench` mode performs repeated read, write and
-write+read round trips and times them **in-process with
-`std::chrono::steady_clock`**: pure AMS round trips with no per-operation Go
-or IPC overhead, a fair comparison against the Go baselines below.
+The same client → Go router → Go server path, measured with three client
+stacks:
 
-Last measured snapshot on the development machine (AMD Ryzen 9 9950X,
-loopback; your numbers will differ):
+- **Go** — the in-process baselines above (Go client → router → server).
+- **C#** — the official Beckhoff managed client (`Beckhoff.TwinCAT.Ads`) as a
+  pure client, driven by an **automated Go test** (`csharp_test.go`) that
+  brings up the Go router + server, builds and runs the C# harness
+  (`compatibility/csharp/RouterInterop`, `bench` mode) and parses its `BENCH`
+  lines. It skips cleanly when no .NET SDK is present.
+- **C++** — the official Beckhoff C++ stack (AdsLib) as a standalone pure-C++
+  harness (`cpp/`, see `cpp/README.md`), run **manually** against the Go router
+  and server; there is deliberately no Go driver for it.
 
-| workload  | Go client | C++ client | C++ / Go |
-|-----------|----------:|-----------:|---------:|
-| read      |   14.4 µs |   17.5 µs |    1.2× |
-| write     |   14.5 µs |   16.6 µs |    1.1× |
-| round trip|   28.5 µs |   33.5 µs |    1.2× |
+All three time the same work — repeated reads/writes of a uint16 at index group
+1, offset 1 — timed client-side (Go `testing.B`, C# `Stopwatch`, C++
+`std::chrono::steady_clock`), so the comparison isolates the client stack
+against an identical Go backend. C# covers every command; the C++ harness covers
+read, write and round trip by design.
+
+Last measured snapshot on the development machine (AMD Ryzen 9 9950X, loopback;
+your numbers will differ):
+
+| command                    | code | Go client | C# client | C++ client |
+|----------------------------|------|----------:|----------:|-----------:|
+| Read Device Info           | 0x01 |   14.7 µs |   26.1 µs |          — |
+| Read                       | 0x02 |   14.7 µs |   27.0 µs |    17.1 µs |
+| Write                      | 0x03 |   14.6 µs |   26.1 µs |    16.3 µs |
+| Read State                 | 0x04 |   14.6 µs |   25.4 µs |          — |
+| Write Control              | 0x05 |   14.9 µs |   25.6 µs |          — |
+| Add Device Notification    | 0x06 |   17.3 µs |   30.0 µs |          — |
+| Delete Device Notification | 0x07 |   16.7 µs |   29.8 µs |          — |
+| Device Notification (push) | 0x08 |    8.0 µs † |   26.7 µs ‡ |         — |
+| Read Write                 | 0x09 |   14.9 µs |   26.1 µs |          — |
+| Write+Read round trip      |  —   |   29.0 µs |   52.3 µs |    32.8 µs |
+
+Notes:
+
+- **The push row († vs ‡) is not the same segment.** Go isolates the one-way
+  server→client delivery by triggering the change server-side. A one-way push
+  cannot be isolated from an out-of-process client, so the C# number is
+  **write → notification arrival** end to end: it issues a triggering write
+  (alternating values so each write changes the monitored sample) and stops the
+  clock when the on-change notification is received. The Go server pushes the
+  notification before it answers the write, so the C# figure captures
+  change-to-observe latency rather than the isolated delivery path — which is
+  why it tracks the C# write number instead of the Go push number.
+- **C++ coverage** is read, write and round trip only (three ops by design); the
+  remaining commands are exercised by the C# harness and the Go baselines.
 
 ## Running
 
+Go baselines and the automated C# column (same package, same fixed ports — run
+them, not other suites, concurrently):
+
 ```sh
-go test ./benchmark/ -bench=. -benchmem
+go test ./benchmark/ -bench=. -benchmem                      # Go baselines
+go test ./benchmark/ -run TestCSharpEndToEndBenchmark -v     # C# column; skips without a .NET SDK
 ```
+
+The C++ column is manual — see `cpp/README.md`: build AdsLib once, bring up a Go
+router + server, then run `./build/harness bench ...` against it.
 
 ## Ports
 

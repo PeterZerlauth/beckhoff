@@ -29,30 +29,30 @@ const (
 )
 
 // startRouterAndServe brings up a router and a Go server registered with it.
-// Everything is torn down via b.Cleanup. The router reads settings.json from
-// the working directory, so the benchmark chdirs into a temp dir for its
+// Everything is torn down via tb.Cleanup. The router reads settings.json from
+// the working directory, so the caller chdirs into a temp dir for its
 // lifetime. The server answers raw uint16 reads/writes on the benchmark index
-// group/offset. It returns the server for benchmarks that need to trigger
+// group/offset. It returns the server for callers that need to trigger
 // server-side changes.
-func startRouterAndServe(b *testing.B) *server.SymbolicServer {
-	return startRouterAndServeRemotes(b, "")
+func startRouterAndServe(tb testing.TB) *server.SymbolicServer {
+	return startRouterAndServeRemotes(tb, "")
 }
 
 // startRouterAndServeRemotes is startRouterAndServe with a RemoteConnections
 // JSON array injected (empty selects none). Cross-stack harnesses that
 // connect without a PortConnect handshake need their NetId configured as a
 // remote so the router adopts their link by source IP.
-func startRouterAndServeRemotes(b *testing.B, remoteConnections string) *server.SymbolicServer {
-	b.Helper()
+func startRouterAndServeRemotes(tb testing.TB, remoteConnections string) *server.SymbolicServer {
+	tb.Helper()
 
-	logger.GetLogger(b.TempDir(), 7)
+	logger.GetLogger(tb.TempDir(), 7)
 
-	work := b.TempDir()
+	work := tb.TempDir()
 	origDir, err := os.Getwd()
 	if err != nil {
-		b.Fatalf("getwd: %v", err)
+		tb.Fatalf("getwd: %v", err)
 	}
-	b.Cleanup(func() { _ = os.Chdir(origDir) })
+	tb.Cleanup(func() { _ = os.Chdir(origDir) })
 	if remoteConnections == "" {
 		remoteConnections = "[]"
 	}
@@ -65,17 +65,17 @@ func startRouterAndServeRemotes(b *testing.B, remoteConnections string) *server.
   }
 }`, benchNetId, benchRouterPort, remoteConnections)
 	if err := os.WriteFile(filepath.Join(work, "settings.json"), []byte(cfg), 0o666); err != nil {
-		b.Fatalf("write settings: %v", err)
+		tb.Fatalf("write settings: %v", err)
 	}
 	if err := os.Chdir(work); err != nil {
-		b.Fatalf("chdir: %v", err)
+		tb.Fatalf("chdir: %v", err)
 	}
 
 	r := router.NewRouter()
 	if err := r.Start(); err != nil {
-		b.Fatalf("router start: %v", err)
+		tb.Fatalf("router start: %v", err)
 	}
-	b.Cleanup(r.Stop)
+	tb.Cleanup(r.Stop)
 
 	srv := server.NewSymbolicServer(benchSrvPort, "BenchmarkServer")
 	// value is only touched from the OnRead/OnWrite callbacks, which the
@@ -107,9 +107,9 @@ func startRouterAndServeRemotes(b *testing.B, remoteConnections string) *server.
 	}
 	srv.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", benchRouterPort))
 	if err := srv.Start(); err != nil {
-		b.Fatalf("server start: %v", err)
+		tb.Fatalf("server start: %v", err)
 	}
-	b.Cleanup(srv.Stop)
+	tb.Cleanup(srv.Stop)
 	return srv
 }
 

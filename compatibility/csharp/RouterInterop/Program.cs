@@ -1,5 +1,5 @@
 // RouterInterop: the official C# stack as a counterpart for the Go router's
-// interop tests. Three modes, all speaking the official AMS/TCP protocol:
+// compatibility tests. Four modes, all speaking the official AMS/TCP protocol:
 //
 //	server <amsPort> [name]        — an AdsServer answering raw reads/writes
 //	                                on index group 1, offset 1 (uint16, init 42);
@@ -16,6 +16,13 @@
 //	                                notification on a symbol by path (the
 //	                                official handle-based flow), waits for the
 //	                                first push and prints NOTIFIED.
+//	bench <netId> <amsPort> [iters]
+//	                                — connects via the local router and times
+//	                                every official ADS command end to end,
+//	                                printing one "BENCH <op> <iters> <nanos>"
+//	                                line per command for the Go benchmark
+//	                                driver (benchmark/csharp_test.go). See
+//	                                benchmark/README.md for the methodology.
 //
 // Exit codes: 0 on success, 1 on usage/setup errors, 2 on protocol failure
 // (an unexpected error code or value).
@@ -38,6 +45,8 @@ switch (args[0])
 		return RunClient(args);
 	case "notify":
 		return RunNotify(args);
+	case "bench":
+		return RunBench(args);
 	default:
 		await Console.Error.WriteLineAsync($"unknown mode '{args[0]}'");
 		return 1;
@@ -166,6 +175,171 @@ static int RunNotify(string[] args)
 
 	Console.WriteLine("NOTIFY-TIMEOUT");
 	return 2;
+}
+
+static int RunBench(string[] args)
+{
+	// Bench iterations default to the C++ harness's, so the two are directly
+	// comparable; the Go driver may override.
+	const int kBenchWarmup = 200;
+	const int kBenchIterations = 5000;
+
+	if (args.Length < 3)
+	{
+		Console.Error.WriteLine("usage: RouterInterop bench <netId> <amsPort> [iterations]");
+		return 1;
+	}
+
+	int iterations = kBenchIterations;
+	if (args.Length > 3 && !int.TryParse(args[3], out iterations))
+	{
+		Console.Error.WriteLine($"invalid iterations: {args[3]}");
+		return 1;
+	}
+	if (iterations <= 0)
+	{
+		Console.Error.WriteLine("invalid iterations");
+		return 1;
+	}
+
+	using var client = new AdsClient();
+	client.Connect(args[1], ushort.Parse(args[2]));
+
+	const uint ig = 1;
+	const uint offset = 1;
+	const int size = 2;
+	var readBuf = new byte[size]; // the ReadWrite command reads its response here
+	var writeData = new byte[] { 0x39, 0x05 };
+	var pushData = new byte[] { 1, 0 };
+
+	// Convert an elapsed tick count to nanoseconds. Dividing before the
+	// multiply keeps the intermediate product inside Int64 even at a high
+	// stopwatch frequency.
+	long TicksToNanos(long ticks)
+	{
+		long freq = Stopwatch.Frequency;
+		return (ticks / freq) * 1_000_000_000L + (ticks % freq) * 1_000_000_000L / freq;
+	}
+
+	// Warm up the connection and the read/write paths so measured iterations
+	// are not penalised by cold caches or lazy client setup.
+	for (int i = 0; i < kBenchWarmup; i++)
+	{
+		client.ReadAsResult(ig, offset, size);
+		client.Write(ig, offset, writeData);
+	}
+
+	// Time one loop of body over `iterations` iterations and print it in the
+	// C++ harness's BENCH format so the Go driver parses both identically.
+	void Bench(string op, Action body)
+	{
+		long start = Stopwatch.GetTimestamp();
+		for (int i = 0; i < iterations; i++) body();
+		Console.WriteLine($"BENCH {op} {iterations} {TicksToNanos(Stopwatch.GetTimestamp() - start)}");
+	}
+
+	// 0x01 Read Device Info: the server answers with its name and version.
+	Bench("readdeviceinfo", () => client.ReadDeviceInfo());
+
+	// 0x02 Read.
+	Bench("read", () => client.ReadAsResult(ig, offset, size));
+
+	// 0x03 Write.
+	Bench("write", () => client.Write(ig, offset, writeData));
+
+	// 0x04 Read State.
+	Bench("readstate", () => client.ReadState());
+
+	// 0x05 Write Control: repeatedly write the same valid state. No state
+	// notification is registered, so this measures the command round trip.
+	var state = new StateInfo(AdsState.Run, 0);
+	Bench("writecontrol", () => client.WriteControl(state));
+
+	// 0x06 Add Device Notification: time the registration, then delete it
+	// outside the timed region so repeated iterations cannot leak
+	// server-side notifications.
+	var settings = new NotificationSettings(AdsTransMode.OnChange,
+		TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(500));
+	long addTotal = 0;
+	for (int i = 0; i < iterations; i++)
+	{
+		long t0 = Stopwatch.GetTimestamp();
+		uint handle = client.AddDeviceNotification(ig, offset, size, settings, null);
+		addTotal += Stopwatch.GetTimestamp() - t0;
+		client.DeleteDeviceNotification(handle);
+	}
+	Console.WriteLine($"BENCH addnotification {iterations} {TicksToNanos(addTotal)}");
+
+	// 0x07 Delete Device Notification: register a fresh notification as
+	// untimed setup, then time only its deletion.
+	long delTotal = 0;
+	for (int i = 0; i < iterations; i++)
+	{
+		uint handle = client.AddDeviceNotification(ig, offset, size, settings, null);
+		long t0 = Stopwatch.GetTimestamp();
+		client.DeleteDeviceNotification(handle);
+		delTotal += Stopwatch.GetTimestamp() - t0;
+	}
+	Console.WriteLine($"BENCH deletenotification {iterations} {TicksToNanos(delTotal)}");
+
+	// 0x09 Read Write: the official write-then-read command in one request.
+	Bench("readwrite", () => client.ReadWrite(ig, offset, readBuf, writeData));
+
+	// Write+Read round trip: not a separate command, but the single-number
+	// proxy for request latency the Go and C++ baselines also report.
+	Bench("roundtrip", () =>
+	{
+		client.Write(ig, offset, writeData);
+		client.ReadAsResult(ig, offset, size);
+	});
+
+	// 0x08 Device Notification push, measured end to end. A one-way push
+	// cannot be isolated from the client side (the trigger and the delivery
+	// are in different processes), so this times a triggering write through
+	// to the pushed notification: issue Write, then stop the clock when the
+	// on-change notification for (1,1) arrives. The Go server pushes the
+	// notification before answering the write, so the arrival is captured
+	// here rather than inferred from the write response. This is the
+	// change-to-observe latency, not the server-side one-way delivery the Go
+	// baseline isolates; benchmark/README.md spells out the difference.
+	// Run last: its alternating writes would otherwise perturb the value the
+	// earlier write/readwrite benchmarks use.
+	long notifStamp = 0;
+	client.AdsNotification += (_, _) =>
+		Interlocked.Exchange(ref notifStamp, Stopwatch.GetTimestamp());
+	uint pushHandle = client.AddDeviceNotification(ig, offset, size, settings, null);
+
+	long pushTotal = 0;
+	for (int i = 0; i < iterations; i++)
+	{
+		// Alternate the written value so every write changes the monitored
+		// sample and therefore pushes (the server dedups unchanged values).
+		pushData[0] = (byte)(i % 2 == 0 ? 1 : 2);
+		Interlocked.Exchange(ref notifStamp, 0);
+		long t0 = Stopwatch.GetTimestamp();
+		client.Write(ig, offset, pushData);
+		long notifT = Volatile.Read(ref notifStamp);
+		if (notifT == 0)
+		{
+			// The push should land before the write response; wait briefly as
+			// a fallback rather than mis-attributing a later notification.
+			long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+			while (Volatile.Read(ref notifStamp) == 0 && Stopwatch.GetTimestamp() < deadline)
+				Thread.SpinWait(64);
+			notifT = Volatile.Read(ref notifStamp);
+			if (notifT == 0)
+			{
+				Console.Error.WriteLine("notification push did not arrive");
+				return 2;
+			}
+		}
+		pushTotal += notifT - t0;
+	}
+	client.DeleteDeviceNotification(pushHandle);
+	Console.WriteLine($"BENCH notificationpush {iterations} {TicksToNanos(pushTotal)}");
+
+	Console.Out.Flush();
+	return 0;
 }
 
 /// <summary>
