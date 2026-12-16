@@ -2,6 +2,7 @@ package router
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -58,6 +59,51 @@ func TestAdoptRemoteFirstWins(t *testing.T) {
 	}
 	if !r.remoteAlive(netid) {
 		t.Error("remoteAlive = false after adoption")
+	}
+}
+
+// TestDialRemoteRejectsSelfDial verifies the self-dial guard: a remote whose
+// address is this router's own listener must not adopt a route on the
+// outbound dial — doing so would permanently occupy the NetId and block the
+// inbound adoption paths (IP match / router hello) for it. The route must
+// stay free for a later inbound adoption.
+func TestDialRemoteRejectsSelfDial(t *testing.T) {
+	logger.GetLogger(t.TempDir(), 7)
+	r := NewRouter()
+	t.Cleanup(r.Stop)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	r.listener = ln
+
+	netid := ams.NetId{192, 168, 1, 21, 1, 1}
+
+	orig := remoteRouterAddress
+	remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
+	t.Cleanup(func() { remoteRouterAddress = orig })
+
+	// The dial lands on the router's own listener; the guard must refuse
+	// it instead of adopting the self-connection.
+	if err := r.dialRemote(RemoteConnection{
+		Name: "self", Address: "127.0.0.1",
+		NetId: netid.String(), Type: "TCP_IP", OfficialPeer: true,
+	}, netid); !errors.Is(err, errSelfRemote) {
+		t.Fatalf("dialRemote err = %v, want errSelfRemote", err)
+	}
+
+	if r.remoteAlive(netid) {
+		t.Error("self-dial adopted a route; route must stay free for inbound peers")
+	}
+
+	// With the self-dial refused, the inbound path must still be able to
+	// adopt the NetId.
+	peerConn, peer := net.Pipe()
+	defer peer.Close()
+	if !r.adoptRemote(netid, NewClient(peerConn, r)) {
+		t.Error("inbound adoption after refused self-dial failed; route must be free")
 	}
 }
 

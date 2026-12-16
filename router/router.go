@@ -506,6 +506,12 @@ var (
 	remoteDialTimeout = 10 * time.Second
 )
 
+// errSelfRemote marks a remote whose address is this router's own listener:
+// dialing it connects the router to itself, and adopting that link would
+// permanently block the inbound adoption path (IP match / router hello) for
+// its NetId.
+var errSelfRemote = errors.New("remote address is this router itself")
+
 // remoteRouterAddress returns the endpoint connectRemote dials for a remote
 // router: the TLS port for secure remotes, the standard router port
 // otherwise. A package-level variable so tests can point it at a local
@@ -554,6 +560,18 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 		}
 
 		if err := r.dialRemote(rc, netid); err != nil {
+			if errors.Is(err, errSelfRemote) {
+				// A permanent configuration error: the remote lives at
+				// this router's own address, so the outbound dial can
+				// never establish a useful link. Give up on it — the
+				// route can only come up inbound — instead of retrying
+				// forever.
+				r.log.Warn("Remote address points at this router; skipping outbound dial",
+					"name", rc.Name,
+					"netid", rc.NetId,
+				)
+				return
+			}
 			r.log.Warn("Remote connect failed",
 				"name", rc.Name,
 				"netid", rc.NetId,
@@ -611,6 +629,16 @@ func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 		conn = c
 	}
 
+	if r.isOwnListener(conn.RemoteAddr()) {
+		// The dial landed on this router's own listener: the remote is
+		// configured with the router's own address. Adopting the link
+		// would occupy the NetId's route forever and block the inbound
+		// adoption paths (IP match / router hello) — refuse the dial and
+		// leave the route free for inbound peers.
+		_ = conn.Close()
+		return fmt.Errorf("dial %s: %w", addr, errSelfRemote)
+	}
+
 	client := NewClient(conn, r)
 	client.netId = netid
 	if !r.adoptRemote(netid, client) {
@@ -646,6 +674,49 @@ func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 
 	go client.RunWithoutRegister()
 	return nil
+}
+
+// isOwnListener reports whether a dial to addr would land on one of this
+// router's own listeners — i.e. the remote is configured with an address the
+// router itself serves. Such a link is a self-connection: adopting it would
+// occupy the NetId's route and block the inbound adoption paths for it.
+func (r *Router) isOwnListener(addr net.Addr) bool {
+	tcpAddr, ok := addr.(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	for _, ln := range []net.Listener{r.listener, r.tlsListener} {
+		if ln == nil {
+			continue
+		}
+		la, ok := ln.Addr().(*net.TCPAddr)
+		if !ok || la.Port != tcpAddr.Port {
+			continue
+		}
+		if la.IP.Equal(tcpAddr.IP) {
+			return true
+		}
+		// A wildcard bind serves every local address on its port, so a
+		// dial to any local address on that port is a self-dial too.
+		if la.IP.IsUnspecified() && isLocalAddress(tcpAddr.IP) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLocalAddress reports whether ip belongs to a local network interface.
+func isLocalAddress(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if iface, ok := a.(*net.IPNet); ok && iface.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // configuredRemote returns the remote-connection config for netid and
