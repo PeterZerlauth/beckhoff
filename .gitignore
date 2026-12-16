@@ -31,3 +31,7 @@ tmp/
 # C# build artifacts (interop hosts)
 obj/
 bin/
+
+# C++ cross-stack project: AdsLib checkout and harness build output
+benchmark/cpp/adslib/
+benchmark/cpp/build/
