@@ -1,10 +1,12 @@
 // Package interop contains the cross-stack tests: the Go stack against the
-// official Beckhoff C# ADS stack. The C# counterparts are the harness under
+// official Beckhoff C# ADS stack. The counterparts are the harness under
 // csharp/RouterInterop, the official-router host under csharp/OfficialRouter,
 // the UDP discovery host under csharp/UdpDisco, the sum-command client host
 // under csharp/SumClient and the state-change client host under
 // csharp/StateClient; the tests build them with the local .NET SDK and skip
-// when no SDK is available.
+// when no SDK is available. The official C++ stack (AdsLib) is a standalone
+// pure-C++ project under benchmark/cpp/ (see its README): its scenarios run
+// manually against a running Go router/server, not from this suite.
 //
 // Fixed ports (router 48994, C# server 25094, Go server 25093; official
 // router 48993/48992 with Go server 25092 and C# server 25091; UDP
@@ -101,6 +103,21 @@ func TestRouterInterop(t *testing.T) {
 		}
 		return ads.DeviceSymbolNotFound
 	}
+	// ReadWrite (0x09): official write-then-read semantics — apply the
+	// write, then answer with the new value.
+	goSrv.Server.OnReadWrite = func(g, o uint32, readData, writeData []byte) ads.ErrorCode {
+		if g == 1 && o == 1 {
+			if len(writeData) >= 2 {
+				value = binary.LittleEndian.Uint16(writeData)
+			}
+			if len(readData) >= 2 {
+				binary.LittleEndian.PutUint16(readData, value)
+				return ads.NoError
+			}
+			return ads.DeviceInvalidSize
+		}
+		return ads.DeviceSymbolNotFound
+	}
 	goSrv.AddSymbol(server.Symbol{Name: "MAIN.nValue", IndexGroup: 1, IndexOffset: 1, Size: 2, DataType: ads.DtInt16, Type: "INT"})
 	goSrv.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
 	if err := goSrv.Start(); err != nil {
@@ -170,7 +187,18 @@ func TestRouterInterop(t *testing.T) {
 	if v := binary.LittleEndian.Uint16(buf); v != 57 {
 		t.Errorf("C# server value after write = %d, want 57", v)
 	}
-	t.Log("scenario 1 OK (go -> router -> c# server)")
+
+	// ReadWrite (0x09): the official write-then-read command in one
+	// request — the response carries the post-write value, which only a
+	// server that wrote before reading can return correctly.
+	rwBuf := make([]byte, 2)
+	if err := gc.ReadWrite(1, 1, rwBuf, []byte{0x5D, 0x00}); err != nil {
+		t.Fatalf("readwrite C# server: %v", err)
+	}
+	if v := binary.LittleEndian.Uint16(rwBuf); v != 93 {
+		t.Errorf("C# server readwrite value = %d, want 93", v)
+	}
+	t.Log("scenario 1 OK (go -> router -> c# server, incl. readwrite)")
 
 	// --- Scenario 1b: the C# server survives a peer-closed note ---------
 	//
@@ -202,8 +230,8 @@ func TestRouterInterop(t *testing.T) {
 	if !reachable {
 		t.Fatal("C# server route died after the peer-closed note")
 	}
-	if afterNote != 57 {
-		t.Errorf("C# server value after note = %d, want 57", afterNote)
+	if afterNote != 93 {
+		t.Errorf("C# server value after note = %d, want 93", afterNote)
 	}
 	t.Log("scenario 1b OK (c# server survived the peer-closed note)")
 
@@ -213,10 +241,12 @@ func TestRouterInterop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("c# client: %v (output: %s)", err, out)
 	}
-	if !strings.Contains(string(out), "READ 0 77") || !strings.Contains(string(out), "WRITE 0 57") {
+	if !strings.Contains(string(out), "READ 0 77") ||
+		!strings.Contains(string(out), "WRITE 0 57") ||
+		!strings.Contains(string(out), "READWRITE 93") {
 		t.Errorf("c# client read/write mismatch: %s", out)
 	}
-	t.Log("scenario 2 OK (c# -> router -> go server)")
+	t.Log("scenario 2 OK (c# -> router -> go server, incl. readwrite)")
 
 	// --- Scenario 3: C# notification on a Go-server symbol --------------
 	//
@@ -363,6 +393,21 @@ func TestOfficialRouterInterop(t *testing.T) {
 		}
 		return ads.DeviceSymbolNotFound
 	}
+	// ReadWrite (0x09): the harness client mode ends with the combined
+	// write-then-read command, so the server must handle it.
+	goSrv.OnReadWrite = func(g, o uint32, readData, writeData []byte) ads.ErrorCode {
+		if g == 1 && o == 1 {
+			if len(writeData) >= 2 {
+				goValue = binary.LittleEndian.Uint16(writeData)
+			}
+			if len(readData) >= 2 {
+				binary.LittleEndian.PutUint16(readData, goValue)
+				return ads.NoError
+			}
+			return ads.DeviceInvalidSize
+		}
+		return ads.DeviceSymbolNotFound
+	}
 	goSrv.SetRouterAddress(goAddr)
 	if err := goSrv.Start(); err != nil {
 		t.Fatalf("go server start: %v", err)
@@ -426,8 +471,9 @@ func TestOfficialRouterInterop(t *testing.T) {
 	// The client's first request makes the official dial the configured Go
 	// route; the Go router adopts the inbound link by source IP (127.0.0.1,
 	// the loopback source of the official's dial). The retry loop absorbs
-	// the cold dial. A partial run may have written 57 before failing, so
-	// the initial read accepts 77 (fresh) or 57 (previous attempt).
+	// the cold dial. A partial run may have written 57 before failing (the
+	// client mode ends with ReadWrite 93), so the initial read accepts 77
+	// (fresh), 57 (previous attempt) or 93 (ReadWrite landed, response lost).
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		cc := exec.Command(dotnet, harnessDll, "client", testNetId,
@@ -437,7 +483,8 @@ func TestOfficialRouterInterop(t *testing.T) {
 		if err == nil &&
 			strings.Contains(string(out), "WRITE 0 57") &&
 			(strings.Contains(string(out), "READ 0 77") ||
-				strings.Contains(string(out), "READ 0 57")) {
+				strings.Contains(string(out), "READ 0 57") ||
+				strings.Contains(string(out), "READ 0 93")) {
 			t.Log("scenario A OK (c# -> official -> router -> go server)")
 			break
 		}

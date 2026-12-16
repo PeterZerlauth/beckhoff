@@ -7,8 +7,10 @@
 //	                                AmsRouter__LoopbackIP/Port environment preset
 //	                                and prints SERVER-READY when up.
 //	client <netId> <amsPort>       — connects via the local router, reads (1,1),
-//	                                writes 57 to (1,1), reads it back; prints
-//	                                READ/WRITE result lines for the Go test.
+//	                                writes 57 to (1,1), reads it back, then
+//	                                ReadWrites 93 in one command (the official
+//	                                write-then-read); prints READ/WRITE/
+//	                                READWRITE result lines for the Go test.
 //	notify <netId> <amsPort> <symbolPath>
 //	                                — connects, registers an on-change device
 //	                                notification on a symbol by path (the
@@ -97,7 +99,26 @@ static int RunClient(string[] args)
 	}
 	var value2 = BinaryPrimitives.ReadUInt16LittleEndian(read2.Data.Span);
 	Console.WriteLine($"WRITE 0 {value2}");
-	return value2 == 57 ? 0 : 2;
+	if (value2 != 57)
+	{
+		return 2;
+	}
+
+	// ReadWrite (ADS command 0x09): the official write-then-read command —
+	// one request whose response carries the post-write value.
+	try
+	{
+		var rwBuf = new byte[2];
+		client.ReadWrite(1, 1, rwBuf, new byte[] { 0x5D, 0x00 }); // write 93
+		var rwValue = BinaryPrimitives.ReadUInt16LittleEndian(rwBuf);
+		Console.WriteLine($"READWRITE {rwValue}");
+		return rwValue == 93 ? 0 : 2;
+	}
+	catch (AdsErrorException e)
+	{
+		Console.WriteLine($"READWRITE-FAIL {(int)(uint)e.ErrorCode}");
+		return 2;
+	}
 }
 
 static int RunNotify(string[] args)
@@ -149,9 +170,10 @@ static int RunNotify(string[] args)
 
 /// <summary>
 /// A minimal official server: raw uint16 read/write on index group 1,
-/// offset 1 (initial value 42). No symbols — the Go interop test drives it
-/// through raw index-group commands, which is exactly what the router
-/// forwards between the stacks.
+/// offset 1 (initial value 42), plus the ReadWrite command on the same
+/// address. No symbols — the Go interop test drives it through raw
+/// index-group commands, which is exactly what the router forwards between
+/// the stacks.
 /// </summary>
 sealed class InteropServer : AdsServer
 {
@@ -182,5 +204,24 @@ sealed class InteropServer : AdsServer
 			return Task.FromResult(new ResultWrite(AdsErrorCode.NoError, invokeId));
 		}
 		return Task.FromResult(new ResultWrite(AdsErrorCode.DeviceSymbolNotFound, invokeId));
+	}
+
+	// ReadWrite (ADS command 0x09): official write-then-read semantics —
+	// apply the write, then answer with the new value. The base class
+	// replies ServiceNotSupported (0x701) unless this is overridden.
+	protected override Task<ResultReadWriteBytes> OnReadWriteAsync(AmsAddress sender, uint invokeId,
+		uint indexGroup, uint indexOffset, int readLength, ReadOnlyMemory<byte> writeData, CancellationToken cancel)
+	{
+		if (indexGroup == 1 && indexOffset == 1 && readLength >= 2)
+		{
+			if (writeData.Length >= 2)
+			{
+				_value = BinaryPrimitives.ReadUInt16LittleEndian(writeData.Span);
+			}
+			var buf = new byte[readLength];
+			BinaryPrimitives.WriteUInt16LittleEndian(buf, _value);
+			return Task.FromResult(ResultReadWriteBytes.CreateSuccess(buf, invokeId));
+		}
+		return Task.FromResult(ResultReadWriteBytes.CreateError(AdsErrorCode.DeviceSymbolNotFound, invokeId));
 	}
 }

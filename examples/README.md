@@ -13,7 +13,10 @@ its own terminal:
 
    Listens on `127.0.0.1:48898` with NetId `192.168.1.20.1.1`. The file
    layout matches the official Beckhoff router's `appsettings.json`, so the
-   same configuration drives both routers.
+   same configuration drives both routers. The bundled configuration also
+   declares one remote (`cpp-harness`, NetId `192.168.1.21.1.1`,
+   `OfficialPeer: true`) so the official C++ stack can connect without a
+   PortConnect handshake — see [benchmark/cpp](../benchmark/cpp/).
 
 2. **server** — a `SymbolicServer` on port 25000:
 
@@ -21,9 +24,10 @@ its own terminal:
    go run ./examples/server
    ```
 
-   Exposes three symbols (UDINT/REAL/STRING), an RPC method
-   (`FB_Math#M_Add`), and a background task that bumps the counter once a
-   second and pushes on-change notifications.
+   Exposes three symbols (UDINT/REAL/STRING) with read, write and
+   ReadWrite (0x09) callbacks, an RPC method (`FB_Math#M_Add`), and a
+   background task that bumps the counter once a second and pushes
+   on-change notifications.
 
 3. **client** — connects through the router and exercises the read/write
    surface:
@@ -64,6 +68,6 @@ its own terminal:
 The repository root additionally ships a single-process demo that runs
 router + server together (`go run .`). See the [repository
 README](../README.md) for the client-side snippet and the router
-configuration reference, [specs/README.md](../specs/README.md) for protocol
+configuration reference, [specifications/README.md](../specifications/README.md) for protocol
 details, and [interop/](../interop/) for cross-stack tests against the
 official C# stack.

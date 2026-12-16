@@ -57,6 +57,20 @@ func main() {
 		copy(data[indexOffset:], writeData)
 		return ads.NoError
 	}
+	// ReadWrite (0x09): the official write-then-read command — apply the
+	// write, then answer with the new value in one request.
+	srv.OnReadWrite = func(indexGroup, indexOffset uint32, readData, writeData []byte) ads.ErrorCode {
+		if indexGroup != demoGroup ||
+			uint64(indexOffset)+uint64(len(readData)) > uint64(len(data)) ||
+			uint64(indexOffset)+uint64(len(writeData)) > uint64(len(data)) {
+			return ads.DeviceSymbolNotFound
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		copy(data[indexOffset:], writeData)
+		copy(readData, data[indexOffset:indexOffset+uint32(len(readData))])
+		return ads.NoError
+	}
 
 	srv.AddSymbol(server.Symbol{
 		Name: "MAIN.nCounter", IndexGroup: demoGroup, IndexOffset: offCounter,
