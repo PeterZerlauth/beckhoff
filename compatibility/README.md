@@ -1,4 +1,4 @@
-# interop
+# compatibility
 
 Cross-stack tests: the Go stack against the **official Beckhoff C# ADS
 stack** (`Beckhoff.TwinCAT.Ads` / `Beckhoff.TwinCAT.Ads.Server`, NuGet
@@ -9,23 +9,20 @@ and drives three scenarios through the Go router:
 
 1. Go client → Go router → C# `AdsServer` (read/write round trip plus the
    combined ReadWrite command 0x09 — the official write-then-read), plus a
-   peer-closed-note regression: the C# server must survive the disconnect
-   announcement (`ams.AmsTcpCmdPeerClosedNote`, 0x1004).
+   disconnect regression: the C# server must recover after a client drops
+   and a fresh one must still reach it.
 2. C# `AdsClient` → Go router → Go `SymbolicServer` (read/write round trip
    plus ReadWrite 0x09).
 3. C# on-change device notification on a Go-server symbol, triggered by a
    Go-side write.
 
+`sum_test.go` and `state_test.go` add the sum-command and state-change
+scenarios against `csharp/SumClient` and `csharp/StateClient`.
+
 The official **C++ stack** (AdsLib) is a standalone pure-C++ project under
 `benchmark/cpp/` — built with clang and driven manually (client round trip
 incl. ReadWrite, notification, benchmark); no Go test compiles or runs it.
 See `benchmark/cpp/README.md`.
-
-`route_services_test.go` additionally pins how the official managed router
-handles the AMS/UDP route services: it binds no UDP socket, so AddRoute /
-DeleteRoute / ReadRoutes (and ServerInfo) get no answer — UDP route
-management is a native-XAE feature. `csharp/RouteDiscoHost` starts the
-official router with an explicit UDP port for that test.
 
 ## Requirements
 
@@ -37,10 +34,11 @@ official router with an explicit UDP port for that test.
 ## Running
 
 ```sh
-go test ./interop/ -v
+go test ./compatibility/ -v
 ```
 
 Fixed ports: router **48994**, C# server **25094**, Go server **25093**;
-route-service scenario **48990** (tcp) / **48989** (loopback) / **48991**
-(udp). Never run this suite concurrently with another test suite — the
+official-router scenario **48993**/**48992** with Go server **25092** and
+C# server **25091**; sum-command Go server **25099**; state-change Go server
+**25100**. Never run this suite concurrently with another test suite — the
 ports and the router's loopback registration are process-global.

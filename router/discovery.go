@@ -3,8 +3,6 @@ package router
 import (
 	"net"
 	"os"
-
-	"github.com/PeterZerlauth/beckhoff/adsutility"
 )
 
 // discoveryLoop answers AMS/UDP discovery requests on pc. Only ServerInfo
@@ -26,16 +24,16 @@ func (r *Router) discoveryLoop(pc net.PacketConn) {
 			return
 		}
 
-		req, err := adsutility.Unmarshal(buf[:n])
+		req, err := discoUnmarshal(buf[:n])
 		if err != nil {
 			r.log.Warn("UDP discovery: bad request", "from", from, "error", err)
 			continue
 		}
-		if req.Response || req.ServiceID != adsutility.ServiceServerInfo {
+		if req.Response || req.ServiceID != svcServerInfo {
 			continue
 		}
 
-		data, err := adsutility.Marshal(r.discoveryResponse(req))
+		data, err := discoMarshal(r.discoveryResponse(req))
 		if err != nil {
 			r.log.Warn("UDP discovery: bad response", "error", err)
 			continue
@@ -50,24 +48,24 @@ func (r *Router) discoveryLoop(pc net.PacketConn) {
 // NetId, the host name and a description; the address field carries the
 // router endpoint (NetId + TCP router port). The TwinCAT version tag is
 // deliberately absent — this is not a TwinCAT runtime.
-func (r *Router) discoveryResponse(req *adsutility.Message) *adsutility.Message {
+func (r *Router) discoveryResponse(req *discoMessage) *discoMessage {
 	hostname, err := os.Hostname()
 	if err != nil {
 		hostname = ""
 	}
-	return &adsutility.Message{
+	return &discoMessage{
 		InvokeID:  req.InvokeID,
-		ServiceID: adsutility.ServiceServerInfo,
+		ServiceID: svcServerInfo,
 		Response:  true,
-		Address: adsutility.Address{
+		Address: discoAddress{
 			NetID: r.localNetId,
 			Port:  r.tcpPort,
 		},
-		Tags: []adsutility.Tag{
-			adsutility.ResultTag(0),
-			adsutility.NetIDTag(r.localNetId),
-			adsutility.StringTag(adsutility.TagComputerName, hostname),
-			adsutility.StringTag(adsutility.TagDescription, "beckhoff go router"),
+		Tags: []discoTag{
+			discoResultTag(0),
+			discoNetIDTag(r.localNetId),
+			discoStringTag(tagComputerName, hostname),
+			discoStringTag(tagDescription, "beckhoff go router"),
 		},
 	}
 }

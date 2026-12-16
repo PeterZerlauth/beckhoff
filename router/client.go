@@ -17,25 +17,18 @@ type Client struct {
 	router *Router
 	netId  ams.NetId
 	port   uint16
-	mu     sync.Mutex
-
-	// registered is true once the client finished the PortConnect handshake:
-	// a local device. Only registered clients track peers and announce
-	// their disconnect; remote router connections manage their own clients
-	// and must not emit notes into the local network.
-	registered bool
-
-	// peers lists the local routes this client forwarded packets to; each
-	// gets a peer-closed note on disconnect. Only this client's goroutine
-	// touches the map, so it needs no lock.
-	peers map[routeKey]struct{}
+	// outbound marks a client this router dialed (see dialRemote). An
+	// inbound remote link that carries data supersedes such a dial so two
+	// routers that dial each other converge on one link; see
+	// replaceRemoteDial.
+	outbound bool
+	mu       sync.Mutex
 }
 
 func NewClient(conn net.Conn, r *Router) *Client {
 	return &Client{
 		conn:   conn,
 		router: r,
-		peers:  make(map[routeKey]struct{}),
 	}
 }
 
@@ -136,16 +129,7 @@ func (c *Client) routeAMS(frame []byte) {
 	dest := ams.NetId(body[0:6])
 	destPort := binary.LittleEndian.Uint16(body[6:8])
 
-	err := c.router.Forward(dest, destPort, frame)
-	if err == nil && c.registered {
-		// Record the destination for the disconnect announcement
-		// (notifyPeersClosed); written once per destination.
-		key := routeKey{netId: dest, port: destPort}
-		if _, ok := c.peers[key]; !ok {
-			c.peers[key] = struct{}{}
-		}
-	}
-	if err != nil {
+	if err := c.router.Forward(dest, destPort, frame); err != nil {
 		log.Println("Forward error:", err)
 	}
 	allocator.PutBuffer(frame)
@@ -154,11 +138,10 @@ func (c *Client) routeAMS(frame []byte) {
 // handleRegister performs the router side of the PortConnect handshake (see
 // specs/README.md §2): it registers a route and answers with the assigned
 // port. A requested port of 0 (UNFIXEDPORT) asks for a free dynamic port;
-// official clients may query GetLocalId (0x1002) first. A router hello
-// (0x1005) instead identifies a router-to-router link (Go extension). An
-// AMS data frame as the first frame identifies an official-style remote
-// link: it is adopted by source IP (see adoptRemoteByIP) and the frame is
-// returned to the caller for processing.
+// official clients may query GetLocalId (0x1002) first. An AMS data frame
+// as the first frame identifies a remote router link: it is adopted by
+// source IP (see adoptRemoteByIP) and the frame is returned to the caller
+// for processing.
 func (c *Client) handleRegister() ([]byte, error) {
 	for {
 		command, pkt, err := c.readPacket()
@@ -179,11 +162,6 @@ func (c *Client) handleRegister() ([]byte, error) {
 			allocator.PutBuffer(pkt)
 			return nil, err
 
-		case ams.AmsTcpCmdRouterHello:
-			err = c.handleRouterHello(pkt[ams.TcpHeaderSize:])
-			allocator.PutBuffer(pkt)
-			return nil, err
-
 		default:
 			if command == ams.AmsTcpCmdPacket && c.adoptRemoteByIP() {
 				return pkt, nil
@@ -198,9 +176,11 @@ func (c *Client) handleRegister() ([]byte, error) {
 // adoptRemoteByIP adopts an inbound connection as a remote router link when
 // its source IP matches a configured remote — the official router's
 // no-handshake model, in which the first AMS data frame identifies the link
-// and the source IP supplies the peer's NetId. Returns false when the
-// connection carries no TCP address, no configured remote matches the source
-// IP, or the route is already taken (first-wins).
+// and the source IP supplies the peer's NetId. If the route is already taken
+// by this router's own outbound dial, the inbound link supersedes it; an
+// established inbound route is kept instead (first-wins). Returns false when
+// the connection carries no TCP address, no configured remote matches the
+// source IP, or a first-wins rejection applies.
 func (c *Client) adoptRemoteByIP() bool {
 	tcpAddr, ok := c.conn.RemoteAddr().(*net.TCPAddr)
 	if !ok {
@@ -221,39 +201,22 @@ func (c *Client) adoptRemoteByIP() bool {
 			continue
 		}
 		c.netId = id
-		if !c.router.adoptRemote(id, c) {
-			return false
+		if c.router.adoptRemote(id, c) {
+			c.router.log.Info("Remote router connected", "netid", id, "via", "ip-match")
+			return true
 		}
-		c.router.log.Info("Remote router connected", "netid", id, "via", "ip-match")
-		return true
+		// A route for this NetId already exists. When it is this router's
+		// own outbound dial, the peer dialed in as well: the inbound link
+		// carries the peer's traffic, so it takes over and the redundant
+		// dial is closed. This is how two routers that dial each other
+		// converge on a single link.
+		if c.router.replaceRemoteDial(id, c) {
+			c.router.log.Info("Remote router connected", "netid", id, "via", "ip-match", "superseded", "outbound dial")
+			return true
+		}
+		return false
 	}
 	return false
-}
-
-// handleRouterHello adopts an inbound router-to-router link: the hello
-// carries the peer's AMS NetId, which must be a configured remote; the
-// first connection for a NetId wins. On success the connection carries AMS
-// traffic like any remote route (RunWithoutRegister's read loop).
-func (c *Client) handleRouterHello(body []byte) error {
-	netId, ok := ams.ParseRouterHello(body)
-	if !ok {
-		return fmt.Errorf("router hello payload too short: %d bytes", len(body))
-	}
-	rc, configured := c.router.configuredRemote(netId)
-	if !configured {
-		return fmt.Errorf("router hello from unconfigured NetId %v", netId)
-	}
-	if err := c.verifyRemoteTls(rc, netId); err != nil {
-		return err
-	}
-
-	c.netId = netId
-	if !c.router.adoptRemote(netId, c) {
-		return fmt.Errorf("remote route for %v already established", netId)
-	}
-
-	c.router.log.Info("Remote router connected", "netid", netId)
-	return nil
 }
 
 // handlePortConnect completes the PortConnect half of handleRegister.
@@ -272,7 +235,6 @@ func (c *Client) handlePortConnect(body []byte) error {
 		return err
 	}
 	c.port = port
-	c.registered = true
 
 	var res [14]byte
 	binary.LittleEndian.PutUint16(res[0:2], ams.AmsTcpCmdPortConnect)
@@ -318,31 +280,5 @@ func (c *Client) shutdown() {
 	}
 	c.router.RemoveClient(c)
 
-	// Announce the disconnect to the local endpoints this client talked to,
-	// so they can clean up per-client state. Best effort.
-	c.notifyPeersClosed()
-
 	c.conn.Close()
-}
-
-// notifyPeersClosed sends every recorded peer a peer-closed note carrying
-// this client's AMS identity.
-func (c *Client) notifyPeersClosed() {
-	if !c.registered || len(c.peers) == 0 {
-		return
-	}
-	for key := range c.peers {
-		peer := c.router.localPeer(key)
-		if peer == nil || peer == c {
-			continue
-		}
-		frame := make([]byte, ams.TcpHeaderSize+ams.RouterNotePeerClosedSize)
-		binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPeerClosedNote)
-		binary.LittleEndian.PutUint32(frame[2:6], ams.RouterNotePeerClosedSize)
-		copy(frame[ams.TcpHeaderSize:],
-			ams.BuildRouterNotePeerClosed(c.netId, c.port))
-		if err := peer.Send(frame); err != nil {
-			log.Printf("Peer note failed: %v\n", err)
-		}
-	}
 }

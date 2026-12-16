@@ -27,17 +27,12 @@ jobs:
       with:
         go-version: ${{ matrix.go-version }}
 
-    # The interop tests build and run the vendored C# harness against the
-    # official Beckhoff ADS stack; without a .NET SDK they skip.
+    # The compatibility tests build and run the vendored C# harness against
+    # the official Beckhoff ADS stack; without a .NET SDK they skip.
     - name: Set up .NET
       uses: actions/setup-dotnet@v4
       with:
         dotnet-version: '8.0.x'
-
-    # The AdsUtil GUI backend (adsutility/gui/x11) is raw Xlib via cgo;
-    # the headers are not guaranteed on the runner image.
-    - name: Install X11 headers
-      run: sudo apt-get update && sudo apt-get install -y libx11-dev
 
     - name: Build
       run: go build ./...

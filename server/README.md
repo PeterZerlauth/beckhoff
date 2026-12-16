@@ -158,35 +158,6 @@ fire on-change watchers of the state group. A `WriteControl` with an
 out-of-range state is rejected and pushes nothing. Wire format:
 [specifications/README.md](../specifications/README.md) §5.
 
-## Client disconnect lifecycle
-
-Set `srv.OnClientDisconnect` to learn when a client that talked to this
-server disconnects:
-
-```go
-srv.OnClientDisconnect = func(netId ams.NetId, port uint16) {
-    log.Printf("client %v:%d gone", netId, port)
-}
-```
-
-Two things happen when the Go router announces a disconnect with a router
-note (command `0x1004`, note type `RouterNotePeerClosed` — a **Go-stack
-extension**: official routers never send these notes, so everything degrades
-gracefully without them):
-
-* The disconnecting client's device notifications are **reaped
-  automatically** — otherwise they would keep pushing samples (and burning
-  cycle tickers) towards a dead AMS address forever. The reap runs before
-  the hook fires, so when user code runs the orphaned registrations are
-  already gone. Notifications of other, still-connected clients are
-  untouched.
-* The `OnClientDisconnect` hook fires with the peer's AMS identity. It runs
-  on the connection's reader goroutine and must not block.
-
-Against an official router the hook simply never fires — use it for
-per-client bookkeeping (sessions, subscriptions owned by a connection), not
-as a correctness-critical path.
-
 ## Named symbols
 
 A `SymbolicServer` wraps a normal `Server` and adds the official ADS symbol

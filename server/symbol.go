@@ -121,10 +121,7 @@ func NewSymbolicServer(port uint16, name string) *SymbolicServer {
 
 	// Re-point the AMS connection's handler at the SymbolicServer, so
 	// symbol commands are intercepted before reaching the plain server.
-	// Re-wire the router-note channel on the new connection: disconnect
-	// notes must reach handleRouterNote, like on a plain server.
 	inner.conn = ams.NewConnection(port, ss, inner.log)
-	inner.conn.SetNoteHandler(inner.handleRouterNote)
 	return ss
 }
 

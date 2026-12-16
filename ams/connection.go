@@ -31,7 +31,7 @@ type Connection struct {
 	log     *slog.Logger
 
 	// noteHandler receives the payloads of router note frames
-	// (AmsTcpCmdRouterNote, AmsTcpCmdPeerClosedNote) instead of them going
+	// (AmsTcpCmdRouterNote) instead of them going
 	// to the packet handler. It runs on the reader goroutine and must not
 	// block: the payload buffer is recycled right after it returns.
 	noteHandler func(payload []byte)
@@ -184,9 +184,9 @@ func (c *Connection) loop() {
 			continue
 		}
 
-		// Router-level frame: a note goes to the note handler, anything
-		// else is dropped.
-		if (command == AmsTcpCmdRouterNote || command == AmsTcpCmdPeerClosedNote) && c.noteHandler != nil {
+		// Router-level frame: a router note goes to the note handler,
+		// anything else is dropped.
+		if command == AmsTcpCmdRouterNote && c.noteHandler != nil {
 			c.noteHandler(p)
 		}
 		allocator.PutBuffer(p)

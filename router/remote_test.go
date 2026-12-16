@@ -31,14 +31,6 @@ func amsTestFrame(target ams.NetId, targetPort uint16, source ams.NetId, sourceP
 	return append(frame, body...)
 }
 
-// helloFrame builds the AMS/TCP frame a dialing router sends to announce a
-// router-to-router link.
-func helloFrame(netId ams.NetId) []byte {
-	frame := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdRouterHello)
-	frame = binary.LittleEndian.AppendUint32(frame, ams.RouterHelloSize)
-	return append(frame, ams.BuildRouterHello(netId)...)
-}
-
 func TestAdoptRemoteFirstWins(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 	r := NewRouter()
@@ -89,7 +81,7 @@ func TestDialRemoteRejectsSelfDial(t *testing.T) {
 	// it instead of adopting the self-connection.
 	if err := r.dialRemote(RemoteConnection{
 		Name: "self", Address: "127.0.0.1",
-		NetId: netid.String(), Type: "TCP_IP", OfficialPeer: true,
+		NetId: netid.String(), Type: "TCP_IP",
 	}, netid); !errors.Is(err, errSelfRemote) {
 		t.Fatalf("dialRemote err = %v, want errSelfRemote", err)
 	}
@@ -104,142 +96,6 @@ func TestDialRemoteRejectsSelfDial(t *testing.T) {
 	defer peer.Close()
 	if !r.adoptRemote(netid, NewClient(peerConn, r)) {
 		t.Error("inbound adoption after refused self-dial failed; route must be free")
-	}
-}
-
-// TestConnectRemoteHelloAnnouncement verifies that dialRemote announces the
-// link with a router hello carrying the sender's own (local) NetId.
-func TestConnectRemoteHelloAnnouncement(t *testing.T) {
-	logger.GetLogger(t.TempDir(), 7)
-	r := NewRouter()
-	localNetId, err := ams.ParseNetId("192.168.1.20.1.1")
-	if err != nil {
-		t.Fatalf("parse local netid: %v", err)
-	}
-	r.localNetId = localNetId
-	t.Cleanup(r.Stop)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		c, err := ln.Accept()
-		if err == nil {
-			accepted <- c
-		}
-	}()
-
-	orig := remoteRouterAddress
-	remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
-	t.Cleanup(func() { remoteRouterAddress = orig })
-
-	// dialRemote performs one synchronous dial: connect, adopt and send the
-	// hello, so the announcement is on the wire when it returns.
-	remoteNetId, err := ams.ParseNetId("10.0.0.2.1.1")
-	if err != nil {
-		t.Fatalf("parse remote netid: %v", err)
-	}
-	if err := r.dialRemote(RemoteConnection{
-		Name: "remote", Address: "127.0.0.1",
-		NetId: "10.0.0.2.1.1", Type: "TCP_IP",
-	}, remoteNetId); err != nil {
-		t.Fatalf("dialRemote: %v", err)
-	}
-
-	var conn net.Conn
-	select {
-	case conn = <-accepted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("fake remote did not accept a connection")
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	// The first frame on the connection must be the hello.
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var tcp [ams.TcpHeaderSize]byte
-	if _, err := io.ReadFull(conn, tcp[:]); err != nil {
-		t.Fatalf("read frame header: %v", err)
-	}
-	if cmd := binary.LittleEndian.Uint16(tcp[0:2]); cmd != ams.AmsTcpCmdRouterHello {
-		t.Fatalf("first command = 0x%04X, want RouterHello (0x1005)", cmd)
-	}
-	length := binary.LittleEndian.Uint32(tcp[2:6])
-	body := make([]byte, length)
-	if _, err := io.ReadFull(conn, body); err != nil {
-		t.Fatalf("read frame body: %v", err)
-	}
-	// The hello must announce the sender's own NetId, not the dialed one.
-	gotNetId, ok := ams.ParseRouterHello(body)
-	if !ok || gotNetId != localNetId {
-		t.Errorf("hello announces %v, want local %v", gotNetId, localNetId)
-	}
-}
-
-// TestDialRemoteOfficialPeerSuppressesHello verifies the official-peer mode:
-// a remote flagged OfficialPeer dials like normal but never puts the router
-// hello on the wire — official routers close connections that carry it.
-func TestDialRemoteOfficialPeerSuppressesHello(t *testing.T) {
-	logger.GetLogger(t.TempDir(), 7)
-	r := NewRouter()
-	localNetId, err := ams.ParseNetId("192.168.1.20.1.1")
-	if err != nil {
-		t.Fatalf("parse local netid: %v", err)
-	}
-	r.localNetId = localNetId
-	t.Cleanup(r.Stop)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		c, err := ln.Accept()
-		if err == nil {
-			accepted <- c
-		}
-	}()
-
-	orig := remoteRouterAddress
-	remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
-	t.Cleanup(func() { remoteRouterAddress = orig })
-
-	remoteNetId, err := ams.ParseNetId("10.0.0.2.1.1")
-	if err != nil {
-		t.Fatalf("parse remote netid: %v", err)
-	}
-	if err := r.dialRemote(RemoteConnection{
-		Name: "official", Address: "127.0.0.1",
-		NetId: "10.0.0.2.1.1", Type: "TCP_IP", OfficialPeer: true,
-	}, remoteNetId); err != nil {
-		t.Fatalf("dialRemote: %v", err)
-	}
-
-	var conn net.Conn
-	select {
-	case conn = <-accepted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("fake remote did not accept a connection")
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	// The link must be adopted locally even without the hello announcement.
-	if !r.remoteAlive(remoteNetId) {
-		t.Error("remoteAlive = false after OfficialPeer dial")
-	}
-
-	// Nothing may arrive on the wire: an official peer closes the connection
-	// on the hello frame, so the dial must stay silent until real traffic.
-	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	buf := make([]byte, 1)
-	if n, err := conn.Read(buf); err == nil {
-		t.Fatalf("OfficialPeer dial sent %d byte(s) on the wire, want silence", n)
 	}
 }
 
@@ -335,108 +191,6 @@ func startTestRouter(t *testing.T, netidStr string, remoteNetId string) (*Router
 	return r, cfg.AmsRouter.TcpPort
 }
 
-// TestRouterHelloInboundAdoption verifies the inbound path: a peer that
-// announces itself with a router hello for a configured NetId is adopted as
-// a remote route, and AMS frames on that connection are routed onward.
-func TestRouterHelloInboundAdoption(t *testing.T) {
-	logger.GetLogger(t.TempDir(), 7)
-
-	remoteNetIdStr := "10.0.0.2.1.1"
-	r, port := startTestRouter(t, "192.168.1.20.1.1", remoteNetIdStr)
-
-	remoteNetId, err := ams.ParseNetId(remoteNetIdStr)
-	if err != nil {
-		t.Fatalf("parse netid: %v", err)
-	}
-
-	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		t.Fatalf("dial router: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	if _, err := conn.Write(helloFrame(remoteNetId)); err != nil {
-		t.Fatalf("write hello: %v", err)
-	}
-
-	// The route must be adopted.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if r.remoteAlive(remoteNetId) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !r.remoteAlive(remoteNetId) {
-		t.Fatal("router hello did not adopt a remote route")
-	}
-
-	// A local device; a frame from the remote link must reach it.
-	localNetId := ams.NetId{192, 168, 1, 20, 1, 1}
-	lConn, lPeer := net.Pipe()
-	defer lPeer.Close()
-	lc := NewClient(lConn, r)
-	if _, err := r.Register(localNetId, 25000, lc); err != nil {
-		t.Fatalf("register local: %v", err)
-	}
-
-	frame := amsTestFrame(localNetId, 25000, remoteNetId, 1234, "ping")
-	if _, err := conn.Write(frame); err != nil {
-		t.Fatalf("write frame: %v", err)
-	}
-	_ = lPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
-	got := make([]byte, len(frame))
-	if _, err := io.ReadFull(lPeer, got); err != nil {
-		t.Fatalf("local device did not receive routed frame: %v", err)
-	}
-	if string(got[len(frame)-4:]) != "ping" {
-		t.Errorf("routed payload = %q, want ping", got[len(frame)-4:])
-	}
-
-	// A second hello for the same NetId must be rejected (first-wins): the
-	// router closes that connection.
-	conn2, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		t.Fatalf("dial router: %v", err)
-	}
-	defer conn2.Close()
-	if _, err := conn2.Write(helloFrame(remoteNetId)); err != nil {
-		t.Fatalf("write second hello: %v", err)
-	}
-	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := io.ReadFull(conn2, make([]byte, 1)); err == nil {
-		t.Error("second hello was accepted, want first-wins rejection")
-	}
-}
-
-// TestRouterHelloUnconfiguredRejected verifies that a hello claiming an
-// unconfigured NetId is refused and the connection closed.
-func TestRouterHelloUnconfiguredRejected(t *testing.T) {
-	logger.GetLogger(t.TempDir(), 7)
-
-	r, port := startTestRouter(t, "192.168.1.20.1.1", "10.0.0.2.1.1")
-
-	strangerNetId := ams.NetId{10, 9, 8, 7, 1, 1}
-	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		t.Fatalf("dial router: %v", err)
-	}
-	defer conn.Close()
-
-	if _, err := conn.Write(helloFrame(strangerNetId)); err != nil {
-		t.Fatalf("write hello: %v", err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := io.ReadFull(conn, make([]byte, 1)); err == nil {
-		t.Error("unconfigured hello was accepted, want rejection")
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	if r.remoteAlive(strangerNetId) {
-		t.Error("unconfigured NetId adopted a remote route")
-	}
-}
-
 // TestTwoRouterEndToEnd drives two Go routers over real TCP listeners, each
 // configured with the other as a remote. Two clients on one side read from a
 // server on the other side in parallel through the router-to-router link.
@@ -482,10 +236,11 @@ func TestTwoRouterEndToEnd(t *testing.T) {
 	}
 
 	// Start B first: its initial dial to A fails (A is not listening yet)
-	// and B drops into backoff. Starting A second makes A's dial the
-	// uncontested winner, so the pair converges on a single link. The
-	// fully simultaneous case is racy (both links can be torn down and the
-	// retry loop only re-checks after the health interval); see roadmap.md.
+	// and B drops into backoff, so the pair converges on A's dial without
+	// racing. Even a fully simultaneous pair now converges — an inbound
+	// connection carrying data supersedes the peer's redundant outbound
+	// dial (replaceRemoteDial) — but the staggered start keeps this test
+	// deterministic; see roadmap.md.
 	rB := startPair(netIdB, portB, netIdA)
 	time.Sleep(300 * time.Millisecond)
 	rA := startPair(netIdA, portA, netIdB)
@@ -715,9 +470,9 @@ func TestRouterIPMatchUnconfiguredIPRejected(t *testing.T) {
 }
 
 // TestRouterIPMatchFirstWins verifies that IP-match adoption respects
-// first-wins: once a route for the NetId exists (here adopted via hello), a
-// second connection from a matching IP is rejected and the existing route
-// stays up.
+// first-wins: once a route for the NetId exists (adopted via an inbound data
+// frame), a second connection from a matching IP is rejected and the
+// existing route stays up.
 func TestRouterIPMatchFirstWins(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
@@ -729,14 +484,16 @@ func TestRouterIPMatchFirstWins(t *testing.T) {
 		t.Fatalf("parse netid: %v", err)
 	}
 
-	// Adopt the route via the hello path first.
+	// Adopt the route via an inbound data frame first — the official no-
+	// handshake model.
 	conn1, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatalf("dial router: %v", err)
 	}
 	t.Cleanup(func() { _ = conn1.Close() })
-	if _, err := conn1.Write(helloFrame(remoteNetId)); err != nil {
-		t.Fatalf("write hello: %v", err)
+	frame1 := amsTestFrame(ams.NetId{192, 168, 1, 20, 1, 1}, 25000, remoteNetId, 1234, "ping")
+	if _, err := conn1.Write(frame1); err != nil {
+		t.Fatalf("write data frame: %v", err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -746,10 +503,10 @@ func TestRouterIPMatchFirstWins(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if !r.remoteAlive(remoteNetId) {
-		t.Fatal("hello did not adopt a remote route")
+		t.Fatal("data frame did not adopt a remote route")
 	}
 
-	// A second connection from a matching IP sends a data frame instead;
+	// A second connection from a matching IP sends a data frame too;
 	// first-wins must reject it and close the connection.
 	conn2, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {

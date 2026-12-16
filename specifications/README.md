@@ -122,14 +122,12 @@ The following values are used by the router-control protocol observed by this pr
 | `0x1001` | Router notification | [Observed] |
 | `0x1002` | Get local NetId | [Live] |
 | `0x1003` | Get runtime type | Recognized value; not implemented by this Go router. [Observed] |
-| `0x1004` | Go extension: peer-closed note | [Live] |
-| `0x1005` | Go extension: router hello | [Live] |
 
 The public Beckhoff material reviewed here documents the six-byte AMS/TCP frame but does not publish a complete command table or parser contract for these router-control values.
 
 ### 1.6 Framing and unknown-command behavior
 
-The official managed router behavior in this area is implementation-specific. The supplied interop notes report that the tested `TwinCAT.Ads.TcpRouter` build **7.0.453** closes a connection when it receives unsupported router-control commands, including the Go extensions `0x1004` and `0x1005`. [Live]
+The official managed router behavior in this area is implementation-specific. The supplied interop notes report that the tested `TwinCAT.Ads.TcpRouter` build **7.0.453** closes a connection when it receives unsupported router-control commands; values such as `0x1004` and `0x1005` were observed to close it. [Live]
 
 Do not generalize this into a rule that every value in `0x1000`–`0x100F` is ignored, or that every unassigned value is safe. The original notes contained both claims, and they conflict. The safe rule for this project is:
 
@@ -189,7 +187,7 @@ Beckhoff documents UDP port **48899** (`0xBF03`) for ADS broadcast discovery. Th
 
 ### 3.2 Observed discovery datagram layout
 
-The following layout is implemented by this Go stack's `adsutility` codec and is based on interoperability observations. Beckhoff's public documentation reviewed for this rewrite confirms the discovery port, but does not publish this complete datagram structure as a normative specification. [Live] [Observed]
+The following layout is implemented by this Go stack's router discovery codec (in the `router` package) and is based on interoperability observations. Beckhoff's public documentation reviewed for this rewrite confirms the discovery port, but does not publish this complete datagram structure as a normative specification. [Live] [Observed]
 
 | Offset | Size | Field |
 |---:|---:|---|
@@ -228,13 +226,13 @@ These service/tag identifiers describe the Go codec's current mapping. They shou
 
 ### 3.4 Go router behavior
 
-When `UdpDiscoveryPort` is configured, the Go router responds to ServerInfo requests with its NetId, host name and description. A value of `0` disables the responder. The codec supports request/response encoding and decoding, both cookie values, broadcast or unicast discovery, timeout-bounded lookup and deduplication by NetId. [Live]
+When `UdpDiscoveryPort` is configured, the Go router responds to ServerInfo requests with its NetId, host name and description. A value of `0` disables the responder. The discovery codec supports request/response encoding and decoding and both magic-cookie values. [Live]
 
 Route management through AddRoute, DeleteRoute and ReadRoutes is not implemented by the Go router. Its remote routes come from router configuration.
 
 ### 3.5 Managed-router observation
 
-The supplied interop notes report that `TwinCAT.Ads.TcpRouter` **7.0.453** did not bind a UDP discovery socket and did not answer the tested ServerInfo or route-management requests. The test is described as `interop/route_services_test.go` with the `interop/csharp/RouteDiscoHost` fixture. [Live]
+The supplied interop notes report that `TwinCAT.Ads.TcpRouter` **7.0.453** did not bind a UDP discovery socket and did not answer the tested ServerInfo or route-management requests. [Live]
 
 This is a result for the tested managed .NET router package and version. It must not be generalized to the native TwinCAT router or other TwinCAT releases. Beckhoff documents UDP discovery as a TwinCAT feature and documents UDP 48899 for broadcast search. [Beckhoff]
 
@@ -246,32 +244,19 @@ The supplied reverse-engineering notes report that the tested official managed r
 
 This format is not publicly specified in the Beckhoff material reviewed here. Do not use `0x1001` for application-defined payloads.
 
-### 4.2 Peer-closed note (`0x1004`, Go extension)
+### 4.2 Remote router links
 
-When a registered client disconnects, the Go router can notify local endpoints to which that client had forwarded traffic. The frame used by this Go stack is:
+Go routers establish remote links without a handshake. An inbound AMS data
+frame is adopted as a remote-router route when its source IP matches a
+configured `RemoteConnection` and no route for that NetId exists yet; the
+first connection wins, and a duplicate is closed. This is the official
+no-handshake model: the source IP supplies the peer's NetId. The tested
+official managed router identifies an inbound remote link by the configured
+peer source IP; this is an observed behavior of the tested implementation,
+not a general guarantee for all TwinCAT routers. [Live]
 
-```text
-[command 0x1004][body length 10]
-[note type: LE16 = 1][NetId: 6 bytes][AMS port: LE16]
-```
-
-The Go server uses this note to clean up notifications owned by the disconnected client and invoke `Server.OnClientDisconnect`. The note is best-effort; an endpoint that is already gone is skipped. Only registered clients generate the note. [Live]
-
-This is a Go-stack extension, not a documented Beckhoff notification. The supplied interop results report that the tested official managed router closes a connection when it receives `0x1004`; therefore the Go router sends it only to local Go endpoints, never across a remote-router link. [Live]
-
-### 4.3 Router hello (`0x1005`, Go extension)
-
-For Go-to-Go router links, the dialing router sends a hello immediately after connecting:
-
-```text
-[command 0x1005][body length 6][announcing NetId: 6 bytes]
-```
-
-The receiving Go router adopts the connection only when the announced NetId matches a configured `RemoteConnection` and no route for that NetId already exists. The first connection wins; if both routers dial each other, one link remains and the duplicate is closed. [Live]
-
-The supplied interop notes report that the tested official managed router does not understand `0x1005` and closes the connection. For a Go-to-official link, configure `OfficialPeer: true` so the Go router dials without the hello. The official managed router identifies the inbound remote link by the configured peer source IP; this is an observed behavior of the tested implementation, not a general guarantee for all TwinCAT routers. [Live]
-
-A dropped Go remote route is re-dialed with exponential backoff, capped at 30 seconds. TCP keepalive is used to detect some half-open connections. [Live]
+A dropped Go remote route is re-dialed with exponential backoff, capped at 30
+seconds. TCP keepalive is used to detect some half-open connections. [Live]
 
 ## 5. ADS device notifications
 
@@ -601,11 +586,9 @@ Beckhoff Advisory 2017-002 documents a historical issue in which credentials use
 
 ### 8.4 Go implementation status
 
-The Go router implementation described by this project supports fingerprint-pinned TLS for Go-to-Go remote links, using self-signed ECDSA P-256 certificates, a Trust On First Use (TOFU) store and an optional CA file. The supplied notes do not establish interoperability between this Go TLS link and the official Secure ADS router. Treat the implementation as Go-to-Go until a specific official-router interop test proves otherwise. [Live]
-
-TOFU has an important limitation: the first connection is not authenticated by a previously trusted fingerprint. Verify the fingerprint through a trusted out-of-band channel before accepting it. A mismatched pin must fail closed; it must not silently downgrade to plaintext.
-
-The Go implementation does not support the official PSK model. The notes attribute this to the absence of public TLS-PSK configuration in Go's standard `crypto/tls` API. `OfficialPeer` and the Go TLS mode should be treated as mutually exclusive unless an interoperability test proves a supported combination. [Live]
+The Go stack does not implement Secure ADS or any router-to-router TLS;
+remote router links are plain AMS/TCP. Official Secure ADS interoperability
+is therefore not established here. [Live]
 
 ## 9. Go-stack extensions and conventions
 
@@ -613,9 +596,6 @@ The following behaviors are Go-stack-specific or are not part of the public ADS 
 
 | Feature | Go component | Status / interoperability note |
 |---|---|---|
-| Peer-closed note (`0x1004`) | `ams`, `router`, `server` | Go extension; sent only to local Go endpoints. |
-| Router hello (`0x1005`) | `ams`, `router` | Go extension for Go-to-Go router links. Official peers use a different observed identification path. |
-| Router-to-router TLS | `router` | Go-to-Go fingerprint-pinned TLS; official Secure ADS interoperability is not established here. |
 | Remote route reconnect/backoff | `router` | Go implementation behavior. |
 | Symbol-table download convention | `server`, `client` | Uses the upload-record format; do not assume every TwinCAT server accepts it. |
 | Name-to-handle cache | `client` | Go client optimization; handle invalidation/retry is implementation behavior. |
@@ -654,10 +634,8 @@ Everything else should be treated according to the evidence labels in this docum
 
 The following repository test and benchmark artifacts are named by the supplied notes. Keep these links aligned with the actual paths and test names in the branch where this document is committed:
 
-- `interop/` — cross-stack protocol and behavior tests.
-- `interop/route_services_test.go` — managed-router UDP route/discovery observation.
-- `interop/csharp/UdpDisco` — UDP discovery codec comparison.
-- `interop/csharp/RouteDiscoHost` — managed-router discovery host fixture.
+- `compatibility/` — cross-stack protocol and behavior tests.
+- `compatibility/csharp/` — C# harnesses driven by the Go compatibility tests.
 - Root README — benchmark environment and performance results.
 
 If a result no longer has a runnable test or reproducible benchmark, change its label from `[Live]` / `[Bench]` to `[Observed]` or remove it.

@@ -1432,9 +1432,8 @@ func TestNotificationDoErrors(t *testing.T) {
 }
 
 // TestReadLoopSkipsRouterNote covers the client reader's resilience to
-// router note frames: the Go router announces peer disconnects with
-// AmsTcpCmdPeerClosedNote frames (command 0x1004), shorter than an AMS
-// header.
+// router note frames: router-control frames (command 0x1001), shorter than
+// an AMS header.
 // The reader must consume their bodies — skipping the body would leave note
 // payload bytes in the stream, desynchronising every following frame — and
 // deliver the next response normally. The note and the response are written
@@ -1460,11 +1459,11 @@ func TestReadLoopSkipsRouterNote(t *testing.T) {
 		t.Fatalf("decode request: %v", err)
 	}
 
-	// A peer-closed note (as the router sends it), coalesced with the
-	// response that must still arrive.
-	burst := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdPeerClosedNote)
-	burst = binary.LittleEndian.AppendUint32(burst, ams.RouterNotePeerClosedSize)
-	burst = append(burst, ams.BuildRouterNotePeerClosed(ams.NetId{192, 168, 1, 30, 1, 1}, 40000)...)
+	// A router note (0x1001, as the official router sends it), coalesced
+	// with the response that must still arrive.
+	burst := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdRouterNote)
+	burst = binary.LittleEndian.AppendUint32(burst, 4) // observed 4-byte state body
+	burst = binary.LittleEndian.AppendUint32(burst, 4711)
 
 	respBody := readBody(0, []byte{0x39, 0x00}) // 57 as uint16
 	respFrame := binary.LittleEndian.AppendUint16(nil, 0)

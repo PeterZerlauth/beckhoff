@@ -94,9 +94,9 @@ harness therefore:
 3. sends raw index-group requests (read/write/ReadWrite on group 1, offset
    1), which map onto the same AMS commands the Go server implements.
 
-The router must be configured with the harness's NetId as a remote
-(`OfficialPeer: true`, AdsLib being official-stack) on the router's source
-IP. The Go interop suite's former C++ driver used router port **48997** and
+The router must be configured with the harness's NetId as a remote on the
+router's source IP (AdsLib being official-stack, the link is adopted by
+source IP). The Go interop suite's former C++ driver used router port **48997** and
 server port **25097** with NetId `192.168.1.21.1.1` — free choices that
 avoid the suites' fixed ports.
 

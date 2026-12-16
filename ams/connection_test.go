@@ -134,58 +134,6 @@ func FuzzReadPacket(f *testing.F) {
 	})
 }
 
-// TestRouterNotePeerClosedCodec covers the peer-closed note payload: round
-// trip, wrong note type and short payload rejected.
-func TestRouterNotePeerClosedCodec(t *testing.T) {
-	netId := NetId{192, 168, 1, 20, 1, 1}
-	payload := BuildRouterNotePeerClosed(netId, 32768)
-	if len(payload) != RouterNotePeerClosedSize {
-		t.Fatalf("payload = %d bytes, want %d", len(payload), RouterNotePeerClosedSize)
-	}
-
-	gotNetId, gotPort, ok := ParseRouterNotePeerClosed(payload)
-	if !ok {
-		t.Fatal("ParseRouterNotePeerClosed rejected its own payload")
-	}
-	if gotNetId != netId || gotPort != 32768 {
-		t.Errorf("parsed %v:%d, want %v:32768", gotNetId, gotPort, netId)
-	}
-
-	// A different note type is not a peer-closed note.
-	bad := append([]byte(nil), payload...)
-	binary.LittleEndian.PutUint16(bad[0:2], 99)
-	if _, _, ok := ParseRouterNotePeerClosed(bad); ok {
-		t.Error("ParseRouterNotePeerClosed accepted a foreign note type")
-	}
-
-	// A short payload is rejected.
-	if _, _, ok := ParseRouterNotePeerClosed(payload[:RouterNotePeerClosedSize-1]); ok {
-		t.Error("ParseRouterNotePeerClosed accepted a short payload")
-	}
-}
-
-// TestRouterHelloCodec covers the router-hello payload: round trip and short
-// payload rejected.
-func TestRouterHelloCodec(t *testing.T) {
-	netId := NetId{10, 0, 0, 2, 1, 1}
-	payload := BuildRouterHello(netId)
-	if len(payload) != RouterHelloSize {
-		t.Fatalf("payload = %d bytes, want %d", len(payload), RouterHelloSize)
-	}
-
-	gotNetId, ok := ParseRouterHello(payload)
-	if !ok {
-		t.Fatal("ParseRouterHello rejected its own payload")
-	}
-	if gotNetId != netId {
-		t.Errorf("parsed %v, want %v", gotNetId, netId)
-	}
-
-	if _, ok := ParseRouterHello(payload[:RouterHelloSize-1]); ok {
-		t.Error("ParseRouterHello accepted a short payload")
-	}
-}
-
 // TestLoopRouterNote checks that a router note frame goes to the note
 // handler and not to the packet handler, and is dropped without a note
 // handler.
@@ -210,9 +158,10 @@ func TestLoopRouterNote(t *testing.T) {
 	done := make(chan struct{})
 	go func() { c.loop(); close(done) }()
 
-	frame := binary.LittleEndian.AppendUint16(nil, AmsTcpCmdPeerClosedNote)
-	frame = binary.LittleEndian.AppendUint32(frame, RouterNotePeerClosedSize)
-	frame = append(frame, BuildRouterNotePeerClosed(NetId{1, 2, 3, 4, 5, 6}, 4711)...)
+	// 0x1001 carries the observed four-byte router state value.
+	frame := binary.LittleEndian.AppendUint16(nil, AmsTcpCmdRouterNote)
+	frame = binary.LittleEndian.AppendUint32(frame, 4)
+	frame = binary.LittleEndian.AppendUint32(frame, 4711)
 	peer.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if _, err := peer.Write(frame); err != nil {
 		t.Fatalf("write note: %v", err)
@@ -220,9 +169,8 @@ func TestLoopRouterNote(t *testing.T) {
 
 	select {
 	case payload := <-notes:
-		netId, port, ok := ParseRouterNotePeerClosed(payload)
-		if !ok || port != 4711 || netId != (NetId{1, 2, 3, 4, 5, 6}) {
-			t.Errorf("note payload = % X, want a peer-closed note for 1.2.3.4.5.6:4711", payload)
+		if len(payload) != 4 {
+			t.Errorf("note payload = % X, want the 4-byte state body", payload)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("note handler did not receive the note")

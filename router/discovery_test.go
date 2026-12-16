@@ -1,13 +1,10 @@
 package router
 
 import (
-	"context"
 	"net"
-	"strconv"
 	"testing"
 	"time"
 
-	"github.com/PeterZerlauth/beckhoff/adsutility"
 	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/logger"
 )
@@ -41,15 +38,15 @@ func TestRouterDiscoveryServerInfo(t *testing.T) {
 	_, netid, port := startDiscoveryRouter(t)
 
 	// A ServerInfo request from the wire, answered by the responder.
-	req := &adsutility.Message{
+	req := &discoMessage{
 		InvokeID:  42,
-		ServiceID: adsutility.ServiceServerInfo,
-		Address: adsutility.Address{
+		ServiceID: svcServerInfo,
+		Address: discoAddress{
 			NetID: ams.NetId{1, 2, 3, 4, 5, 6},
 			Port:  48898,
 		},
 	}
-	data, err := adsutility.Marshal(req)
+	data, err := discoMarshal(req)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -70,12 +67,12 @@ func TestRouterDiscoveryServerInfo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	resp, err := adsutility.Unmarshal(buf[:n])
+	resp, err := discoUnmarshal(buf[:n])
 	if err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 
-	if !resp.Response || resp.ServiceID != adsutility.ServiceServerInfo {
+	if !resp.Response || resp.ServiceID != svcServerInfo {
 		t.Errorf("header = (response %v, service %d), want (true, ServerInfo)",
 			resp.Response, resp.ServiceID)
 	}
@@ -85,42 +82,19 @@ func TestRouterDiscoveryServerInfo(t *testing.T) {
 	if resp.Address.NetID != netid || resp.Address.Port == 0 {
 		t.Errorf("address = %+v, want netid %v with the TCP port", resp.Address, netid)
 	}
-	gotNetID, ok := resp.NetID()
+	gotNetID, ok := resp.netID()
 	if !ok || gotNetID != netid {
 		t.Errorf("NetId tag = (%v, %v), want (%v, true)", gotNetID, ok, netid)
 	}
-	code, ok := resp.ResultCode()
+	code, ok := resp.resultCode()
 	if !ok || code != 0 {
 		t.Errorf("result = (%d, %v), want (0, true)", code, ok)
 	}
-	if name, ok := resp.StringTag(adsutility.TagComputerName); !ok || name == "" {
+	if name, ok := resp.stringTag(tagComputerName); !ok || name == "" {
 		t.Errorf("computer name = (%q, %v), want non-empty", name, ok)
 	}
-	if desc, ok := resp.StringTag(adsutility.TagDescription); !ok || desc == "" {
+	if desc, ok := resp.stringTag(tagDescription); !ok || desc == "" {
 		t.Errorf("description = (%q, %v), want non-empty", desc, ok)
-	}
-}
-
-func TestRouterDiscoveryViaDiscoverHelper(t *testing.T) {
-	_, netid, port := startDiscoveryRouter(t)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	infos, err := adsutility.Discover(ctx, adsutility.Options{
-		Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
-		Timeout: 500 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("discover: %v", err)
-	}
-	if len(infos) != 1 {
-		t.Fatalf("infos = %d, want 1", len(infos))
-	}
-	if infos[0].NetID != netid {
-		t.Errorf("NetID = %v, want %v", infos[0].NetID, netid)
-	}
-	if infos[0].Address != "127.0.0.1" {
-		t.Errorf("Address = %q, want 127.0.0.1", infos[0].Address)
 	}
 }
 
@@ -137,36 +111,36 @@ func TestRouterDiscoveryIgnoresRouteServices(t *testing.T) {
 	}
 	cases := []struct {
 		name string
-		req  *adsutility.Message
+		req  *discoMessage
 	}{
 		{
 			"AddRoute",
-			&adsutility.Message{
+			&discoMessage{
 				InvokeID:  7,
-				ServiceID: adsutility.ServiceAddRoute,
-				Tags: []adsutility.Tag{
-					adsutility.NetIDTag(netID),
-					{ID: adsutility.TagIPAddress, Value: []byte{192, 168, 1, 50}},
-					adsutility.StringTag(adsutility.TagRouteName, "TestRoute"),
+				ServiceID: svcAddRoute,
+				Tags: []discoTag{
+					discoNetIDTag(netID),
+					{ID: tagIPAddress, Value: []byte{192, 168, 1, 50}},
+					discoStringTag(tagRouteName, "TestRoute"),
 				},
 			},
 		},
 		{
 			"ReadRoutes",
-			&adsutility.Message{InvokeID: 8, ServiceID: adsutility.ServiceReadRoutes},
+			&discoMessage{InvokeID: 8, ServiceID: svcReadRoutes},
 		},
 		{
 			"DeleteRoute",
-			&adsutility.Message{
+			&discoMessage{
 				InvokeID:  9,
-				ServiceID: adsutility.ServiceDeleteRoute,
-				Tags:      []adsutility.Tag{adsutility.StringTag(adsutility.TagRouteName, "TestRoute")},
+				ServiceID: svcDeleteRoute,
+				Tags:      []discoTag{discoStringTag(tagRouteName, "TestRoute")},
 			},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := adsutility.Marshal(tc.req)
+			data, err := discoMarshal(tc.req)
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
@@ -205,8 +179,8 @@ func TestRouterDiscoveryMalformedRequest(t *testing.T) {
 		t.Fatalf("write garbage: %v", err)
 	}
 
-	req := &adsutility.Message{InvokeID: 43, ServiceID: adsutility.ServiceServerInfo}
-	data, err := adsutility.Marshal(req)
+	req := &discoMessage{InvokeID: 43, ServiceID: svcServerInfo}
+	data, err := discoMarshal(req)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -220,7 +194,7 @@ func TestRouterDiscoveryMalformedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response after garbage: %v", err)
 	}
-	resp, err := adsutility.Unmarshal(buf[:n])
+	resp, err := discoUnmarshal(buf[:n])
 	if err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}

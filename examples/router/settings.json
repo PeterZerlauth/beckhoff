@@ -7,8 +7,7 @@
         "Name": "cpp-harness",
         "Address": "127.0.0.1",
         "NetId": "192.168.1.21.1.1",
-        "Type": "TCP_IP",
-        "OfficialPeer": true
+        "Type": "TCP_IP"
       }
     ]
   }

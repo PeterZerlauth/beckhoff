@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
 	"github.com/PeterZerlauth/beckhoff/client"
@@ -31,16 +32,17 @@ const (
 // Everything is torn down via b.Cleanup. The router reads settings.json from
 // the working directory, so the benchmark chdirs into a temp dir for its
 // lifetime. The server answers raw uint16 reads/writes on the benchmark index
-// group/offset.
-func startRouterAndServe(b *testing.B) {
-	startRouterAndServeRemotes(b, "")
+// group/offset. It returns the server for benchmarks that need to trigger
+// server-side changes.
+func startRouterAndServe(b *testing.B) *server.SymbolicServer {
+	return startRouterAndServeRemotes(b, "")
 }
 
 // startRouterAndServeRemotes is startRouterAndServe with a RemoteConnections
 // JSON array injected (empty selects none). Cross-stack harnesses that
 // connect without a PortConnect handshake need their NetId configured as a
 // remote so the router adopts their link by source IP.
-func startRouterAndServeRemotes(b *testing.B, remoteConnections string) {
+func startRouterAndServeRemotes(b *testing.B, remoteConnections string) *server.SymbolicServer {
 	b.Helper()
 
 	logger.GetLogger(b.TempDir(), 7)
@@ -93,11 +95,22 @@ func startRouterAndServeRemotes(b *testing.B, remoteConnections string) {
 		}
 		return ads.DeviceInvalidOffset
 	}
+	// OnReadWrite echoes the write payload into the read buffer; it does not
+	// touch the shared value, so the ReadWrite benchmark stays independent of
+	// the Read/Write state.
+	srv.Server.OnReadWrite = func(g, o uint32, readData, writeData []byte) ads.ErrorCode {
+		if g == benchIndexGroup && o == benchOffset && len(readData) >= len(writeData) {
+			copy(readData, writeData)
+			return ads.NoError
+		}
+		return ads.DeviceInvalidOffset
+	}
 	srv.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", benchRouterPort))
 	if err := srv.Start(); err != nil {
 		b.Fatalf("server start: %v", err)
 	}
 	b.Cleanup(srv.Stop)
+	return srv
 }
 
 // startStack brings up a router and a server registered with it, connects a
@@ -105,7 +118,15 @@ func startRouterAndServeRemotes(b *testing.B, remoteConnections string) {
 // via b.Cleanup.
 func startStack(b *testing.B) *client.Client {
 	b.Helper()
-	startRouterAndServe(b)
+	c, _ := startStackWithServer(b)
+	return c
+}
+
+// startStackWithServer is startStack but also returns the server, for
+// benchmarks that need to trigger server-side changes (notification pushes).
+func startStackWithServer(b *testing.B) (*client.Client, *server.SymbolicServer) {
+	b.Helper()
+	srv := startRouterAndServe(b)
 
 	c := client.NewClient()
 	c.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", benchRouterPort))
@@ -114,7 +135,7 @@ func startStack(b *testing.B) *client.Client {
 	}
 	b.Cleanup(func() { _ = c.Close() })
 
-	return c
+	return c, srv
 }
 
 // BenchmarkEndToEndRead measures a full client → router → server read round
@@ -157,6 +178,149 @@ func BenchmarkEndToEndRoundTrip(b *testing.B) {
 		}
 		if err := c.Read(benchIndexGroup, benchOffset, buf); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkEndToEndReadDeviceInfo measures the Read Device Info (0x0001) round
+// trip: the server answers with its name and version.
+func BenchmarkEndToEndReadDeviceInfo(b *testing.B) {
+	c := startStack(b)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.ReadDeviceInfo(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkEndToEndReadState measures the Read State (0x0004) round trip: the
+// server reports its ADS state and device state.
+func BenchmarkEndToEndReadState(b *testing.B) {
+	c := startStack(b)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.ReadState(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkEndToEndWriteControl measures the Write Control (0x0005) round
+// trip. Each iteration writes the same valid state and no state-change
+// notification is registered, so this measures the command round trip only.
+func BenchmarkEndToEndWriteControl(b *testing.B) {
+	c := startStack(b)
+	state := client.StateInfo{AdsState: ads.STATE_RUN, DeviceState: 0}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := c.WriteControl(state); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkEndToEndReadWrite measures the Read Write (0x0009) round trip: one
+// command that writes writeData and reads the response in a single request.
+func BenchmarkEndToEndReadWrite(b *testing.B) {
+	c := startStack(b)
+	readBuf := make([]byte, 2)
+	writeData := []byte{0x39, 0x05}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := c.ReadWrite(benchIndexGroup, benchOffset, readBuf, writeData); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkEndToEndAddDeviceNotification measures the Add Device Notification
+// (0x0006) round trip. Every registration is deleted right afterwards (outside
+// the timed region) so repeated iterations cannot leak server-side
+// notifications.
+func BenchmarkEndToEndAddDeviceNotification(b *testing.B) {
+	c := startStack(b)
+	var handler client.NotificationHandler = func(client.DeviceNotification) {}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		handle, err := c.AddDeviceNotification(benchIndexGroup, benchOffset, 2,
+			ads.AdsTransServerOnCha, 0, 0, handler)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+		if err := c.DeleteDeviceNotification(handle); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+	}
+}
+
+// BenchmarkEndToEndDeleteDeviceNotification measures the Delete Device
+// Notification (0x0007) round trip. Each iteration registers a fresh
+// notification as untimed setup and times only its deletion.
+func BenchmarkEndToEndDeleteDeviceNotification(b *testing.B) {
+	c := startStack(b)
+	var handler client.NotificationHandler = func(client.DeviceNotification) {}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		handle, err := c.AddDeviceNotification(benchIndexGroup, benchOffset, 2,
+			ads.AdsTransServerOnCha, 0, 0, handler)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if err := c.DeleteDeviceNotification(handle); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+	}
+}
+
+// BenchmarkEndToEndDeviceNotificationPush measures the Device Notification
+// push (0x0008) delivery path end to end: the server detects a state change,
+// builds the official stamp-format sample, pushes it through the router, and
+// the client dispatches it to the handler. The change is triggered server-side
+// (SetDeviceState) so the number isolates the push instead of bundling in a
+// request that causes it; the device word alternates every iteration so every
+// iteration pushes.
+func BenchmarkEndToEndDeviceNotificationPush(b *testing.B) {
+	c, srv := startStackWithServer(b)
+
+	pushed := make(chan time.Time, 1)
+	handler := func(client.DeviceNotification) {
+		select {
+		case pushed <- time.Now():
+		default:
+		}
+	}
+	handle, err := c.AddDeviceNotification(ads.IgrpDeviceData, 0, 4,
+		ads.AdsTransServerOnCha, 0, 0, handler)
+	if err != nil {
+		b.Fatalf("register state notification: %v", err)
+	}
+	b.Cleanup(func() { _ = c.DeleteDeviceNotification(handle) })
+
+	// Reused timer: the push must arrive, but a hang should fail the
+	// benchmark rather than block it forever.
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		srv.Server.SetDeviceState(uint16(1 + i%2))
+		if !timeout.Stop() {
+			select {
+			case <-timeout.C:
+			default:
+			}
+		}
+		timeout.Reset(5 * time.Second)
+		select {
+		case <-pushed:
+		case <-timeout.C:
+			b.Fatalf("iteration %d: notification push not delivered", i)
 		}
 	}
 }

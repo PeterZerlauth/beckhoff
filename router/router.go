@@ -1,8 +1,6 @@
 package router
 
 import (
-	"crypto/tls"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,7 +30,7 @@ type Router struct {
 	clients map[*Client]struct{}
 
 	// remoteCfg maps the NetIds of configured TCP_IP remote connections;
-	// inbound router hellos are adopted only for these NetIds. Written once
+	// inbound remote links are adopted only for these NetIds. Written once
 	// in start, read-only afterwards.
 	remoteCfg map[ams.NetId]RemoteConnection
 
@@ -52,14 +50,6 @@ type Router struct {
 	// UdpDiscoveryPort is configured). Nil/unused otherwise. Like the
 	// listeners it is written once in start and read without a lock.
 	discoveryPc net.PacketConn
-
-	// TLS material for secure remote links: the listener (up only when a
-	// remote is configured with Tls), the router certificate and the
-	// TrustOnFirstUse store (guarded by tlsMu). Nil/empty when unused.
-	tlsListener net.Listener
-	tlsCert     tls.Certificate
-	knownFp     map[ams.NetId]string
-	tlsMu       sync.Mutex
 
 	stop chan struct{}
 	once sync.Once
@@ -101,29 +91,6 @@ func (r *Router) start(cfg *Config) error {
 	r.localNetId = netid
 	r.log.Info("Local NetID", "netid", netid)
 
-	// Validate the secure-remote configuration up front: a bad pin or a
-	// contradictory flag must fail the start, not the first dial. Fingers
-	// are normalised in place — they are compared byte-exact later.
-	for i := range cfg.AmsRouter.RemoteConnections {
-		rc := &cfg.AmsRouter.RemoteConnections[i]
-		if rc.Tls == nil {
-			continue
-		}
-		if rc.OfficialPeer {
-			return fmt.Errorf("remote %q: OfficialPeer and Tls are mutually exclusive — official routers have no TLS endpoint", rc.Name)
-		}
-		if rc.Tls.Fingerprint != "" {
-			pin, err := parseFingerprint(rc.Tls.Fingerprint)
-			if err != nil {
-				return fmt.Errorf("remote %q: %w", rc.Name, err)
-			}
-			rc.Tls.Fingerprint = pin
-		}
-		if rc.Tls.Fingerprint == "" && !rc.Tls.TrustOnFirstUse && rc.Tls.CAFile == "" {
-			return fmt.Errorf("remote %q: Tls requires Fingerprint, TrustOnFirstUse or CAFile", rc.Name)
-		}
-	}
-
 	// TcpPort: 0 or absent selects the standard router port.
 	port := cfg.AmsRouter.TcpPort
 	if port <= 0 {
@@ -149,7 +116,7 @@ func (r *Router) start(cfg *Config) error {
 	r.tcpPort = uint16(port)
 	r.log.Info("ADS Router started", "address", ln.Addr().String())
 
-	// remoteCfg is the trust anchor for inbound router hellos: only
+	// remoteCfg is the trust anchor for inbound remote links: only
 	// configured remote NetIds may adopt a route. Invalid NetIds are
 	// skipped here; connectRemote reports them.
 	r.remoteCfg = make(map[ams.NetId]RemoteConnection, len(cfg.AmsRouter.RemoteConnections))
@@ -163,36 +130,6 @@ func (r *Router) start(cfg *Config) error {
 		}
 		r.remoteCfg[id] = rc
 		r.remoteOrder = append(r.remoteOrder, id)
-	}
-
-	// Secure remotes: load the pin store and the router certificate and
-	// bring up the TLS listener (port 8016 unless TlsPort overrides). The
-	// listener only comes up when a remote is configured with Tls — plain
-	// deployments keep the standard port to themselves.
-	if hasTlsRemote(cfg) {
-		known, err := loadKnownFingerprints()
-		if err != nil {
-			return err
-		}
-		r.knownFp = known
-
-		cert, err := loadOrGenerateTlsCert(netid.String())
-		if err != nil {
-			return fmt.Errorf("TLS certificate: %w", err)
-		}
-		r.tlsCert = cert
-
-		tlsPort := cfg.AmsRouter.TlsPort
-		if tlsPort <= 0 {
-			tlsPort = ams.RouterTlsPort
-		}
-		tlsLn, err := listenRetry(addr, tlsPort)
-		if err != nil {
-			return fmt.Errorf("TLS listener: %w", err)
-		}
-		r.tlsListener = tlsLn
-		r.log.Info("AMS TLS router started", "address", tlsLn.Addr().String())
-		go r.acceptTlsLoop()
 	}
 
 	// AMS/UDP discovery responder: up only when UdpDiscoveryPort is set.
@@ -260,9 +197,6 @@ func (r *Router) Stop() {
 		if r.listener != nil {
 			_ = r.listener.Close()
 		}
-		if r.tlsListener != nil {
-			_ = r.tlsListener.Close()
-		}
 		if r.discoveryPc != nil {
 			_ = r.discoveryPc.Close()
 		}
@@ -304,59 +238,6 @@ func (r *Router) acceptLoop() {
 		r.mu.Unlock()
 
 		r.log.Info("New connection", "addr", conn.RemoteAddr())
-
-		go client.Run()
-	}
-}
-
-// hasTlsRemote reports whether any remote is configured for a TLS link.
-func hasTlsRemote(cfg *Config) bool {
-	for _, rc := range cfg.AmsRouter.RemoteConnections {
-		if rc.Tls != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// acceptTlsLoop accepts inbound secure remote links. The TLS handshake
-// carries no identity check — the peer's NetId arrives in the router hello,
-// and the fingerprint pin is enforced there (Client.verifyRemoteTls).
-func (r *Router) acceptTlsLoop() {
-	for {
-		select {
-		case <-r.stop:
-			return
-		default:
-		}
-
-		raw, err := r.tlsListener.Accept()
-		if err != nil {
-			select {
-			case <-r.stop:
-				return
-			default:
-			}
-
-			r.log.Error("TLS accept error", "error", err)
-			return
-		}
-
-		setKeepAlive(raw)
-		tc := tls.Server(raw, tlsServerConfig(r.tlsCert))
-		if err := tc.Handshake(); err != nil {
-			r.log.Warn("TLS handshake failed", "addr", raw.RemoteAddr(), "error", err)
-			_ = raw.Close()
-			continue
-		}
-
-		client := NewClient(tc, r)
-
-		r.mu.Lock()
-		r.clients[client] = struct{}{}
-		r.mu.Unlock()
-
-		r.log.Info("New secure connection", "addr", tc.RemoteAddr())
 
 		go client.Run()
 	}
@@ -440,14 +321,6 @@ func (r *Router) RemoveClient(c *Client) {
 	}
 }
 
-// localPeer returns the local device under the given route key, or nil when
-// there is no local route or the key names a remote router.
-func (r *Router) localPeer(key routeKey) *Client {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.routes[key]
-}
-
 /* ===================== FORWARD ===================== */
 
 func (r *Router) Forward(dest ams.NetId, destPort uint16, data []byte) error {
@@ -508,26 +381,19 @@ var (
 
 // errSelfRemote marks a remote whose address is this router's own listener:
 // dialing it connects the router to itself, and adopting that link would
-// permanently block the inbound adoption path (IP match / router hello) for
-// its NetId.
+// permanently block the inbound adoption path for its NetId.
 var errSelfRemote = errors.New("remote address is this router itself")
 
 // remoteRouterAddress returns the endpoint connectRemote dials for a remote
-// router: the TLS port for secure remotes, the standard router port
-// otherwise. A package-level variable so tests can point it at a local
-// listener.
+// router: the standard router port. A package-level variable so tests can
+// point it at a local listener.
 var remoteRouterAddress = func(rc RemoteConnection) string {
-	port := ams.RouterTcpPort
-	if rc.Tls != nil {
-		port = ams.RouterTlsPort
-	}
-	return net.JoinHostPort(rc.Address, strconv.Itoa(port))
+	return net.JoinHostPort(rc.Address, strconv.Itoa(ams.RouterTcpPort))
 }
 
-// connectRemote maintains one remote route: it dials the peer, adopts the
-// connection (first one wins) and announces itself with a router hello.
-// Failed dials retry with exponential backoff; when a live route drops, the
-// next round dials again.
+// connectRemote maintains one remote route: it dials the peer and adopts
+// the connection (first one wins). Failed dials retry with exponential
+// backoff; when a live route drops, the next round dials again.
 func (r *Router) connectRemote(rc RemoteConnection) {
 	if rc.Type != "TCP_IP" {
 		return
@@ -592,55 +458,32 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 	}
 }
 
-// dialRemote performs one outbound dial of a remote route: connect, adopt
-// the connection (first one wins) and announce ourselves with a router
-// hello. Official routers never send hellos — they adopt inbound links by
-// source IP at accept time — and close connections carrying frames they do
-// not know, so remotes flagged OfficialPeer skip the announcement
-// (specs/README.md §3.4).
+// dialRemote performs one outbound dial of a remote route: connect and
+// adopt the connection (first one wins). The peer adopts the inbound link
+// by source IP — the model the official stack uses — when it carries AMS
+// traffic (specs/README.md §3.4).
 func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 	addr := remoteRouterAddress(rc)
 
-	var conn net.Conn
-	if rc.Tls != nil {
-		tlsCfg, err := r.tlsDialConfig(rc, netid)
-		if err != nil {
-			return err
-		}
-		raw, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
-		if err != nil {
-			return err
-		}
-		setKeepAlive(raw)
-		tc := tls.Client(raw, tlsCfg)
-		if err := tc.Handshake(); err != nil {
-			// The pin refused the peer (or the peer refused ours): the
-			// connection dies here — there is no plaintext fallback.
-			_ = raw.Close()
-			return err
-		}
-		conn = tc
-	} else {
-		c, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
-		if err != nil {
-			return err
-		}
-		setKeepAlive(c)
-		conn = c
+	conn, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
+	if err != nil {
+		return err
 	}
+	setKeepAlive(conn)
 
 	if r.isOwnListener(conn.RemoteAddr()) {
 		// The dial landed on this router's own listener: the remote is
 		// configured with the router's own address. Adopting the link
 		// would occupy the NetId's route forever and block the inbound
-		// adoption paths (IP match / router hello) — refuse the dial and
-		// leave the route free for inbound peers.
+		// adoption path — refuse the dial and leave the route free for
+		// inbound peers.
 		_ = conn.Close()
 		return fmt.Errorf("dial %s: %w", addr, errSelfRemote)
 	}
 
 	client := NewClient(conn, r)
 	client.netId = netid
+	client.outbound = true
 	if !r.adoptRemote(netid, client) {
 		// A route for this NetId is already live (e.g. the peer dialed
 		// in); this dial is redundant.
@@ -651,21 +494,6 @@ func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 	r.mu.Lock()
 	r.clients[client] = struct{}{}
 	r.mu.Unlock()
-
-	// The hello announces the sender's own NetId; the peer adopts the
-	// link under that NetId. Official peers never see it: they adopt by
-	// source IP and would close the connection on the unknown frame.
-	if !rc.OfficialPeer {
-		frame := make([]byte, ams.TcpHeaderSize+ams.RouterHelloSize)
-		binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdRouterHello)
-		binary.LittleEndian.PutUint32(frame[2:6], ams.RouterHelloSize)
-		copy(frame[ams.TcpHeaderSize:], ams.BuildRouterHello(r.localNetId))
-		if err := client.Send(frame); err != nil {
-			r.RemoveClient(client)
-			_ = conn.Close()
-			return err
-		}
-	}
 
 	r.log.Info("Connected remote",
 		"name", rc.Name,
@@ -685,21 +513,16 @@ func (r *Router) isOwnListener(addr net.Addr) bool {
 	if !ok {
 		return false
 	}
-	for _, ln := range []net.Listener{r.listener, r.tlsListener} {
-		if ln == nil {
-			continue
-		}
-		la, ok := ln.Addr().(*net.TCPAddr)
-		if !ok || la.Port != tcpAddr.Port {
-			continue
-		}
-		if la.IP.Equal(tcpAddr.IP) {
-			return true
-		}
-		// A wildcard bind serves every local address on its port, so a
-		// dial to any local address on that port is a self-dial too.
-		if la.IP.IsUnspecified() && isLocalAddress(tcpAddr.IP) {
-			return true
+	if r.listener != nil {
+		if la, ok := r.listener.Addr().(*net.TCPAddr); ok && la.Port == tcpAddr.Port {
+			if la.IP.Equal(tcpAddr.IP) {
+				return true
+			}
+			// A wildcard bind serves every local address on its port, so
+			// a dial to any local address on that port is a self-dial too.
+			if la.IP.IsUnspecified() && isLocalAddress(tcpAddr.IP) {
+				return true
+			}
 		}
 	}
 	return false
@@ -737,6 +560,28 @@ func (r *Router) adoptRemote(netid ams.NetId, c *Client) bool {
 		return false
 	}
 	r.remotes[netid] = c
+	return true
+}
+
+// replaceRemoteDial adopts c as the route for netid, but only when the
+// current route is this router's own outbound dial — a redundant link that
+// the peer's inbound connection supersedes. The displaced dial is closed;
+// its read loop exits and RemoveClient cleans it up. It returns false when
+// the route is free or held by an established inbound link, so first-wins
+// keeps the existing route and the caller rejects the duplicate.
+func (r *Router) replaceRemoteDial(netid ams.NetId, c *Client) bool {
+	r.mu.Lock()
+	existing, ok := r.remotes[netid]
+	if !ok || !existing.outbound {
+		r.mu.Unlock()
+		return false
+	}
+	r.remotes[netid] = c
+	r.mu.Unlock()
+
+	// Close the displaced dial outside the lock: its read loop fails and
+	// RemoveClient drops it, without touching the route now held by c.
+	_ = existing.conn.Close()
 	return true
 }
 

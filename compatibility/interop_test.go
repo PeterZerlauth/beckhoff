@@ -1,18 +1,18 @@
-// Package interop contains the cross-stack tests: the Go stack against the
-// official Beckhoff C# ADS stack. The counterparts are the harness under
+// Package compatibility contains the cross-stack tests: the Go stack against
+// the official Beckhoff C# ADS stack. The counterparts are the harness under
 // csharp/RouterInterop, the official-router host under csharp/OfficialRouter,
-// the UDP discovery host under csharp/UdpDisco, the sum-command client host
-// under csharp/SumClient and the state-change client host under
-// csharp/StateClient; the tests build them with the local .NET SDK and skip
-// when no SDK is available. The official C++ stack (AdsLib) is a standalone
-// pure-C++ project under benchmark/cpp/ (see its README): its scenarios run
-// manually against a running Go router/server, not from this suite.
+// the sum-command client host under csharp/SumClient and the state-change
+// client host under csharp/StateClient; the tests build them with the local
+// .NET SDK and skip when no SDK is available. The official C++ stack (AdsLib)
+// is a standalone pure-C++ project under benchmark/cpp/ (see its README): its
+// scenarios run manually against a running Go router/server, not from this
+// suite.
 //
 // Fixed ports (router 48994, C# server 25094, Go server 25093; official
-// router 48993/48992 with Go server 25092 and C# server 25091; UDP
-// discovery host 25098; sum-command Go server 25099; state-change Go server
-// 25100): never run this suite concurrently with another test suite.
-package interop
+// router 48993/48992 with Go server 25092 and C# server 25091; sum-command Go
+// server 25099; state-change Go server 25100): never run this suite
+// concurrently with another test suite.
+package compatibility
 
 import (
 	"bufio"
@@ -200,14 +200,12 @@ func TestRouterInterop(t *testing.T) {
 	}
 	t.Log("scenario 1 OK (go -> router -> c# server, incl. readwrite)")
 
-	// --- Scenario 1b: the C# server survives a peer-closed note ---------
+	// --- Scenario 1b: the C# server survives a client disconnect --------
 	//
-	// Closing gc makes the Go router announce the disconnect to the C#
-	// server (ams.AmsTcpCmdPeerClosedNote, 0x1004 — an unassigned slot in
-	// the reserved router-note space). Official stacks consume unknown-but-
-	// valid note frames and ignore them; a note on 0x1001 (Router
-	// Notification) would desynchronise their frame stream and kill the
-	// connection. A fresh client must still reach the C# server.
+	// Closing gc makes the Go router drop gc's route and the matching
+	// connection to the C# server. The C# server must recover cleanly from
+	// the disconnect: a fresh client must still reach it and read the value
+	// written in scenario 1.
 	_ = gc.Close()
 	reachable := false
 	var afterNote uint16
@@ -228,12 +226,12 @@ func TestRouterInterop(t *testing.T) {
 		}
 	}
 	if !reachable {
-		t.Fatal("C# server route died after the peer-closed note")
+		t.Fatal("C# server route died after the client disconnect")
 	}
 	if afterNote != 93 {
-		t.Errorf("C# server value after note = %d, want 93", afterNote)
+		t.Errorf("C# server value after disconnect = %d, want 93", afterNote)
 	}
-	t.Log("scenario 1b OK (c# server survived the peer-closed note)")
+	t.Log("scenario 1b OK (c# server survived the client disconnect)")
 
 	// --- Scenario 2: C# client -> Go router -> Go server ----------------
 	cc := cs("client", testNetId, fmt.Sprint(goSrvPort))
