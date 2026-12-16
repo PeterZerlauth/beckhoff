@@ -2,6 +2,8 @@
 
 This file tracks meaningful improvements, fixes, and follow-up work for this project. Keep entries actionable, concise, and grounded in the codebase. Do not add speculative work or duplicate existing items.
 
+Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Server`, 7.0.453) were established by comparing the Go packages against the official stack; the detailed parity analysis is folded into the items below. Shipped work lives in the git history and, for the ads sample repo, in its `IMPROVEMENTS.md`.
+
 ## Priority levels
 
 - **P0 — Critical:** Active correctness, security, data-loss, or production issue requiring immediate attention.
@@ -17,52 +19,119 @@ This file tracks meaningful improvements, fixes, and follow-up work for this pro
 
 ## Now
 
-<!-- Put the highest-priority active items here. -->
+### [P2] C++ and C# cross-stack interop tests and benchmarks
 
-_No items recorded yet._
+- **Status:** In Progress
+- **Context / impact:** The C# side is covered (`interop/` drives `Beckhoff.TwinCAT.Ads` 7.0.453 through a local .NET harness), but there is **no C++ coverage**. Beckhoff's official `AdsLib` (github.com/Beckhoff/ADS, C++14, meson-built, MIT) is the other reference stack and should be exercised the same way, including benchmarks.
+- **Progress (2026-12-16):** The C++ wiring question is settled: AdsLib connects without a PortConnect handshake, and the router adopts the link by source IP (`adoptRemoteByIP`) when the harness's NetId is a configured remote (`OfficialPeer: true`); the harness sets its own NetId via `AdsSetLocalAddress` because responses route back through the `remotes` fallback by NetId. Per user decision the C++ side is now a **standalone pure-C++ project** (`benchmark/cpp/`): the Go drivers (`interop/cpp_test.go`, `benchmark/cpp_test.go`) were removed, and the harness (`harness.cpp`: client / notify / bench modes against AdsLib `AdsDevice`) is built with clang via `build.sh` and run manually against the Go router/server, self-verifying via exit codes. **ReadWrite (0x09) coverage added** on top: the C# suite drives the combined write-then-read command in both directions (Go client → C# server via a new `OnReadWriteAsync` override; C# client → Go server via a new `OnReadWrite` wiring), and the C++ harness client mode does the same (`READWRITE` line, validated against the Go server). C++ cross-stack numbers now come from manual harness `bench` runs (last measured: C++ ≈1.1–1.2× the Go baselines, read 17.5 µs vs 14.4 µs, round trip 33.5 µs vs 28.5 µs); the historical snapshot lives in `benchmark/README.md`. Per the earlier decision the C# `bench` mode was removed from the RouterInterop harness. **Clang switch done (2026-12-16):** clang 23.1.7 installed; the harness builds cleanly with `clang++` via `build.sh` (no g++ fallback warning), and AdsLib was rebuilt with the same toolchain (`CC=clang CXX=clang++ meson setup build && ninja -C build`, 57/57 targets) so C++ and AdsLib share one toolchain. Meson is needed only for the one-time AdsLib build. The examples were updated to make the documented manual C++ flow work (router `settings.json` gained a `cpp-harness` remote; the server gained an `OnReadWrite` callback); smoke-testing that flow uncovered the router self-dial bug tracked above. The harness `notify` mode was redesigned to be self-contained: it subscribes to the sample server's live counter (2-byte window at (1,0), pushed once a second) instead of (1,1) with an external trigger — two harness instances cannot run at once because the router keeps one remote route per NetId (first-wins), which is now documented in `benchmark/cpp/README.md`.
+- **Progress (2026-12-16):** The meson venv (`~/.local/share/meson-venv`, `~/.local/bin/meson` symlink) was removed after the user confirmed AdsLib's clang build made it obsolete.
+- **Next step:** Cover Windows via `Dockerfile.windows-test` / CI.
+- **Acceptance criteria:** C++ scenarios pass on Linux (manual runs, done 2026-12-16, incl. the post-self-dial-fix smoke flow) and Windows (open); benchmarks recorded; READMEs updated.
+- **References:** `interop/README.md`, `benchmark/cpp/README.md`, `benchmark/cpp/`, `interop/csharp/`, `interop/interop_test.go`, `benchmark/README.md`, github.com/Beckhoff/ADS.
 
 ## Next
 
-<!-- Put accepted work that should follow the current priorities here. -->
+### [P2] Harden unit tests
 
-- `Todo`
-    All integrateion tests against c++ https://github.com/beckhoff/ads
-    and c# aganinst https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads, do that also for the benchmarks
-  
-- `Todo`
-    Improve the code for perfomance, i have seen some major errors in the buffer.go,
-    i want 1mb preallocated in and array, if the packages are bigger or 1mb is not enough use the allocation.
-  
-- `Todo`
-    investigate and verify the specifications/README.md use https://infosys.beckhoff.com/english.php?content=../content/1033/tcadscommon/12439470475.html&id=
-    and https://github.com/beckhoff/ads and https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads
+- **Status:** Todo
+- **Context / impact:** Coverage (measured 2026-12-15) is strongest in client/server but weakest in `symbol` (87.8%), `router` (91.5%) and `adsutility` (84.8%). Separately, `client.TestCustomRouterPort` intermittently fails with "address already in use" because the router/client/interop suites use fixed, process-global ports and can run concurrently. A third isolation defect confirmed 2026-12-16: `startTestRouter` in `router/remote_test.go` configures its remote as `Address: "127.0.0.1"` with no port override, so `connectRemote` dials the default router port 48898; any external router listening there (e.g. the examples router during local development) adopts the test remote's route first-wins, and inbound-adoption tests such as `TestRouterHelloInboundAdoption` fail with "router hello did not adopt a remote route".
+- **Next step:** Fix the port-collision flake (dynamic allocation or serialized suites), make `startTestRouter` hermetic (point its remote at a closed port via the `remoteRouterAddress` seam so outbound dials fail fast instead of reaching a real router), raise coverage on the weak packages (symbol data-type skip paths, router `tlsDialConfig`/`adoptRemoteByIP`/discovery/cert-load, adsutility), and add fuzz tests for AMS/ADS parsing.
+- **Acceptance criteria:** `go test ./...` is stable across repeated/parallel runs; weak-package coverage improves with meaningful branch tests; fuzz targets run clean.
+- **References:** `client/lifecycle_test.go`, `router/*_test.go`, `symbol/datatypes_test.go`, `ams/`, `ads/`.
 
-- `Todo`
-    improve the unit testing
+### [P2] Improve performance
 
-- `Todo`
-    improve performance
+- **Status:** Todo
+- **Context / impact:** Package-internal microbenchmarks exist in `router`, `server`, `client`, `symbol` and `ams`, but no baseline is recorded and no profiling has been done. The top-level `benchmark/` package hosts the system-level end-to-end baselines; the C++ AdsLib cross-stack comparison is a manual harness run (`benchmark/cpp/`, `bench` mode) recorded in `benchmark/README.md`. Performance work should be evidence-driven, building on the buffer-pool audit and the Zig-style allocator rework (see Completed).
+- **Next step:** Record a `-benchmem` baseline of the package-internal benchmarks and the `benchmark/` end-to-end baselines, profile the hot paths, and make targeted fixes with before/after measurements.
+- **Acceptance criteria:** Baseline committed; each optimization has a measured before/after; no unmeasured claims.
+- **References:** `benchmark/`, `router/bench_test.go`, `server/bench_test.go`, `client/bench_test.go`, `symbol/bench_test.go`, `ams/bench_test.go`.
 
-- `Todo`
-    check the beckoff docs what is acutaly missing
-  
+### [P2] Verify specifications/README.md against the official sources
 
-    
+- **Status:** Todo
+- **Context / impact:** `specifications/README.md` is a 44 KB protocol notebook whose `[Live]`/`[Bench]` claims were never independently rerun. It should be checked against Beckhoff's published material.
+- **Next step:** Fact-check the `[Beckhoff]` claims against infosys.beckhoff.com, the `AdsLib` source, and `Beckhoff.TwinCAT.Ads`; rerun the `[Live]`/`[Bench]` claims where the environment allows; correct inaccuracies.
+- **Acceptance criteria:** Each evidence label is backed by a cited source or a rerun test; corrections recorded.
+- **References:** `specifications/README.md`, https://infosys.beckhoff.com, github.com/Beckhoff/ADS, https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.
+
+### [P2] Gap analysis: what is actually missing vs. the official stack
+
+- **Status:** Todo
+- **Context / impact:** A parity comparison against the official C# stack has already identified candidate gaps; it needs to be refreshed and re-prioritized into actionable items. Known candidates: **type system** (typed marshalling from uploaded data-type descriptions — prerequisite for typed access), **typed read/write**, **router state & router notifications**, **`SymbolServer` abstraction**, **typed device notifications**, and **server-initiated `WriteControl`**.
+- **Next step:** Re-verify each candidate against the current code and the official API, then promote the agreed ones into scoped roadmap items.
+- **Acceptance criteria:** Each candidate is confirmed, scoped, and prioritized, or explicitly dropped.
+- **References:** official `TwinCAT.Ads` / `TwinCAT.Ads.Server` 7.0.453 API; Go `client`, `server`, `symbol` packages.
+
 ## Later
 
-<!-- Put useful lower-priority or exploratory work here. Mark unverified ideas as needing investigation. -->
+### [P3] Fix the router-to-router simultaneous-dial convergence race
 
-- `Todo`
-    what is needed for a release
+- **Status:** Todo
+- **Context / impact:** When two Go routers are configured with each other as a remote and start simultaneously, both dial at once; each side's outgoing dial can win adoption while the incoming connection is rejected first-wins, tearing both links down. Recovery then waits for the 5 s health interval, longer than the test's convergence window. The test is now deterministic (routers started sequentially), but the underlying production race remains: a simultaneous-dial pair can stay dark until the health interval expires.
+- **Next step:** Keep both candidate connections alive until one hello/adopt decisively wins, or shorten the post-failure re-check.
+- **Acceptance criteria:** A simultaneous-dial pair converges without manual intervention and within the health interval.
+- **References:** `router/remote_test.go` (`TestTwoRouterEndToEnd`), `router/` adoption/health logic.
 
+### [P3] Release readiness (pkg.go.dev)
+
+- **Status:** Todo
+- **Context / impact:** The only tag, `0.0.0.0`, is not a valid Go module version (tags must be `vX.Y.Z`), so `go get` cannot resolve a tagged version. Only `client` and `symbol` carry a package godoc comment.
+- **Next step:** Cut valid semver tags (`v0.1.0` onward), add a one-sentence package comment to `ads`, `ams`, `logger`, `router`, `server`, decide the stability story (target v1.0.0 once P2 features land, or document the v0 status), and add the pkg.go.dev badge to the README.
+- **Acceptance criteria:** `go get github.com/PeterZerlauth/beckhoff@v0.1.0` resolves; all packages documented; stability story stated in the README.
+- **References:** pkg.go.dev best practices; `go.mod`.
+
+### [P3] AdsUtil remaining work
+
+- **Status:** Todo
+- **Context / impact:** The AdsUtil CLI (`examples/adsutil/`) and GUI (`adsutility/gui/`, `examples/adsutilgui/`) are shipped. Remaining: **Secure ADS route setup** (certificate / PSK route configuration in the route editor; PSK deferred), **route management through the router over AMS/UDP route services** (AddRoute 6 / DeleteRoute 7 / ReadRoutes 8) instead of editing `settings.json` directly — verified as a Go-only extension since the official managed TcpRouter binds no UDP socket — and **login credentials** (deferred; no counterpart in the official TcpRouter schema).
+- **Next step:** Implement the router-side handlers that mutate the live route table and persist the settings file, plus an AdsUtil client for them; add the certificate route editor.
+- **Acceptance criteria:** Routes can be added/removed/read against a running Go router; certificate route configuration works; `settings.json` and live table stay consistent.
+- **References:** `router/README.md`, `interop/route_services_test.go`, `adsutility/`, `examples/adsutilgui/`.
+
+### [P3] Housekeeping — ads sample repo
+
+- **Status:** Todo
+- **Context / impact:** The ads sample repo pins this module; its `IMPROVEMENTS.md` is stale after the preview-history rewrite. Open sample-repo items: B3 symbol-upload validation (needs XAE tooling), B5 type system, B6 nested instance paths.
+- **Next step:** Refresh `IMPROVEMENTS.md` when a feature batch lands.
+- **Acceptance criteria:** `IMPROVEMENTS.md` reflects the current pin and open items.
+- **References:** ads sample repo `IMPROVEMENTS.md`.
 
 ## Completed
 
 <!-- Move completed items here with a completion date. Keep entries brief. -->
 
-_No items completed yet._
+### [P1] Audit the AMS packet buffer pool for correctness — completed 2026-12-15
+
+- **Decision:** keep the size-class pool — it already implements preallocate-up-to-1-MiB with an allocation fallback, and a single shared preallocated array would race across concurrent connections.
+- **Outcome:** no corruption bugs found; five buffer-recycling leaks fixed (read-error paths in the `ams` and `router` `readPacket`s, the `loop` stop race, the unrecycled router-hello frame, and the worker's response-on-error path); `ams.readPacket` now rejects zero-length frames; the `Handler` buffer-ownership contract is documented.
+- **Validation:** race-clean across `ams`/`router`/`server`/`client`/`integration`; both `readPacket` fuzzers ran 3.4M+ execs each without a finding; benchmark baseline 0 allocs/op (≈15 ns/op) up to 1 MiB. Details in the git history, `ams/buffer_test.go` and `ams/bench_test.go`.
+
+### [P2] Zig-style allocator package for AMS buffer pooling — completed 2026-12-16
+
+- **Outcome:** `ams/buffer.go`'s size-class `sync.Pool` with `*[]byte` boxes replaced by a top-level `allocator` package: an `Allocator` interface (Zig `std.mem.Allocator` shape) plus `PoolAllocator` — a fixed 16 MiB arena (`DefaultArenaSize`, lazily allocated) with bump-carved blocks, per-size-class LIFO free lists, and dynamic `make` fallback beyond the arena or the 1 MiB class. The `ams.GetBuffer`/`PutBuffer` thin wrappers were later removed as well (see the entry below); the package-level API now lives in `allocator` itself.
+- **Validation:** race-clean (`allocator`, `ams`, and the client/router/server suites); 0 allocs/op kept; pooled Get/Put 15.1 → 17.2 ns/op (+2 ns — mutex vs `sync.Pool`'s per-P fast path, accepted for the fixed-arena memory bound and box-free design); dynamic >1 MiB path unchanged (~43 µs/op).
+- **References:** `allocator/allocator.go`, `allocator/allocator_test.go`, `allocator/bench_test.go`.
+
+### [P1] Router self-dial blocked inbound remote adoption — completed 2026-12-16
+
+- **Problem:** a remote whose `Address` equals the router's own listen address made `connectRemote`→`dialRemote` dial the router itself; first-wins `adoptRemote` then permanently occupied the NetId's route, blocking the inbound adoption paths (IP match, router hello) forever — inbound peers failed with "expected PortConnect (0x1000) or GetLocalId (0x1002), got 0x0000" and clients timed out (error 1861). Found while smoke-testing the C++ harness against `examples/` (router on the default port 48898).
+- **Fix:** `dialRemote` refuses dials landing on the router's own listeners (`isOwnListener`: TCP and TLS listener, port match plus IP equality or wildcard-bind/loopback); `connectRemote` treats that as a permanent configuration error and gives up on the outbound dial instead of retrying forever, leaving the route free for inbound adoption.
+- **Validation:** `TestDialRemoteRejectsSelfDial` (`router/remote_test.go`); examples router logs the skip and the C++ harness connects via inbound IP-match adoption; all three harness smoke modes pass (client/notify/bench, exit 0); `go test ./router/ -race` and the full suite green.
+- **References:** `router/router.go` (`dialRemote`, `connectRemote`, `isOwnListener`), `router/client.go` (`adoptRemoteByIP`), `examples/router/settings.json`.
+
+### [P2] Remove the ams buffer-wrapper layer — completed 2026-12-16
+
+- **Outcome:** `ams/buffer.go` deleted; the package-level buffer API now lives in `allocator` (`GetBuffer`/`PutBuffer` over one shared default `PoolAllocator`). All call sites in `ams`, `router`, `client` and `server` (and their tests/benchmarks) call the allocator package directly — no wrapper indirection. The pool benchmark moved to `allocator/bench_test.go`; the wrapper test became `TestDefaultPoolAPI` in `allocator/allocator_test.go`.
+- **Validation:** `go build ./...`, gofmt, `go vet ./...` clean; `ams`/`allocator`/`router`/`client`/`server` race-green; benchmark suite passes.
+- **References:** `allocator/allocator.go`, `allocator/bench_test.go`, `allocator/allocator_test.go`.
 
 ---
+
+## See also
+
+- Protocol and implementation notes for Secure ADS and AMS/UDP discovery: `router/README.md` and `specifications/README.md`.
+- Broader C#↔Go parity checklist (nested instance paths, XAE symbol-upload validation, sample-repo hygiene): the ads sample repo's `IMPROVEMENTS.md`.
 
 ## Item template
 

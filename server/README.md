@@ -156,7 +156,7 @@ srv.SetState(ads.STATE_CONFIG)       // pushes [STATE_CONFIG, 0x1234] to
 `[adsState u16][deviceState u16][length u32]`; the device word is optional)
 fire on-change watchers of the state group. A `WriteControl` with an
 out-of-range state is rejected and pushes nothing. Wire format:
-[specs/README.md](../specs/README.md) §5.
+[specifications/README.md](../specifications/README.md) §5.
 
 ## Client disconnect lifecycle
 
@@ -383,4 +383,4 @@ raw memory; every entry gets its own result code and one failing entry does
 not abort the batch. The remaining sum groups (read/write batches, extended
 reads, notification batches) are answered with `DeviceServiceNotSupported`,
 which makes official clients fall back to discrete sub-commands. Wire format
-and client side: [specs/README.md](../specs/README.md) §6.
+and client side: [specifications/README.md](../specifications/README.md) §6.

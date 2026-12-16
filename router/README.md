@@ -271,4 +271,4 @@ own clients.
 - [Repository overview](../README.md)
 - [ADS client](../client/README.md)
 - [ADS server](../server/README.md)
-- [Protocol specifications](../specs/README.md)
+- [Protocol specifications](../specifications/README.md)
