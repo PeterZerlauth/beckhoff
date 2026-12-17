@@ -1,6 +1,6 @@
 # ADS Server Library in Go: Specification
 
-A library for programs that **answer** ADS requests. The wire format is defined in `specs.md` section 3. AdsLib contains no server code, so the behavior here is a design proposal built on that protocol, not a port of existing C++.
+A library for programs that **answer** ADS requests. The wire format is defined in `router_specs.md` section 3. AdsLib contains no server code, so the behavior here is a design proposal built on that protocol, not a port of existing C++.
 
 ## 1. Connection to the router
 
@@ -8,7 +8,7 @@ The server **always runs with a router**. It connects to the local router, regis
 
 - The router supplies the server's NetID.
 - Routes and access from remote systems are handled by the router.
-- Port registration is not yet defined: the capture in `specs.md` 3.6 is required before the server can connect. Handlers and codecs can be built and tested earlier against a fake router.
+- Port registration is not yet defined: the capture in `router_specs.md` 3.6 is required before the server can connect. Handlers and codecs can be built and tested earlier against a fake router.
 - If the router connection drops, discard all subscriptions, reconnect with backoff (1 s to 30 s) and register the port again.
 
 ## 2. Scope
@@ -68,11 +68,11 @@ Each request carries the caller's `ams.Addr` in the context.
 - AddNotification stores `(subscriber, handle, group, offset, length, mode, maxDelay, cycleTime)` and returns the handle.
 - Send the Add response before the first sample.
 - Mode 3 (server cycle) sends every `cycleTime`. Mode 4 (on change) sends the current value first, then on each change reported by `Publish`, checked at most once per `cycleTime`.
-- `maxDelay` is how long samples may be collected into one frame (format in `specs.md` 3.5).
+- `maxDelay` is how long samples may be collected into one frame (format in `router_specs.md` 3.5).
 - Times are Windows FILETIME. `maxDelay` and `cycleTime` are in 100 ns units.
 - Limit handles per subscriber and in total, and set a minimum cycle time.
 - Remove handles on DeleteNotification, on server close, and when the router connection drops.
-- The router deletes handles for subscribers that disappear (`specs.md` 4.4).
+- The router deletes handles for subscribers that disappear (`router_specs.md` 4.4).
 
 ## 6. Layout
 

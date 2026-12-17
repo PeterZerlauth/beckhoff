@@ -1,13 +1,13 @@
 # ADS Client Library in Go: Specification
 
-A separate project from the router. It is based on your C++ AdsLib files and Beckhoff/ADS. The wire format is defined in `specs.md` section 3 and is not repeated here.
+A separate project from the router. It is based on your C++ AdsLib files and Beckhoff/ADS. The wire format is defined in `router_specs.md` section 3 and is not repeated here.
 
 ## 1. Connection modes
 
 | Mode | How it works | Needs | Status |
 |---|---|---|---|
 | Direct | TCP to the PLC on 48898, like AdsLib | a local NetID, and a route on the PLC back to the client | can be built now |
-| Router | TCP to the local router, port assigned by the router | port registration | blocked by the capture in `specs.md` 3.6 |
+| Router | TCP to the local router, port assigned by the router | port registration | blocked by the capture in `router_specs.md` 3.6 |
 
 - A PLC allows one connection per client IP. On a machine running the router, use router mode, otherwise the two replace each other's connection.
 - Until router mode exists, a client may use direct mode against your router. It then needs a route entry in `settings.json`.
@@ -19,7 +19,7 @@ A separate project from the router. It is based on your C++ AdsLib files and Bec
 - **C2:** notifications.
 - **C3:** access by symbol name.
 - **C4:** router mode.
-- **Later:** sum commands, symbol and data type upload, Secure ADS (`specs.md` 3.8).
+- **Later:** sum commands, symbol and data type upload, Secure ADS (`router_specs.md` 3.8).
 
 Not in scope: acting as an ADS server, routing.
 
@@ -76,7 +76,7 @@ func (n *Notification) Err() error
 - Register the handle in the reader goroutine before reading the next frame, so the first sample is not lost.
 - Each notification has a buffered channel. A slow consumer must not block the reader: drop the oldest sample and count it.
 - `Time` is converted from Windows FILETIME.
-- `Close` deletes all handles on the PLC, then closes the connection gracefully (`specs.md` 4.5).
+- `Close` deletes all handles on the PLC, then closes the connection gracefully (`router_specs.md` 4.5).
 
 ### Connection loss
 
