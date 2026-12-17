@@ -35,159 +35,17 @@ Test and benchmark suites live in `integration/` (end-to-end flows), `compatibil
 
 The repository root contains a runnable demo (`go run .`): it starts the router, a symbolic server with `UDINT`/`REAL`/`BOOL`/`STRING`/`WSTRING` symbols and an `FB_Math` RPC method, simulates live data once a second, and pushes change notifications. Connect with any ADS client pointed at the local router.
 
-## Quick start
+## Getting started
 
-### Server
+Each component has its own README with examples and the full API surface:
 
-```go
-package main
+- **[client](client/README.md)** — the ADS client: connect, read/write, named symbols (raw and typed), notifications, RPC calls. Connect through a running router (default `127.0.0.1:48898`).
+- **[server](server/README.md)** — the ADS server: read/write callbacks, the symbolic server with named symbols, notifications, RPC method handlers and sum commands.
+- **[router](router/README.md)** — the AMS router: `settings.json` configuration, remote router links, Secure ADS (TLS), UDP discovery and runtime route management.
 
-import (
-	"log"
-
-	"github.com/PeterZerlauth/beckhoff/server"
-)
-
-func main() {
-	adsServer := server.NewServer(25000, "My ADS Server")
-
-	if err := adsServer.Start(); err != nil {
-		log.Fatalf("start ADS server: %v", err)
-	}
-
-	select {}
-}
-```
-
-This is a minimal example. Add application-specific lifecycle handling when integrating the server into a larger process. For named symbols, notifications and RPC handlers, use `server.NewSymbolicServer` — see the [server README](server/README.md) and the root demo (`main.go`).
-
-### Client
-
-```go
-package main
-
-import (
-	"log"
-
-	"github.com/PeterZerlauth/beckhoff/client"
-)
-
-func main() {
-	c := client.NewClient()
-	defer c.Close()
-
-	if err := c.Connect("192.168.1.20.1.1", 25000); err != nil {
-		log.Fatal(err)
-	}
-
-	value, err := c.ReadUINT(1000, 1)
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("Value: %d", value)
-}
-```
-
-The client connects through the local AMS router (default `127.0.0.1:48898`); see the [client README](client/README.md) for symbols, typed access, notifications and RPC.
-
-### Router
-
-```go
-package main
-
-import (
-	"log"
-
-	"github.com/PeterZerlauth/beckhoff/router"
-)
-
-func main() {
-	r := router.NewRouter()
-	if err := r.Start(); err != nil {
-		log.Fatalf("start AMS router: %v", err)
-	}
-	defer r.Stop()
-
-	select {}
-}
-```
-
-The router reads `settings.json` from the working directory; see the [router README](router/README.md) for the configuration schema, remote links and Secure ADS.
-
-## Handling ADS requests
-
-The server exposes callbacks for handling ADS requests. Register them after creating the server. The snippets below assume `adsServer` has been created as shown in [Quick start](#quick-start). Add these imports where needed:
-
-```go
-import (
-	"encoding/binary"
-
-	"github.com/PeterZerlauth/beckhoff/ads"
-)
-```
-
-The `OnWrite` example follows the naming and payload pattern implied by the other callbacks; verify its exact signature against the current implementation before copying it into an application.
-
-### Read
-
-A read callback receives the index group, index offset, and a buffer to populate with the response data.
-
-```go
-adsServer.OnRead = func(indexGroup, indexOffset uint32, readData []byte) ads.ErrorCode {
-	if indexGroup == 1000 && indexOffset == 1 && len(readData) >= 2 {
-		binary.LittleEndian.PutUint16(readData, 42)
-	}
-
-	return ads.NoError
-}
-```
-
-This example exposes the value `42` as a 16-bit little-endian value at index group `1000`, index offset `1`. For a simulator that models real device behavior, return the appropriate ADS error code for unsupported addresses or invalid buffer lengths instead of reporting success for every request.
-
-### Write
-
-A write callback receives the index group, index offset, and incoming data. For example, a 16-bit value can be decoded with `binary.LittleEndian.Uint16`:
-
-```go
-adsServer.OnWrite = func(indexGroup, indexOffset uint32, writeData []byte) ads.ErrorCode {
-	if indexGroup == 1000 && indexOffset == 1 && len(writeData) >= 2 {
-		value := binary.LittleEndian.Uint16(writeData)
-		adsServer.Log().Info("ADS write", "indexGroup", indexGroup, "indexOffset", indexOffset, "value", value)
-	}
-
-	return ads.NoError
-}
-```
-
-As with the read example, handle unsupported addresses and malformed payloads with the appropriate ADS error code for your application.
-
-### ReadWrite
-
-A ReadWrite callback receives both the incoming write data and the buffer to populate with the read response. This example doubles a 16-bit input value:
-
-```go
-adsServer.OnReadWrite = func(indexGroup, indexOffset uint32, readData, writeData []byte) ads.ErrorCode {
-	if indexGroup == 1000 && indexOffset == 3 && len(readData) >= 2 && len(writeData) >= 2 {
-		input := binary.LittleEndian.Uint16(writeData)
-		result := input * 2
-		binary.LittleEndian.PutUint16(readData, result)
-	}
-
-	return ads.NoError
-}
-```
-
-The example uses little-endian encoding and checks both buffer lengths before reading or writing a 16-bit value.
-
-## Logging
-
-The server exposes its logger through `adsServer.Log()`. The examples use structured key-value fields:
-
-```go
-adsServer.Log().Info("ADS request", "indexGroup", indexGroup, "indexOffset", indexOffset)
-```
-
-The project supports logging to the terminal and to a file. Keep request logging selective in high-throughput scenarios to avoid unnecessary I/O and logging overhead.
+The three components interoperate: the client and server register with the
+router like official Beckhoff clients do, and the router accepts official
+clients and servers on its plain AMS/TCP port.
 
 ## Testing and compatibility
 

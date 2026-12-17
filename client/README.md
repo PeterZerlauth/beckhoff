@@ -142,8 +142,8 @@ Notes:
   inter-arrival jitter at 100 Hz (~0.13 ms at 1 kHz), while the official C#
   client measures ~0.5 µs against the same server. This is the Go runtime's
   wake-from-idle latency for the reader goroutine — inherent to goroutine-based
-  I/O and not reducible by delivery or allocation tuning. See the root README's
-  [Known limitations](../README.md#known-limitations).
+  I/O and not reducible by delivery or allocation tuning. See the
+  [benchmark observations](../specifications/undocumented_specs.md#57-typed-notifications-and-timing).
 
 The server side of notifications (on-change detection, `NotifyChange`, cyclic
 push) is documented in the [server README](../server/README.md).

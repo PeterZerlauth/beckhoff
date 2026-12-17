@@ -43,7 +43,27 @@ before starting (clients have the same `SetRouterAddress` method):
 srv.SetRouterAddress("127.0.0.1:50000")
 ```
 
+## Logging
+
+The server exposes its logger through `srv.Log()`, a structured
+`*slog.Logger`; the examples use key-value fields:
+
+```go
+srv.Log().Info("ADS request", "indexGroup", indexGroup, "indexOffset", indexOffset)
+```
+
+By default the stack logs quietly: warnings and above to stderr, nothing on
+disk. Set `BECKHOFF_ADS_LOG_DIR` to write daily, rotating log files (plus
+stdout), and `BECKHOFF_ADS_LOG_LEVEL` to choose the level (`debug`, `info`,
+`warn`, `error`). Keep request logging selective in high-throughput scenarios
+to avoid unnecessary I/O and logging overhead.
+
 ## Data access callbacks
+
+The server exposes callbacks for handling ADS requests; register them after
+creating the server. For a simulator that models real device behavior, return
+the appropriate ADS error code for unsupported addresses or invalid buffer
+lengths instead of reporting success for every request.
 
 ### Ads read
 
