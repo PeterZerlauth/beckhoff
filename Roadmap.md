@@ -82,13 +82,13 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 - **Acceptance criteria:** `go get github.com/PeterZerlauth/beckhoff@v0.1.0` resolves; all packages documented; stability story stated in the README.
 - **References:** pkg.go.dev best practices; `go.mod`.
 
-### [P3] AdsUtil (deferred — removed 2026-12-16)
+### [P3] GetRuntimeType (0x1003): verify the layout, then implement
 
 - **Status:** Todo
-- **Context / impact:** The AdsUtil CLI (`examples/adsutil/`), GUI (`examples/adsutilgui/`, `adsutility/gui/`) and the AMS/UDP discovery codec were removed on 2026-12-16 and will be re-implemented later. The router keeps a self-contained ServerInfo discovery responder (`router/discovery.go` + `router/discovery_codec.go`); route management through AMS/UDP route services (AddRoute 6 / DeleteRoute 7 / ReadRoutes 8) remains unimplemented — verified as a Go-only extension since the official managed TcpRouter binds no UDP socket.
-- **Next step:** Rebuild the AdsUtil client (CLI/GUI) on a discovery codec; implement the router-side handlers that mutate the live route table and persist the settings file; add the certificate route editor (**Secure ADS route setup**; PSK and **login credentials** deferred).
-- **Acceptance criteria:** Routes can be added/removed/read against a running Go router; certificate route configuration works; `settings.json` and live table stay consistent.
-- **References:** `router/README.md`, `router/discovery.go`, `router/discovery_codec.go`.
+- **Context / impact:** `0x1003` is observed as a router-control value associated with runtime-type discovery, but the project notes provide no verified payload layout (`specifications/README.md` §2.4) and neither the Go router nor the client implements it — the router logs unknown control frames as unsupported and ignores them.
+- **Next step:** Establish the verified wire layout (official-stack capture or AdsLib sources), document it in the spec with evidence, then implement the router response and any client API; close the item as unverifiable if no layout can be confirmed.
+- **Acceptance criteria:** §2.4 documents a layout with evidence; if implementable, the router answers `0x1003` with tests covering it.
+- **References:** `specifications/README.md` §2.4, `router/client.go` (`processFrame`).
 
 ### [P3] Housekeeping — ads sample repo
 
@@ -126,6 +126,12 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 - **Outcome:** `ams/buffer.go` deleted; the package-level buffer API now lives in `allocator` (`GetBuffer`/`PutBuffer` over one shared default `PoolAllocator`). All call sites in `ams`, `router`, `client` and `server` (and their tests/benchmarks) call the allocator package directly — no wrapper indirection. The pool benchmark moved to `allocator/bench_test.go`; the wrapper test became `TestDefaultPoolAPI` in `allocator/allocator_test.go`.
 - **Validation:** `go build ./...`, gofmt, `go vet ./...` clean; `ams`/`allocator`/`router`/`client`/`server` race-green; benchmark suite passes.
 - **References:** `allocator/allocator.go`, `allocator/bench_test.go`, `allocator/allocator_test.go`.
+
+### [P2] Router route management via AMS/UDP route services — completed 2026-12-17
+
+- **Outcome:** The router's UDP discovery loop now answers the route-management services — AddRoute (6), DeleteRoute (7), ReadRoutes (8) — so remote routes can be managed on a running router. Added routes join the live route table and start their connect loop; deleted routes end their loop and close the live link; changes persist atomically back to `settings.json` (unknown fields preserved, a persistence failure rolls the change back so the live table and the file stay consistent). `remoteCfg`/`remoteOrder` became mutex-guarded runtime state, `adoptRemote` refuses unconfigured NetIds so a dial in flight cannot re-create a deleted route, `Stop` serializes against concurrent route additions, and per-route stop channels make deletes take effect without waiting out a backoff. Non-OK result codes are implementation-defined: the tested official managed router does not answer these services, so this is a Go-stack extension in the native TwinCAT model. The AdsUtil CLI/GUI/certificate-editor scope was dropped from the roadmap per user decision; this was the needed feature carved out of it.
+- **Validation:** new discovery route-service tests (add/duplicate/invalid, read listing, delete by NetId/name/unknown, live-link teardown without re-dial, persistence rollback in both directions) replace `TestRouterDiscoveryIgnoresRouteServices`; router suite race-clean; full suite green.
+- **References:** `router/discovery.go`, `router/router.go`, `router/discovery_test.go`, `specifications/README.md` §3.4, `router/README.md`.
 
 ---
 

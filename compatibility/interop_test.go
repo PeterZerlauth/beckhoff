@@ -332,8 +332,7 @@ func TestOfficialRouterInterop(t *testing.T) {
 
 	// The router reads settings.json from the working directory. The remote
 	// address is 127.0.0.1 because the official dials from the loopback
-	// source; IP-match adoption keys on that source IP. OfficialPeer keeps
-	// any Go-originated dial hello-less.
+	// source; IP-match adoption keys on that source IP.
 	work := t.TempDir()
 	origDir, err := os.Getwd()
 	if err != nil {
@@ -351,8 +350,7 @@ func TestOfficialRouterInterop(t *testing.T) {
         "Name": "official",
         "Address": "127.0.0.1",
         "NetId": %q,
-        "Type": "TCP_IP",
-        "OfficialPeer": true
+        "Type": "TCP_IP"
       }
     ]
   }

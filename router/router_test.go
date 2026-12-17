@@ -261,7 +261,7 @@ func TestConnectRemoteGuardClauses(t *testing.T) {
 			Address: "127.0.0.1",
 			NetId:   "10.0.0.2.1.1",
 			Type:    "AMS", // not TCP_IP
-		})
+		}, make(chan struct{}))
 
 		r.mu.RLock()
 		n := len(r.remotes)
@@ -279,7 +279,7 @@ func TestConnectRemoteGuardClauses(t *testing.T) {
 			Address: "127.0.0.1",
 			NetId:   "10.0.0.2.1.1",
 			Type:    "TCP_IP",
-		})
+		}, make(chan struct{}))
 
 		r.mu.RLock()
 		n := len(r.remotes)

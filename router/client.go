@@ -186,20 +186,7 @@ func (c *Client) adoptRemoteByIP() bool {
 	if !ok {
 		return false
 	}
-	for _, id := range c.router.remoteOrder {
-		rc, _ := c.router.configuredRemote(id)
-		ip := net.ParseIP(rc.Address)
-		if ip == nil {
-			// Addresses may carry a port; only the host is matched.
-			host, _, err := net.SplitHostPort(rc.Address)
-			if err != nil {
-				continue
-			}
-			ip = net.ParseIP(host)
-		}
-		if ip == nil || !ip.Equal(tcpAddr.IP) {
-			continue
-		}
+	for _, id := range c.router.remoteMatchesIP(tcpAddr.IP) {
 		c.netId = id
 		if c.router.adoptRemote(id, c) {
 			c.router.log.Info("Remote router connected", "netid", id, "via", "ip-match")

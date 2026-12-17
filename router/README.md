@@ -23,6 +23,9 @@ connections.
 - Forwards AMS traffic between local endpoints and configured remote systems.
 - Maintains remote-router links and reconnects after a link is lost.
 - Optionally responds to AMS/UDP `ServerInfo` discovery requests.
+- Optionally manages remote routes at runtime over AMS/UDP route services
+  (AddRoute / DeleteRoute / ReadRoutes), persisting changes to
+  `settings.json`.
 
 ## Quick start
 
@@ -95,7 +98,7 @@ with either router.
 | `TcpPort` | Local AMS/TCP listen port. If absent or `0`, the router uses the standard port `48898` (`0xBF02`). Plain remote connections use port `48898`. The official route schema has no per-route plain TCP port. |
 | `ListenAddress` | Go-router extension. Local bind address; defaults to loopback (`127.0.0.1`). Set to `0.0.0.0` to accept connections from other hosts, for example in a container. The official router ignores this additional field. |
 | `RemoteConnections` | Remote AMS systems reachable over TCP/IP. `Address` can be a hostname or IP address. Entries whose `Type` is not `TCP_IP` are skipped. |
-| `UdpDiscoveryPort` | Optional AMS/UDP discovery port. Absent or `0` disables discovery. When enabled, the router answers `ServerInfo` requests with its NetId, host name, and description. A discovery bind failure disables discovery but does not prevent the router from starting. |
+| `UdpDiscoveryPort` | Optional AMS/UDP discovery port. Absent or `0` disables discovery. When enabled, the router answers `ServerInfo` requests with its NetId, host name, and description, and handles the route-management services described in [Runtime route management](#runtime-route-management). A discovery bind failure disables discovery but does not prevent the router from starting. |
 
 Additional sections in an official configuration file, such as `Logging`, are
 ignored when they are not recognized by this router. Go-specific fields are
@@ -147,6 +150,31 @@ remote configured with the router's own listen address is skipped, because the
 outbound dial would be a self-connection; its route can only come up inbound.
 This is the same identification path the official router uses; it was checked
 against `TwinCAT.Ads.TcpRouter` version `7.0.453`.
+
+## Runtime route management
+
+When `UdpDiscoveryPort` is enabled, the router also answers the AMS/UDP
+route-management services on that port, so routes can be managed on a running
+router instead of only through its configuration file:
+
+- **AddRoute** (service `6`) adds a remote route: the request carries the
+  peer's NetId and IP address, optionally a route name (it defaults to the
+  NetId string). The router starts the outbound link to the peer and writes
+  the route to `settings.json`.
+- **DeleteRoute** (service `7`) removes a route by NetId or route name, ends
+  its connect loop, closes the live link, and updates `settings.json`.
+- **ReadRoutes** (service `8`) lists the configured routes as NetId, IP
+  address and route name.
+
+Every answer carries a result code; `0` means success. The non-zero codes
+are implementation-defined for this router: the tested official managed
+router (`TwinCAT.Ads.TcpRouter` 7.0.453) does not answer these services, so
+they are a Go-stack extension in the native TwinCAT model.
+
+Route changes are persisted back to the configuration file the router was
+started with, atomically and without dropping fields the router does not
+model. If a change cannot be persisted, it is rolled back, so the live route
+table and `settings.json` stay consistent.
 
 ## Limitations
 

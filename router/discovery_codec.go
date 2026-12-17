@@ -189,6 +189,18 @@ func (m *discoMessage) tag(id discoTagID) (discoTag, bool) {
 	return discoTag{}, false
 }
 
+// allTags returns every tag with the given ID, in order; repeated tags
+// carry repeated records (one set per route in a ReadRoutes answer).
+func (m *discoMessage) allTags(id discoTagID) []discoTag {
+	var out []discoTag
+	for _, t := range m.Tags {
+		if t.ID == id {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // netID returns the NetId tag, if present.
 func (m *discoMessage) netID() (ams.NetId, bool) {
 	t, ok := m.tag(tagNetID)

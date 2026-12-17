@@ -1,10 +1,12 @@
 package router
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"syscall"
@@ -30,14 +32,29 @@ type Router struct {
 	clients map[*Client]struct{}
 
 	// remoteCfg maps the NetIds of configured TCP_IP remote connections;
-	// inbound remote links are adopted only for these NetIds. Written once
-	// in start, read-only afterwards.
+	// inbound remote links are adopted only for these NetIds. Guarded by
+	// mu: route management (AddRoute/DeleteRoute) mutates it at runtime.
 	remoteCfg map[ams.NetId]RemoteConnection
 
 	// remoteOrder lists the configured remote NetIds in configuration
 	// order; IP-match adoption resolves ambiguous matches (two remotes
-	// sharing one source IP) deterministically. Written once in start.
+	// sharing one source IP) deterministically. Guarded by mu.
 	remoteOrder []ams.NetId
+
+	// remoteStops carries the per-route stop channels of the connectRemote
+	// loops; DeleteRoute closes one to end the loop for a removed route.
+	// Guarded by mu.
+	remoteStops map[ams.NetId]chan struct{}
+
+	// configPath is the settings file Start read; route changes are
+	// persisted back to it. Empty for routers started via start(cfg)
+	// (tests), which have no file to persist to. Written once in Start
+	// before any goroutine that reads it starts; read-only afterwards.
+	configPath string
+
+	// persistMu serializes settings.json rewrites so concurrent route
+	// changes cannot lose each other's updates.
+	persistMu sync.Mutex
 
 	listener net.Listener
 	log      *slog.Logger
@@ -62,18 +79,21 @@ type Router struct {
 
 func NewRouter() *Router {
 	return &Router{
-		routes:  make(map[routeKey]*Client),
-		remotes: make(map[ams.NetId]*Client),
-		clients: make(map[*Client]struct{}),
-		log:     logger.GetLogger("", 7).Log(),
-		stop:    make(chan struct{}),
+		routes:      make(map[routeKey]*Client),
+		remotes:     make(map[ams.NetId]*Client),
+		clients:     make(map[*Client]struct{}),
+		remoteCfg:   make(map[ams.NetId]RemoteConnection),
+		remoteStops: make(map[ams.NetId]chan struct{}),
+		log:         logger.GetLogger("", 7).Log(),
+		stop:        make(chan struct{}),
 	}
 }
 
 /* ===================== START ===================== */
 
 func (r *Router) Start() error {
-	cfg, err := LoadConfig("settings.json")
+	r.configPath = "settings.json"
+	cfg, err := LoadConfig(r.configPath)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
@@ -117,19 +137,25 @@ func (r *Router) start(cfg *Config) error {
 	r.log.Info("ADS Router started", "address", ln.Addr().String())
 
 	// remoteCfg is the trust anchor for inbound remote links: only
-	// configured remote NetIds may adopt a route. Invalid NetIds are
-	// skipped here; connectRemote reports them.
+	// configured remote NetIds may adopt a route. Invalid entries are
+	// skipped here with a warning.
 	r.remoteCfg = make(map[ams.NetId]RemoteConnection, len(cfg.AmsRouter.RemoteConnections))
+	r.remoteStops = make(map[ams.NetId]chan struct{}, len(cfg.AmsRouter.RemoteConnections))
 	for _, rc := range cfg.AmsRouter.RemoteConnections {
 		if rc.Type != "TCP_IP" {
 			continue
 		}
 		id, err := ams.ParseNetId(rc.NetId)
 		if err != nil {
+			r.log.Warn("Invalid NetID", "netid", rc.NetId)
 			continue
 		}
-		r.remoteCfg[id] = rc
-		r.remoteOrder = append(r.remoteOrder, id)
+		r.mu.Lock()
+		err = r.addRemoteRouteLocked(id, rc)
+		r.mu.Unlock()
+		if err != nil {
+			r.log.Warn("Remote route not started", "netid", rc.NetId, "error", err)
+		}
 	}
 
 	// AMS/UDP discovery responder: up only when UdpDiscoveryPort is set.
@@ -144,14 +170,6 @@ func (r *Router) start(cfg *Config) error {
 			r.log.Info("AMS UDP discovery started", "address", pc.LocalAddr().String())
 			go r.discoveryLoop(pc)
 		}
-	}
-
-	for _, rc := range cfg.AmsRouter.RemoteConnections {
-		r.remoteWg.Add(1)
-		go func() {
-			defer r.remoteWg.Done()
-			r.connectRemote(rc)
-		}()
 	}
 
 	go r.acceptLoop()
@@ -189,7 +207,15 @@ func (r *Router) Stop() {
 	r.once.Do(func() {
 		r.log.Info("Ads router stop")
 
+		// Closing the stop channel under mu serializes it against the
+		// route-management handlers: a handler either sees the closed
+		// channel and refuses, or has registered its connect loop (and
+		// bumped remoteWg) before the close, which the wait below then
+		// observes. Without this, an AddRoute racing Stop could call
+		// remoteWg.Add concurrently with Wait.
+		r.mu.Lock()
 		close(r.stop)
+		r.mu.Unlock()
 
 		// Closing the listener unblocks acceptLoop, which then returns via
 		// the stop channel. The field stays non-nil on purpose: acceptLoop
@@ -384,6 +410,14 @@ var (
 // permanently block the inbound adoption path for its NetId.
 var errSelfRemote = errors.New("remote address is this router itself")
 
+// Route-management sentinel errors, mapped to discovery result codes in
+// discovery.go.
+var (
+	errRouteExists    = errors.New("route already exists")
+	errRouteNotFound  = errors.New("route not found")
+	errRouterStopping = errors.New("router is stopping")
+)
+
 // remoteRouterAddress returns the endpoint connectRemote dials for a remote
 // router: the standard router port. A package-level variable so tests can
 // point it at a local listener.
@@ -393,8 +427,11 @@ var remoteRouterAddress = func(rc RemoteConnection) string {
 
 // connectRemote maintains one remote route: it dials the peer and adopts
 // the connection (first one wins). Failed dials retry with exponential
-// backoff; when a live route drops, the next round dials again.
-func (r *Router) connectRemote(rc RemoteConnection) {
+// backoff; when a live route drops, the next round dials again. The loop
+// ends when the router stops or when the route's stop channel is closed
+// (DeleteRoute); every wait selects on both so a removal takes effect
+// without waiting out a backoff or dial.
+func (r *Router) connectRemote(rc RemoteConnection, stop <-chan struct{}) {
 	if rc.Type != "TCP_IP" {
 		return
 	}
@@ -410,6 +447,8 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 		select {
 		case <-r.stop:
 			return
+		case <-stop:
+			return
 		default:
 		}
 
@@ -418,6 +457,8 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 		if r.remoteAlive(netid) {
 			select {
 			case <-r.stop:
+				return
+			case <-stop:
 				return
 			case <-time.After(remoteHealthInterval):
 			}
@@ -446,6 +487,8 @@ func (r *Router) connectRemote(rc RemoteConnection) {
 			)
 			select {
 			case <-r.stop:
+				return
+			case <-stop:
 				return
 			case <-time.After(backoff):
 			}
@@ -543,19 +586,110 @@ func isLocalAddress(ip net.IP) bool {
 }
 
 // configuredRemote returns the remote-connection config for netid and
-// whether that NetId is a configured remote. remoteCfg is written once in
-// start, so reads need no lock.
+// whether that NetId is a configured remote. Guarded by mu: route
+// management mutates remoteCfg at runtime.
 func (r *Router) configuredRemote(netid ams.NetId) (RemoteConnection, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	rc, ok := r.remoteCfg[netid]
 	return rc, ok
 }
 
+// remoteMatchesIP returns the NetIds of configured remote routes whose
+// address matches ip, in configuration order; IP-match adoption resolves
+// ambiguous matches (two remotes sharing one source IP) deterministically.
+func (r *Router) remoteMatchesIP(ip net.IP) []ams.NetId {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var matches []ams.NetId
+	for _, id := range r.remoteOrder {
+		if remoteAddressMatches(r.remoteCfg[id].Address, ip) {
+			matches = append(matches, id)
+		}
+	}
+	return matches
+}
+
+// remoteAddressMatches reports whether a configured remote address — a bare
+// IP or a host:port pair — names ip.
+func remoteAddressMatches(address string, ip net.IP) bool {
+	parsed := net.ParseIP(address)
+	if parsed == nil {
+		// Addresses may carry a port; only the host is matched.
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return false
+		}
+		parsed = net.ParseIP(host)
+	}
+	return parsed != nil && parsed.Equal(ip)
+}
+
+// addRemoteRouteLocked registers rc as the remote route for id and starts
+// its connect loop. It fails when the router is stopping or the NetId
+// already has a route. The caller must hold mu.
+func (r *Router) addRemoteRouteLocked(id ams.NetId, rc RemoteConnection) error {
+	select {
+	case <-r.stop:
+		return errRouterStopping
+	default:
+	}
+	if _, exists := r.remoteCfg[id]; exists {
+		return fmt.Errorf("route for %v: %w", id, errRouteExists)
+	}
+	r.remoteCfg[id] = rc
+	r.remoteOrder = append(r.remoteOrder, id)
+	stop := make(chan struct{})
+	r.remoteStops[id] = stop
+	r.remoteWg.Add(1)
+	go func() {
+		defer r.remoteWg.Done()
+		r.connectRemote(rc, stop)
+	}()
+	return nil
+}
+
+// deleteRemoteRouteLocked removes the remote route for id: it ends the
+// route's connect loop and drops the live link, which it returns for the
+// caller to close outside the lock. It fails when the router is stopping
+// or no route for the NetId exists. The caller must hold mu.
+func (r *Router) deleteRemoteRouteLocked(id ams.NetId) (RemoteConnection, *Client, error) {
+	select {
+	case <-r.stop:
+		return RemoteConnection{}, nil, errRouterStopping
+	default:
+	}
+	rc, exists := r.remoteCfg[id]
+	if !exists {
+		return RemoteConnection{}, nil, fmt.Errorf("route for %v: %w", id, errRouteNotFound)
+	}
+	delete(r.remoteCfg, id)
+	for i, oid := range r.remoteOrder {
+		if oid == id {
+			r.remoteOrder = append(r.remoteOrder[:i], r.remoteOrder[i+1:]...)
+			break
+		}
+	}
+	if stop, ok := r.remoteStops[id]; ok {
+		close(stop)
+		delete(r.remoteStops, id)
+	}
+	live := r.remotes[id]
+	delete(r.remotes, id)
+	return rc, live, nil
+}
+
 // adoptRemote registers a router-link client for netid. The first
 // connection for a NetId wins; later ones are rejected, so two routers
-// that dial each other converge on a single link.
+// that dial each other converge on a single link. A NetId without a
+// configured route is refused, so a dial in flight when DeleteRoute runs
+// cannot re-create the deleted route.
 func (r *Router) adoptRemote(netid ams.NetId, c *Client) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, configured := r.remoteCfg[netid]; !configured {
+		return false
+	}
 	if _, exists := r.remotes[netid]; exists {
 		return false
 	}
@@ -602,4 +736,65 @@ func setKeepAlive(conn net.Conn) {
 		_ = tcp.SetKeepAlive(true)
 		_ = tcp.SetKeepAlivePeriod(30 * time.Second)
 	}
+}
+
+/* ===================== PERSISTENCE ===================== */
+
+// persistRoutes rewrites the config file Start read so its
+// RemoteConnections match the live route table. It preserves JSON fields
+// the Config struct does not model and replaces the file atomically
+// (temp file + rename), so a crash mid-write leaves the previous file
+// intact. Writes are serialized, and each one snapshots the live table
+// under mu, so the file converges to the final live state even under
+// concurrent route changes. It is a no-op for routers started via
+// start(cfg), which have no config file to persist to.
+func (r *Router) persistRoutes() error {
+	if r.configPath == "" {
+		return nil
+	}
+
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
+	r.mu.RLock()
+	conns := make([]map[string]string, 0, len(r.remoteOrder))
+	for _, id := range r.remoteOrder {
+		rc := r.remoteCfg[id]
+		conns = append(conns, map[string]string{
+			"Name":    rc.Name,
+			"Address": rc.Address,
+			"NetId":   rc.NetId,
+			"Type":    rc.Type,
+		})
+	}
+	r.mu.RUnlock()
+
+	data, err := os.ReadFile(r.configPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", r.configPath, err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("parse %s: %w", r.configPath, err)
+	}
+	amsRouter, ok := raw["AmsRouter"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("%s: no AmsRouter object", r.configPath)
+	}
+	amsRouter["RemoteConnections"] = conns
+
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", r.configPath, err)
+	}
+
+	tmp := r.configPath + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, r.configPath); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("replace %s: %w", r.configPath, err)
+	}
+	return nil
 }

@@ -240,6 +240,13 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse netid: %v", err)
 		}
+		// adoptRemote only adopts configured routes; seed the config.
+		r.mu.Lock()
+		r.remoteCfg[remoteNetId] = RemoteConnection{
+			Name: "remote", Address: "127.0.0.1",
+			NetId: "10.0.0.2.1.1", Type: "TCP_IP",
+		}
+		r.mu.Unlock()
 		if err := r.dialRemote(RemoteConnection{
 			Name: "remote", Address: "127.0.0.1",
 			NetId: "10.0.0.2.1.1", Type: "TCP_IP",
@@ -324,7 +331,7 @@ func TestConnectRemoteRegistersAndRoutes(t *testing.T) {
 		r.connectRemote(RemoteConnection{
 			Name: "remote", Address: "127.0.0.1",
 			NetId: "bogus", Type: "TCP_IP",
-		})
+		}, make(chan struct{}))
 
 		r.mu.RLock()
 		n := len(r.remotes)

@@ -36,6 +36,14 @@ func TestAdoptRemoteFirstWins(t *testing.T) {
 	r := NewRouter()
 
 	netid := ams.NetId{10, 0, 0, 2, 1, 1}
+	// adoptRemote only adopts configured routes; seed the config.
+	r.mu.Lock()
+	r.remoteCfg[netid] = RemoteConnection{
+		Name: "remote", Address: "127.0.0.1",
+		NetId: netid.String(), Type: "TCP_IP",
+	}
+	r.mu.Unlock()
+
 	conn1, peer1 := net.Pipe()
 	defer peer1.Close()
 	conn2, peer2 := net.Pipe()
@@ -72,6 +80,14 @@ func TestDialRemoteRejectsSelfDial(t *testing.T) {
 	r.listener = ln
 
 	netid := ams.NetId{192, 168, 1, 21, 1, 1}
+	// adoptRemote only adopts configured routes; seed the config so the
+	// inbound adoption below has a route to take.
+	r.mu.Lock()
+	r.remoteCfg[netid] = RemoteConnection{
+		Name: "remote", Address: "127.0.0.1",
+		NetId: netid.String(), Type: "TCP_IP",
+	}
+	r.mu.Unlock()
 
 	orig := remoteRouterAddress
 	remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
@@ -137,16 +153,28 @@ func TestConnectRemoteRetriesOnFailure(t *testing.T) {
 	remoteRouterAddress = func(rc RemoteConnection) string { return ln.Addr().String() }
 	t.Cleanup(func() { remoteRouterAddress = orig })
 
+	rc := RemoteConnection{
+		Name: "remote", Address: "127.0.0.1",
+		NetId: "10.0.0.2.1.1", Type: "TCP_IP",
+	}
+
+	// connectRemote adopts only configured routes; seed the config so the
+	// adopted links behave like real ones.
+	remoteNetId, err := ams.ParseNetId(rc.NetId)
+	if err != nil {
+		t.Fatalf("parse netid: %v", err)
+	}
+	r.mu.Lock()
+	r.remoteCfg[remoteNetId] = rc
+	r.mu.Unlock()
+
 	// Run the loop in the background; done lets us wait for it to exit
 	// before the test ends (the cleanup restores below must not race a
 	// still-dialing goroutine).
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.connectRemote(RemoteConnection{
-			Name: "remote", Address: "127.0.0.1",
-			NetId: "10.0.0.2.1.1", Type: "TCP_IP",
-		})
+		r.connectRemote(rc, make(chan struct{}))
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)

@@ -228,7 +228,7 @@ These service/tag identifiers describe the Go codec's current mapping. They shou
 
 When `UdpDiscoveryPort` is configured, the Go router responds to ServerInfo requests with its NetId, host name and description. A value of `0` disables the responder. The discovery codec supports request/response encoding and decoding and both magic-cookie values. [Live]
 
-Route management through AddRoute, DeleteRoute and ReadRoutes is not implemented by the Go router. Its remote routes come from router configuration.
+The Go router additionally implements the route-management services AddRoute (6), DeleteRoute (7) and ReadRoutes (8) on the same UDP port. AddRoute adds a remote route — NetId tag 7 identifies the peer, IPAddress tag 8 carries its address, RouteName tag 12 is its label and defaults to the NetId string — starts the outbound link and persists the route to the router's configuration file. DeleteRoute removes a route by NetId tag or by route name and closes the live link. ReadRoutes answers with one repeated NetId/IPAddress/RouteName tag triple per configured route. Route changes are written back to `settings.json` atomically, preserving fields the router does not model; a persistence failure rolls the change back, so the live route table and the configuration file stay consistent. Responses carry the 32-bit Result tag: `0` is OK, and every non-zero code (invalid request, route exists, route not found, router stopping, internal error) is implementation-defined — the tested official managed router does not answer these services (§3.5), so they are a Go-stack extension in the native TwinCAT model rather than a wire format verified against the official package. [Live]
 
 ### 3.5 Managed-router observation
 
