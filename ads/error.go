@@ -1,3 +1,7 @@
+package ads
+
+import "fmt"
+
 // ErrorCode holds the official ADS error codes, named like the members of
 // the Beckhoff.TwinCAT.Ads AdsErrorCode enum (the C++ ADSERR_/ROUTERERR_/
 // ERR_ macros). Beware the naming surprises: 0x0705 is DeviceInvalidSize,
