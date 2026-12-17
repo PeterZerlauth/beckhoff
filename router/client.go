@@ -22,7 +22,12 @@ type Client struct {
 	// routers that dial each other converge on one link; see
 	// replaceRemoteDial.
 	outbound bool
-	mu       sync.Mutex
+	// tls marks a Secure ADS router-to-router link (router_specs.md §3.8).
+	// Such a connection carries AMS frames without the 6-byte AMS/TCP
+	// header: reads synthesize the header so downstream processing is
+	// unchanged, writes strip it. See readTLSPacket and Send.
+	tls bool
+	mu  sync.Mutex
 }
 
 func NewClient(conn net.Conn, r *Router) *Client {
@@ -53,11 +58,21 @@ func (c *Client) RunWithoutRegister() {
 	c.readLoop()
 }
 
-// readPacket reads one AMS/TCP frame into a single pooled buffer: the
-// 6-byte header (command word + LE32 length) plus the body. It returns the
+// readPacket reads one AMS frame into a single pooled buffer and returns the
 // command word and the whole frame; the caller recycles it with
-// allocator.Default.Free.
+// allocator.Default.Free. Plain AMS/TCP connections carry a 6-byte header
+// (command word + LE32 length) before the body; Secure ADS (TLS) links carry
+// the AMS header directly and are handled by readTLSPacket.
 func (c *Client) readPacket() (command uint16, frame []byte, err error) {
+	if c.tls {
+		return c.readTLSPacket()
+	}
+	return c.readPlainPacket()
+}
+
+// readPlainPacket reads one AMS/TCP frame: the 6-byte header (command word +
+// LE32 length) plus the body.
+func (c *Client) readPlainPacket() (command uint16, frame []byte, err error) {
 	var tcp [ams.TcpHeaderSize]byte
 	if _, err = io.ReadFull(c.conn, tcp[:]); err != nil {
 		return
@@ -78,6 +93,37 @@ func (c *Client) readPacket() (command uint16, frame []byte, err error) {
 	}
 
 	return command, frame, nil
+}
+
+// readTLSPacket reads one AMS frame from a Secure ADS (TLS) link. Frames
+// inside TLS carry no 6-byte AMS/TCP header: they start with the 32-byte AMS
+// header, whose DataLength (bytes 20:24) delimits the data that follows. The
+// 6-byte header is synthesized here so processFrame and routeAMS see the same
+// layout as on a plain connection.
+func (c *Client) readTLSPacket() (command uint16, frame []byte, err error) {
+	var hdr [ams.HeaderSize]byte
+	if _, err = io.ReadFull(c.conn, hdr[:]); err != nil {
+		return
+	}
+
+	dataLen := binary.LittleEndian.Uint32(hdr[20:24])
+	// Bound the payload before adding the header size: a DataLength near
+	// 2^32 would otherwise wrap the sum below ams.MaxPacketSize.
+	if dataLen > ams.MaxPacketSize-ams.HeaderSize {
+		return 0, nil, fmt.Errorf("packet too large: %d", dataLen)
+	}
+	total := uint32(ams.HeaderSize) + dataLen
+
+	frame = allocator.Default.Allocate(ams.TcpHeaderSize + int(total))
+	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPacket)
+	binary.LittleEndian.PutUint32(frame[2:6], total)
+	copy(frame[ams.TcpHeaderSize:], hdr[:])
+	if _, err = io.ReadFull(c.conn, frame[ams.TcpHeaderSize+ams.HeaderSize:]); err != nil {
+		allocator.Default.Free(frame)
+		return ams.AmsTcpCmdPacket, nil, err
+	}
+
+	return ams.AmsTcpCmdPacket, frame, nil
 }
 
 func (c *Client) readLoop() {
@@ -257,6 +303,11 @@ func (c *Client) Send(data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.tls && len(data) >= ams.TcpHeaderSize {
+		// Secure ADS frames carry no 6-byte AMS/TCP header: strip it so the
+		// AMS header is what goes on the wire.
+		data = data[ams.TcpHeaderSize:]
+	}
 	_, err := c.conn.Write(data)
 	return err
 }

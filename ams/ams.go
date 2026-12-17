@@ -10,6 +10,11 @@ const (
 	// RouterTcpPort is the standard AMS/TCP router port (0xBF02 = 48898).
 	// The official TcpRouter listens on it unless configured otherwise.
 	RouterTcpPort = 0xBF02
+
+	// SecureRouterTcpPort is the standard Secure ADS router-to-router TLS
+	// port (Beckhoff specifies TLS 1.2 between routers on TCP 8016,
+	// TwinCAT 3.1 Build 4024.0+). See specifications/router_specs.md §3.8.
+	SecureRouterTcpPort = 8016
 )
 
 // AMS/TCP command words: the first 2 bytes of the 6-byte AMS/TCP header.

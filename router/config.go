@@ -21,7 +21,18 @@ type Config struct {
 		// UdpDiscoveryPort: port of the AMS/UDP discovery responder
 		// (official field; 0 or absent disables it). The responder
 		// answers ServerInfo requests on UDP with the router's NetId.
-		UdpDiscoveryPort  int
+		UdpDiscoveryPort int
+		// Secure ADS — router-to-router TLS (router_specs.md §3.8). This
+		// is a Go extension: the official router ignores unknown fields.
+		// TLSEnabled brings up a second TLS listener that other routers
+		// connect to; TLSCertFile/TLSKeyFile are the router's self-signed
+		// certificate and key; TLSPort defaults to the standard Secure ADS
+		// port 8016. Client→router and server→router connections stay
+		// plain AMS/TCP regardless.
+		TLSEnabled        bool
+		TLSCertFile       string
+		TLSKeyFile        string
+		TLSPort           int
 		RemoteConnections []RemoteConnection
 	}
 }
@@ -31,6 +42,13 @@ type RemoteConnection struct {
 	Address string
 	NetId   string
 	Type    string
+	// TLSEnabled dials this remote over Secure ADS (TLS on port 8016)
+	// instead of plain AMS/TCP. TLSFingerprint pins the peer's router
+	// certificate by its lowercase hex SHA-256 fingerprint (the self-signed
+	// Secure ADS mode); the handshake rejects a mismatch. Requires the
+	// router's own TLSEnabled certificate to be configured.
+	TLSEnabled     bool
+	TLSFingerprint string
 }
 
 func LoadConfig(path string) (*Config, error) {

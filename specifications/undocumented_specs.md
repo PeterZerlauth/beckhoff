@@ -251,7 +251,7 @@ Beckhoff Advisory 2017-002 documents a historical issue where credentials used b
 
 ### 8.4 Go implementation status
 
-The Go stack does not implement Secure ADS or any router-to-router TLS; remote links are plain AMS/TCP. Official Secure ADS interoperability is therefore not established here [Live].
+The Go stack implements Secure ADS as a router-to-router TLS channel (self-signed certificates with SHA-256 fingerprint pinning; `router_specs.md` 3.8, `router/secure.go`): two Go routers exchange AMS traffic over TLS on port 8016 while client↔router and server↔router stay plain AMS/TCP. Official Secure ADS interoperability is therefore still not established here — the official C# stack does not implement Secure ADS; coverage is Go-router-to-Go-router plus spec conformance [Live].
 
 ## 9. Go-stack extensions and conventions
 

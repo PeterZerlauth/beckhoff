@@ -24,7 +24,7 @@ A standalone router also has to [D]:
 |---|---|---|
 | `AdsDef.h`, `AmsNetId.cpp` | Types, constants, errors | `ams` |
 | `AmsSocket.cpp` | Framing | `ams` |
-| `TlsSocket.cpp` | Secure ADS | `secure` |
+| `TlsSocket.cpp` | Secure ADS | `router/secure.go` |
 | `AmsConnection.cpp` | One link to a peer | `peer` |
 | `AmsRouter.cpp`, `AmsPort.cpp` | Routes and ports | `router` |
 | `NotificationDispatcher.cpp` | Notification parsing | not ported (client side) |
@@ -32,12 +32,12 @@ A standalone router also has to [D]:
 
 ## 2. Scope and implementation status
 
-The milestone split below was the original build plan. Everything except M4 is implemented and interop-tested (`compatibility/`, `integration/`); this spec documents the implemented stack.
+The milestone split below was the original build plan. Everything is implemented and interop-tested (`compatibility/`, `integration/`); this spec documents the implemented stack.
 
 - **M1:** codec, `settings.json`, outgoing routes. — Done.
 - **M2:** local server on 48898, port registration for Beckhoff clients and servers, local forwarding. — Done; the port-registration exchange is verified (3.6), no capture task remains.
 - **M3:** incoming peers, gateway forwarding, UDP service, saving runtime route changes. — Done.
-- **M4:** Secure ADS on 8016. — Not implemented; remote links are plain AMS/TCP. Section 3.8 stands as the target design.
+- **M4:** Secure ADS on 8016. — Done: router-to-router TLS with self-signed certificates and SHA-256 fingerprint pinning (3.8); client↔router and server↔router stay plain AMS/TCP. The official C# stack does not implement Secure ADS, so interop is not testable; tests are Go-router-to-Go-router plus spec conformance.
 
 Not in scope: hosting a PLC or system service, EtherCAT AoE, symbol caching, TPM or PKCS#11 keys. The Go client API **is** part of this project; see `client_specs.md`.
 
@@ -157,10 +157,9 @@ Password (tag 2), username (tag 13) and TLS fingerprint (tag 18) tags appear in 
 
 - TLS 1.2 — the officially specified version (Beckhoff documents TLSv1.2
   between routers); Go's `crypto/tls` can negotiate higher versions, but do
-  not assume them without verifying the peer. Design guidance only: the Go
-  stack does not implement Secure ADS.
-- **Shared CA mode:** client certificate, peer verified against the CA. The C++ code configures no hostname check.
-- **Self-signed mode:** client certificate, peer pinned by SHA-256 certificate fingerprint. In Go use `InsecureSkipVerify` together with `VerifyConnection`, which must reject a mismatch.
+  not assume them without verifying the peer. This stack negotiates TLS 1.2–1.3.
+- **Shared CA mode:** client certificate, peer verified against the CA. The C++ code configures no hostname check. Not implemented here; self-signed mode below covers the official deployment model.
+- **Self-signed mode:** client certificate, peer pinned by SHA-256 certificate fingerprint. In Go use `InsecureSkipVerify` together with `VerifyConnection`, which must reject a mismatch. **This is the implemented mode.**
 - After the handshake, exchange `TlsConnectInfo` before any AMS frame.
 - **Frames inside TLS have no 6-byte AMS/TCP header.** They start with the AMS header, and its data length delimits them.
 
@@ -185,6 +184,8 @@ Flags: `0x01` response, `0x02` AMS allowed, `0x04` server info, `0x08` own file,
 
 Errors: 1 version, 2 hostname mismatch, 3 unknown certificate, 4 bad credentials. Require flags `response` and `AMS allowed`, and error 0.
 
+Implementation status: implemented in `router/secure.go` and `router/router.go` (self-signed mode only). `settings.json` gains `TLSEnabled`/`TLSCertFile`/`TLSKeyFile`/`TLSPort` (default 8016) on `AmsRouter` and `TLSEnabled`/`TLSFingerprint` per remote; the official router ignores the unknown fields. Only the router-to-router link is TLS — client↔router and server↔router stay plain AMS/TCP. The dialer dials the peer's TLS port, pins the peer's certificate by fingerprint, and both sides exchange `TlsConnectInfo` (requester first; the reply must carry `response` + `AMS allowed`, error 0); the dialer refuses a peer that reports a different NetId than configured. Inbound, the listener verifies the client certificate against the fingerprints of all configured TLS remotes (the NetId arrives only in `TlsConnectInfo`, after the handshake) and then binds certificate to NetId: the claimed remote must be a configured TLS remote whose pinned fingerprint matches the presented certificate, checked before the exchange is acknowledged, so a certificate never authenticates a route for another NetId. Frames inside TLS carry no 6-byte AMS/TCP header: the read path synthesizes it and the write path strips it, keeping `processFrame`/`Forward` unchanged. The official C# stack does not implement Secure ADS, so interoperability is not testable; coverage is Go-router-to-Go-router (`router/tls_test.go`) plus the `TlsConnectInfo` codec fuzz target.
+
 ## 4. Router behavior [D]
 
 ### 4.1 Route table
@@ -196,7 +197,7 @@ Errors: 1 version, 2 hostname mismatch, 3 unknown certificate, 4 bad credentials
 - Resolve DNS and dial **outside** the table lock. Concurrent adds for one NetID wait for the first attempt [C].
 - Delete removes that NetID, and closes the connection when no NetID uses it.
 
-Implementation status: the bullets above describe the official model. This Go router keys remote routes by NetID and holds **one connection per NetID** — connection sharing, the `0x506` duplicate rule and the TLS-matching rules are official behavior that is **not implemented** here (known limitation; there is no TLS at all, see 3.8). Route adds resolve DNS and dial outside the table lock, and deletes are per-NetID, matching the list.
+Implementation status: the bullets above describe the official model. This Go router keys remote routes by NetID and holds **one connection per NetID** — connection sharing, the `0x506` duplicate rule and the TLS-matching rules are official behavior that is **not implemented** here (known limitation; TLS links exist per 3.8 but a NetID's route is not shared across connections). Route adds resolve DNS and dial outside the table lock, and deletes are per-NetID, matching the list.
 
 ### 4.2 Forwarding
 
@@ -406,7 +407,7 @@ These come from reading the code; none were reproduced by running it.
 - Compare behavior with Beckhoff's .NET TCP router, which offers neither port 10000 nor Secure ADS [B].
 - Native `TcAdsDll` clients are unverified. Test them before promising support.
 
-Status: golden/framing tests live in `ams/`, `router/`, `client/` and `server/`; race runs are part of the validation gate; cross-stack interop against Beckhoff's .NET `TwinCAT.Ads` harnesses is in `compatibility/`; end-to-end flows, including gateway forwarding between two remote peers, are in `integration/`; performance and the C#/Go/C++ comparison are in `benchmark/` and the root README. Remote interop with `adstool` and with a PLC or TwinCAT VM remains open.
+Status: golden/framing tests live in `ams/`, `router/`, `client/` and `server/`; race runs are part of the validation gate; cross-stack interop against Beckhoff's .NET `TwinCAT.Ads` harnesses is in `compatibility/`; end-to-end flows, including gateway forwarding between two remote peers, are in `integration/`; performance and the C#/Go/C++ comparison are in `benchmark/` and the root README. Secure ADS is covered by Go-router-to-Go-router tests and the `TlsConnectInfo` fuzz target (`router/tls_test.go`); official interop is not testable because the official C# stack does not implement Secure ADS. Remote interop with `adstool` and with a PLC or TwinCAT VM remains open.
 
 Done when: 100 concurrent requests from one test client all match correctly; unplugging the PLC fails pending requests immediately; no race detector findings. ("Killing a client removes its PLC notifications" depends on the handle tracking in 4.4, which is not implemented.)
 

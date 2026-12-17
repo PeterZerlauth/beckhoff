@@ -1,6 +1,7 @@
 package router
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -72,6 +74,18 @@ type Router struct {
 
 	listener net.Listener
 	log      *slog.Logger
+
+	// tlsListener is the Secure ADS router-to-router listener on port 8016
+	// (router_specs.md §3.8); nil when TLS is not configured. Accepted
+	// connections are plain TCP until handleTLSDial wraps them in TLS.
+	// tlsServerConfig is the listener-side TLS configuration (presenting
+	// tlsCert, fingerprint-verifying the client); tlsCert is the router's
+	// self-signed certificate, also used as the client certificate on
+	// outbound TLS dials. All are written once in start and read without a
+	// lock, like listener.
+	tlsListener     net.Listener
+	tlsServerConfig *tls.Config
+	tlsCert         tls.Certificate
 
 	// tcpPort is the configured TCP router port, echoed in the AMS/UDP
 	// discovery response's address field.
@@ -148,6 +162,44 @@ func (r *Router) start(cfg *Config) error {
 	r.listener = ln
 	r.tcpPort = uint16(port)
 	r.log.Info("ADS Router started", "address", ln.Addr().String())
+
+	// Secure ADS: bring up the router-to-router TLS listener and load the
+	// router's certificate when TLS is requested — either the listener itself
+	// or any remote dialed over TLS (mTLS needs the client certificate on
+	// both sides). A listener whose certificate fails to load is a start
+	// error; remote-only TLS dials degrade to a warning. A failure after the
+	// plain listener is up closes it again, so a failed start leaves no
+	// listener behind (acceptLoop has not started yet, so the field is
+	// written without a lock).
+	if cfg.AmsRouter.TLSEnabled || anyRemoteTLSEnabled(cfg) {
+		cert, certErr := loadTLSKeyPair(cfg.AmsRouter.TLSCertFile, cfg.AmsRouter.TLSKeyFile)
+		if certErr != nil && cfg.AmsRouter.TLSEnabled {
+			_ = r.listener.Close()
+			r.listener = nil
+			return fmt.Errorf("failed to start Secure ADS listener: %w", certErr)
+		}
+		if certErr != nil {
+			r.log.Warn("TLS remotes configured but the router certificate failed to load; TLS dials will fail", "error", certErr)
+		} else {
+			r.tlsCert = cert
+			if cfg.AmsRouter.TLSEnabled {
+				tlsPort := cfg.AmsRouter.TLSPort
+				if tlsPort <= 0 {
+					tlsPort = ams.SecureRouterTcpPort
+				}
+				tlsLn, err := listenRetry(addr, tlsPort)
+				if err != nil {
+					_ = r.listener.Close()
+					r.listener = nil
+					return fmt.Errorf("failed to start Secure ADS listener: %w", err)
+				}
+				r.tlsListener = tlsLn
+				r.tlsServerConfig = newServerTLSConfig(cert, r.verifyRemoteFingerprint)
+				r.log.Info("Secure ADS listener started", "address", tlsLn.Addr().String())
+				go r.tlsAcceptLoop()
+			}
+		}
+	}
 
 	// remoteCfg is the trust anchor for inbound remote links: only
 	// configured remote NetIds may adopt a route. Invalid entries are
@@ -234,6 +286,9 @@ func (r *Router) Stop() {
 		// reads it without a lock, so writing would race.
 		if r.listener != nil {
 			_ = r.listener.Close()
+		}
+		if r.tlsListener != nil {
+			_ = r.tlsListener.Close()
 		}
 		if r.discoveryPc != nil {
 			_ = r.discoveryPc.Close()
@@ -442,6 +497,13 @@ var remoteRouterAddress = func(rc RemoteConnection) string {
 	return net.JoinHostPort(rc.Address, strconv.Itoa(ams.RouterTcpPort))
 }
 
+// remoteRouterTLSAddress returns the endpoint a TLS remote is dialed on: the
+// standard Secure ADS port (8016). A package-level variable so tests can
+// point it at a local TLS listener.
+var remoteRouterTLSAddress = func(rc RemoteConnection) string {
+	return net.JoinHostPort(rc.Address, strconv.Itoa(ams.SecureRouterTcpPort))
+}
+
 // connectRemote maintains one remote route: it dials the peer and adopts
 // the connection (first one wins). Failed dials retry with exponential
 // backoff; when a live route drops, the next round dials again. The loop
@@ -521,8 +583,13 @@ func (r *Router) connectRemote(rc RemoteConnection, stop <-chan struct{}) {
 // dialRemote performs one outbound dial of a remote route: connect and
 // adopt the connection (first one wins). The peer adopts the inbound link
 // by source IP — the model the official stack uses — when it carries AMS
-// traffic (specifications/undocumented_specs.md §3).
+// traffic (specifications/undocumented_specs.md §3). A remote configured
+// with TLS is dialed over Secure ADS instead (see dialRemoteTLS).
 func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
+	if rc.TLSEnabled {
+		return r.dialRemoteTLS(rc, netid)
+	}
+
 	addr := remoteRouterAddress(rc)
 
 	conn, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
@@ -573,8 +640,11 @@ func (r *Router) isOwnListener(addr net.Addr) bool {
 	if !ok {
 		return false
 	}
-	if r.listener != nil {
-		if la, ok := r.listener.Addr().(*net.TCPAddr); ok && la.Port == tcpAddr.Port {
+	for _, ln := range []net.Listener{r.listener, r.tlsListener} {
+		if ln == nil {
+			continue
+		}
+		if la, ok := ln.Addr().(*net.TCPAddr); ok && la.Port == tcpAddr.Port {
 			if la.IP.Equal(tcpAddr.IP) {
 				return true
 			}
@@ -755,6 +825,197 @@ func setKeepAlive(conn net.Conn) {
 	}
 }
 
+/* ===================== SECURE ADS ===================== */
+// Router-to-router TLS (router_specs.md §3.8). Only this link is secured —
+// client→router and server→router connections stay plain AMS/TCP. Each side
+// holds a self-signed certificate and pins the peer by its SHA-256
+// fingerprint; the handshake verifies through InsecureSkipVerify plus a
+// VerifyConnection that rejects a mismatch.
+
+// anyRemoteTLSEnabled reports whether any configured remote is dialed over
+// TLS, which requires the router's own certificate even without a listener.
+func anyRemoteTLSEnabled(cfg *Config) bool {
+	for _, rc := range cfg.AmsRouter.RemoteConnections {
+		if rc.TLSEnabled {
+			return true
+		}
+	}
+	return false
+}
+
+// tlsAcceptLoop accepts inbound Secure ADS connections and hands each to
+// handleTLSDial, which performs the TLS handshake off the accept loop.
+func (r *Router) tlsAcceptLoop() {
+	for {
+		select {
+		case <-r.stop:
+			return
+		default:
+		}
+
+		conn, err := r.tlsListener.Accept()
+		if err != nil {
+			select {
+			case <-r.stop:
+				return
+			default:
+			}
+			r.log.Error("TLS accept error", "error", err)
+			return
+		}
+		go r.handleTLSDial(conn)
+	}
+}
+
+// handleTLSDial completes one inbound Secure ADS link: wrap the accepted
+// connection in TLS and handshake with a deadline (the certificate
+// fingerprint is checked in VerifyConnection), exchange TlsConnectInfo as the
+// responder, and adopt the peer's NetId through the configured-remote trust
+// check.
+func (r *Router) handleTLSDial(conn net.Conn) {
+	tlsConn := tls.Server(conn, r.tlsServerConfig)
+	setKeepAlive(tlsConn.NetConn())
+
+	_ = conn.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
+	if err := tlsConn.Handshake(); err != nil {
+		r.log.Warn("Secure ADS handshake failed", "error", err, "addr", conn.RemoteAddr())
+		_ = conn.Close()
+		return
+	}
+
+	// Bind the presented certificate to the claimed NetId before
+	// acknowledging the link: the claimed remote must be a TLS remote whose
+	// pinned fingerprint matches the certificate the peer proved possession
+	// of. The handshake check only knows the certificate belongs to some
+	// configured remote (the NetId arrives here, in the exchange); without
+	// this binding a peer holding one remote's certificate could claim
+	// another's NetId and take over its route.
+	peerNetId, err := exchangeTlsConnectInfoResponder(tlsConn, r.localNetId, func(info *tlsConnectInfo) error {
+		rc, configured := r.configuredRemote(info.NetId)
+		if !configured || !rc.TLSEnabled {
+			return fmt.Errorf("peer claims the unconfigured or non-TLS remote %v", info.NetId)
+		}
+		fingerprint, err := leafFingerprint(tlsConn.ConnectionState().PeerCertificates)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(fingerprint, rc.TLSFingerprint) {
+			return fmt.Errorf("peer certificate does not match the claimed remote %v's fingerprint", info.NetId)
+		}
+		return nil
+	})
+	if err != nil {
+		r.log.Warn("Secure ADS connect-info exchange failed", "error", err, "addr", conn.RemoteAddr())
+		_ = conn.Close()
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+
+	client := NewClient(tlsConn, r)
+	client.tls = true
+	client.netId = peerNetId
+	if !r.adoptRemote(peerNetId, client) {
+		r.log.Warn("Secure ADS remote not adopted", "netid", peerNetId, "addr", conn.RemoteAddr())
+		_ = conn.Close()
+		return
+	}
+
+	r.mu.Lock()
+	r.clients[client] = struct{}{}
+	r.mu.Unlock()
+
+	r.log.Info("Secure remote connected", "netid", peerNetId, "addr", conn.RemoteAddr())
+	go client.RunWithoutRegister()
+}
+
+// verifyRemoteFingerprint checks an inbound peer certificate against the
+// fingerprints of all configured TLS remotes. The handshake runs before the
+// peer's NetId is known (it arrives in TlsConnectInfo), so any configured
+// remote's fingerprint is accepted; the exchange then confirms the NetId.
+func (r *Router) verifyRemoteFingerprint(cs tls.ConnectionState) error {
+	got, err := leafFingerprint(cs.PeerCertificates)
+	if err != nil {
+		return err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, rc := range r.remoteCfg {
+		if rc.TLSEnabled && strings.EqualFold(rc.TLSFingerprint, got) {
+			return nil
+		}
+	}
+	return fmt.Errorf("ads tls: peer certificate fingerprint %s does not match any configured remote", got)
+}
+
+// dialRemoteTLS performs one outbound Secure ADS dial: TCP connect to the
+// peer's TLS port, TLS handshake with the peer's certificate pinned by
+// fingerprint, the TlsConnectInfo exchange as requester, and adoption of the
+// configured NetId.
+func (r *Router) dialRemoteTLS(rc RemoteConnection, netid ams.NetId) error {
+	if len(r.tlsCert.Certificate) == 0 {
+		return errors.New("tls remote configured but no router certificate is loaded")
+	}
+	if rc.TLSFingerprint == "" {
+		return fmt.Errorf("tls remote %q has no pinned certificate fingerprint", rc.Name)
+	}
+
+	addr := remoteRouterTLSAddress(rc)
+	conn, err := net.DialTimeout("tcp", addr, remoteDialTimeout)
+	if err != nil {
+		return err
+	}
+
+	if r.isOwnListener(conn.RemoteAddr()) {
+		// Same self-dial guard as the plain path: refuse before the
+		// handshake so a remote configured with this router's own address
+		// cannot occupy its own NetId's route.
+		_ = conn.Close()
+		return fmt.Errorf("tls dial %s: %w", addr, errSelfRemote)
+	}
+
+	tlsConn := tls.Client(conn, newClientTLSConfig(r.tlsCert, rc.TLSFingerprint))
+	_ = conn.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
+	if err := tlsConn.Handshake(); err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("tls handshake with %s: %w", addr, err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+
+	peerNetId, err := exchangeTlsConnectInfoRequester(tlsConn, r.localNetId)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	if peerNetId != netid {
+		// The peer identifies itself with a different NetId than the one
+		// configured for this route: a misconfiguration, not a link to
+		// adopt.
+		_ = conn.Close()
+		return fmt.Errorf("tls peer at %s reported netid %v, configured %v", addr, peerNetId, netid)
+	}
+
+	setKeepAlive(tlsConn.NetConn())
+
+	client := NewClient(tlsConn, r)
+	client.tls = true
+	client.netId = netid
+	client.outbound = true
+	if !r.adoptRemote(netid, client) {
+		// A route for this NetId is already live (e.g. the peer dialed
+		// in); this dial is redundant.
+		_ = conn.Close()
+		return nil
+	}
+
+	r.mu.Lock()
+	r.clients[client] = struct{}{}
+	r.mu.Unlock()
+
+	r.log.Info("Connected secure remote", "name", rc.Name, "addr", addr, "netid", peerNetId)
+	go client.RunWithoutRegister()
+	return nil
+}
+
 /* ===================== PERSISTENCE ===================== */
 
 // persistRoutes rewrites the config file Start read so its
@@ -774,15 +1035,25 @@ func (r *Router) persistRoutes() error {
 	defer r.persistMu.Unlock()
 
 	r.mu.RLock()
-	conns := make([]map[string]string, 0, len(r.remoteOrder))
+	conns := make([]map[string]any, 0, len(r.remoteOrder))
 	for _, id := range r.remoteOrder {
 		rc := r.remoteCfg[id]
-		conns = append(conns, map[string]string{
+		entry := map[string]any{
 			"Name":    rc.Name,
 			"Address": rc.Address,
 			"NetId":   rc.NetId,
 			"Type":    rc.Type,
-		})
+		}
+		// Carry the Secure ADS fields so a runtime route change does not
+		// drop the TLS settings from the file; the official router
+		// ignores unknown fields, and non-TLS remotes stay unchanged.
+		if rc.TLSEnabled {
+			entry["TLSEnabled"] = true
+			if rc.TLSFingerprint != "" {
+				entry["TLSFingerprint"] = rc.TLSFingerprint
+			}
+		}
+		conns = append(conns, entry)
 	}
 	r.mu.RUnlock()
 

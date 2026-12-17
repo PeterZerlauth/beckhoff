@@ -22,6 +22,9 @@ connections.
   (port `0`).
 - Forwards AMS traffic between local endpoints and configured remote systems.
 - Maintains remote-router links and reconnects after a link is lost.
+- Optionally secures router-to-router links with Secure ADS (TLS on port
+  `8016`, self-signed certificates pinned by SHA-256 fingerprint); client and
+  server connections stay plain AMS/TCP.
 - Optionally responds to AMS/UDP `ServerInfo` discovery requests.
 - Optionally manages remote routes at runtime over AMS/UDP route services
   (AddRoute / DeleteRoute / ReadRoutes), persisting changes to
@@ -97,8 +100,11 @@ with either router.
 | `NetId` | AMS NetId of this machine. All local devices share this NetId and are distinguished by their AMS ports. |
 | `TcpPort` | Local AMS/TCP listen port. If absent or `0`, the router uses the standard port `48898` (`0xBF02`). Plain remote connections use port `48898`. The official route schema has no per-route plain TCP port. |
 | `ListenAddress` | Go-router extension. Local bind address; defaults to loopback (`127.0.0.1`). Set to `0.0.0.0` to accept connections from other hosts, for example in a container. The official router ignores this additional field. |
-| `RemoteConnections` | Remote AMS systems reachable over TCP/IP. `Address` can be a hostname or IP address. Entries whose `Type` is not `TCP_IP` are skipped. |
+| `RemoteConnections` | Remote AMS systems reachable over TCP/IP. `Address` can be a hostname or IP address. Entries whose `Type` is not `TCP_IP` are skipped. An entry may set `TLSEnabled` and `TLSFingerprint` to dial that remote over Secure ADS instead; see [Remote router connections](#remote-router-connections). |
 | `UdpDiscoveryPort` | Optional AMS/UDP discovery port. Absent or `0` disables discovery. When enabled, the router answers `ServerInfo` requests with its NetId, host name, and description, and handles the route-management services described in [Runtime route management](#runtime-route-management). A discovery bind failure disables discovery but does not prevent the router from starting. |
+| `TLSEnabled` | Go-router extension. Enables the Secure ADS listener for router-to-router links on `TLSPort` (default `8016`); requires `TLSCertFile`/`TLSKeyFile`. The official router ignores this field. |
+| `TLSCertFile` / `TLSKeyFile` | Go-router extension. PEM certificate and key of the router's self-signed Secure ADS certificate. Required when TLS is enabled or any remote is dialed over TLS. |
+| `TLSPort` | Go-router extension. Secure ADS listen port; defaults to the standard port `8016`. |
 
 Additional sections in an official configuration file, such as `Logging`, are
 ignored when they are not recognized by this router. Go-specific fields are
@@ -151,6 +157,23 @@ outbound dial would be a self-connection; its route can only come up inbound.
 This is the same identification path the official router uses; it was checked
 against `TwinCAT.Ads.TcpRouter` version `7.0.453`.
 
+### Secure ADS (router-to-router TLS)
+
+A remote entry with `TLSEnabled` is dialed over Secure ADS instead: the
+router connects to the peer's TLS port (`8016` by default), verifies the
+peer's self-signed certificate against its pinned `TLSFingerprint` (SHA-256,
+lowercase hex), and exchanges `TlsConnectInfo` before any AMS frame. Frames
+inside TLS carry no 6-byte AMS/TCP header. The peer adopts the inbound link
+by the NetId carried in `TlsConnectInfo`, but only when that NetId is a
+configured TLS remote whose pinned fingerprint matches the certificate the
+peer presented — a certificate never authenticates a route for a different
+NetId. Client-to-router and server-to-router connections are never affected;
+they stay plain AMS/TCP.
+
+The official Beckhoff router does not implement Secure ADS, so TLS links only
+exist between Go routers; a TLS-configured remote cannot talk to the
+official router.
+
 ## Runtime route management
 
 When `UdpDiscoveryPort` is enabled, the router also answers the AMS/UDP
@@ -181,8 +204,9 @@ table and `settings.json` stay consistent.
 - Standalone Linux operation is experimental.
 - Remote AMS traffic has full endpoint access; the router provides no
   per-device authorization.
-- Remote router links are plain AMS/TCP; the Go stack does not implement
-  Secure ADS or any router-to-router transport encryption.
+- Secure ADS links only exist between Go routers: the official Beckhoff
+  router does not implement Secure ADS, so interoperability with it is not
+  established.
 
 ## Related documentation
 

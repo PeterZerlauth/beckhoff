@@ -3,12 +3,18 @@
     "Name": "ExampleRouter",
     "NetId": "192.168.1.20.1.1",
     "TcpPort": 48898,
+    "TLSEnabled": false,
+    "TLSCertFile": "",
+    "TLSKeyFile": "",
+    "TLSPort": 8016,
     "RemoteConnections": [
       {
         "Name": "cpp-harness",
         "Address": "127.0.0.1",
         "NetId": "192.168.1.21.1.1",
-        "Type": "TCP_IP"
+        "Type": "TCP_IP",
+        "TLSEnabled": false,
+        "TLSFingerprint": ""
       }
     ]
   }
