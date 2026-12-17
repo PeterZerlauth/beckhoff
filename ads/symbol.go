@@ -1,28 +1,5 @@
 package ads
 
-// ADS reserved index groups for symbol access (the ADSIGRP_SYM* family):
-// address a variable by name instead of by raw index group/offset.
-const (
-	IgrpSymTab           uint32 = 0xF000
-	IgrpSymName          uint32 = 0xF001
-	IgrpSymVal           uint32 = 0xF002
-	IgrpSymHandleByName  uint32 = 0xF003
-	IgrpSymValueByName   uint32 = 0xF004
-	IgrpSymValueByHandle uint32 = 0xF005
-	IgrpSymReleaseHandle uint32 = 0xF006
-	IgrpSymInfoByName    uint32 = 0xF007
-	IgrpSymVersion       uint32 = 0xF008
-	IgrpSymInfoByNameEx  uint32 = 0xF009
-
-	IgrpSymDownload    uint32 = 0xF00A
-	IgrpSymUpload      uint32 = 0xF00B
-	IgrpSymUploadInfo  uint32 = 0xF00C
-	IgrpSymDownload2   uint32 = 0xF00D
-	IgrpSymDtUpload    uint32 = 0xF00E
-	IgrpSymUploadInfo2 uint32 = 0xF00F
-	IgrpSymNote        uint32 = 0xF010
-)
-
 // DataType is an ADS data type identifier: the official AdsDataTypeId
 // (ADST_*) encoding carried in the AdsSymbolEntry.dataType field. Each value
 // notes the IEC 61131-3 / TwinCAT type it maps to; several IEC types share
