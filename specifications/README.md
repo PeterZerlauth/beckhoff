@@ -9,6 +9,7 @@ An ADS router, client library and server library in Go, for Linux and Windows. T
 | [router_specs.md](router_specs.md) | Router, wire protocol, `settings.json`, error codes |
 | [client_specs.md](client_specs.md) | Client library: requests, notifications, symbol access |
 | [server_specs.md](server_specs.md) | Server library: request handlers, notifications |
+| [undocumented_specs.md](undocumented_specs.md) | Specs not in official Beckhoff docs |
 
 Start with `router_specs.md`. Its section 3 defines the wire format for all three.
 
