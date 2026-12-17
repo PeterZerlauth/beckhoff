@@ -24,16 +24,16 @@ the cross-stack comparison below). Numbers are a default-length
 
 | command                    | code | benchmark                                   |  ns/op |  B/op | allocs/op |
 |----------------------------|------|---------------------------------------------|-------:|------:|----------:|
-| Read Device Info           | 0x01 | `BenchmarkEndToEndReadDeviceInfo`           | 14.7 µs |   552 |        12 |
-| Read                       | 0x02 | `BenchmarkEndToEndRead`                     | 14.7 µs |   520 |        11 |
-| Write                      | 0x03 | `BenchmarkEndToEndWrite`                    | 14.6 µs |   520 |        11 |
-| Read State                 | 0x04 | `BenchmarkEndToEndReadState`                | 14.6 µs |   520 |        11 |
-| Write Control              | 0x05 | `BenchmarkEndToEndWriteControl`             | 14.9 µs |   520 |        11 |
-| Add Device Notification    | 0x06 | `BenchmarkEndToEndAddDeviceNotification`    | 17.3 µs |   696 |        13 |
-| Delete Device Notification | 0x07 | `BenchmarkEndToEndDeleteDeviceNotification` | 16.7 µs |   537 |        11 |
-| Device Notification (push) | 0x08 | `BenchmarkEndToEndDeviceNotificationPush`   |  8.0 µs |   247 |         6 |
-| Read Write                 | 0x09 | `BenchmarkEndToEndReadWrite`                | 14.9 µs |   520 |        11 |
-| Write+Read round trip      |  —   | `BenchmarkEndToEndRoundTrip`                | 29.0 µs |  1040 |        22 |
+| Read Device Info           | 0x01 | `BenchmarkEndToEndReadDeviceInfo`           | 14.6 µs |   552 |        12 |
+| Read                       | 0x02 | `BenchmarkEndToEndRead`                     | 14.3 µs |   520 |        11 |
+| Write                      | 0x03 | `BenchmarkEndToEndWrite`                    | 14.4 µs |   520 |        11 |
+| Read State                 | 0x04 | `BenchmarkEndToEndReadState`                | 14.4 µs |   520 |        11 |
+| Write Control              | 0x05 | `BenchmarkEndToEndWriteControl`             | 14.6 µs |   520 |        11 |
+| Add Device Notification    | 0x06 | `BenchmarkEndToEndAddDeviceNotification`    | 17.2 µs |   696 |        13 |
+| Delete Device Notification | 0x07 | `BenchmarkEndToEndDeleteDeviceNotification` | 17.0 µs |   537 |        11 |
+| Device Notification (push) | 0x08 | `BenchmarkEndToEndDeviceNotificationPush`   |  7.9 µs |   247 |         6 |
+| Read Write                 | 0x09 | `BenchmarkEndToEndReadWrite`                | 14.6 µs |   520 |        11 |
+| Write+Read round trip      |  —   | `BenchmarkEndToEndRoundTrip`                | 29.6 µs |  1040 |        22 |
 
 Notes:
 
@@ -73,21 +73,21 @@ All three time the same work — repeated reads/writes of a uint16 at index grou
 against an identical Go backend. C# covers every command; the C++ harness covers
 read, write and round trip by design.
 
-Last measured snapshot on the development machine (AMD Ryzen 9 9950X, loopback;
-your numbers will differ):
+Last measured snapshot, 2026-12-17, on the development machine (AMD Ryzen 9
+9950X, loopback; your numbers will differ):
 
 | command                    | code | Go client | C# client | C++ client |
 |----------------------------|------|----------:|----------:|-----------:|
-| Read Device Info           | 0x01 |   14.7 µs |   26.1 µs |          — |
-| Read                       | 0x02 |   14.7 µs |   27.0 µs |    17.1 µs |
-| Write                      | 0x03 |   14.6 µs |   26.1 µs |    16.3 µs |
-| Read State                 | 0x04 |   14.6 µs |   25.4 µs |          — |
-| Write Control              | 0x05 |   14.9 µs |   25.6 µs |          — |
-| Add Device Notification    | 0x06 |   17.3 µs |   30.0 µs |          — |
-| Delete Device Notification | 0x07 |   16.7 µs |   29.8 µs |          — |
-| Device Notification (push) | 0x08 |    8.0 µs † |   26.7 µs ‡ |         — |
-| Read Write                 | 0x09 |   14.9 µs |   26.1 µs |          — |
-| Write+Read round trip      |  —   |   29.0 µs |   52.3 µs |    32.8 µs |
+| Read Device Info           | 0x01 |   14.6 µs |   26.6 µs |          — |
+| Read                       | 0x02 |   14.3 µs |   28.3 µs |    19.3 µs |
+| Write                      | 0x03 |   14.4 µs |   26.4 µs |    18.5 µs |
+| Read State                 | 0x04 |   14.4 µs |   26.0 µs |          — |
+| Write Control              | 0x05 |   14.6 µs |   25.5 µs |          — |
+| Add Device Notification    | 0x06 |   17.2 µs |   30.3 µs |          — |
+| Delete Device Notification | 0x07 |   17.0 µs |   29.6 µs |          — |
+| Device Notification (push) | 0x08 |    7.9 µs † |   25.3 µs ‡ |         — |
+| Read Write                 | 0x09 |   14.6 µs |   26.3 µs |          — |
+| Write+Read round trip      |  —   |   29.6 µs |   52.6 µs |    36.2 µs |
 
 Notes:
 
@@ -101,7 +101,9 @@ Notes:
   change-to-observe latency rather than the isolated delivery path — which is
   why it tracks the C# write number instead of the Go push number.
 - **C++ coverage** is read, write and round trip only (three ops by design); the
-  remaining commands are exercised by the C# harness and the Go baselines.
+  remaining commands are exercised by the C# harness and the Go baselines. The
+  snapshot uses the harness default of 5000 iterations; a 20000-iteration rerun
+  on the same setup agreed within ~4%, so the C++ figures are iteration-stable.
 
 ## Running
 
