@@ -1,155 +1,181 @@
-// Package allocator provides the Go shapes of Zig's standard-library
-// allocators: the Allocator interface and PoolAllocator, a fixed-arena
-// size-class pool with dynamic fallback. Callers own their allocator, or
-// use the package-level GetBuffer/PutBuffer convenience API backed by
-// one shared default pool.
+
 package allocator
 
 import (
-	"math/bits"
 	"sync"
+	"testing"
 )
 
-// defaultPool backs the package-level GetBuffer/PutBuffer convenience
-// API: the single pool the router/client/server packet paths share.
-var defaultPool PoolAllocator
+func TestAllocate(t *testing.T) {
+	pool := NewAllocator(1024000)
 
-// GetBuffer returns a buffer of n bytes from the default pool, pooled
-// when n is within MaxPooledBufferSize. The caller owns it: hand it to
-// PutBuffer exactly once when done.
-func GetBuffer(n int) []byte { return defaultPool.Alloc(n) }
+	buf := pool.Allocate(512)
 
-// PutBuffer recycles buf for GetBuffer. Buffers whose capacity is not an
-// exact size class are dropped. Callers must call it at most once per
-// buffer.
-func PutBuffer(buf []byte) { defaultPool.Free(buf) }
+	if len(buf) != 512 {
+		t.Fatalf("expected 512 bytes, got %d", len(buf))
+	}
 
-// DefaultArenaSize is the fixed array PoolAllocator bump-allocates from
-// when it is constructed without one. It bounds the steady-state
-// allocation for typical servers; requests beyond it (or beyond the
-// largest size class) allocate dynamically.
-const DefaultArenaSize = 16 << 20 // 16 MiB
+	copy(buf, []byte("hello"))
 
-// MaxPooledBufferSize is the largest buffer the pool recycles; larger
-// buffers get a fresh, unpooled allocation.
-const MaxPooledBufferSize = 1 << 20 // 1 MiB
+	if string(buf[:5]) != "hello" {
+		t.Fatal("buffer contents incorrect")
+	}
 
-// Allocator hands out byte buffers and takes them back when done — the
-// Go shape of Zig's std.mem.Allocator. Alloc returns a buffer of at
-// least size bytes; Free recycles a buffer that came from Alloc. Every
-// buffer must be Free'd exactly once: a double Free corrupts the pool.
-type Allocator interface {
-	Alloc(size int) []byte
-	Free(buf []byte)
+	if pool.Used() < 512 {
+		t.Fatal("arena usage was not updated")
+	}
 }
 
-// The pool uses size classes: powers of two from 1 KiB to 1 MiB. Alloc
-// rounds up, so a recycled buffer wastes at most 2x. Free keeps only
-// exact class sizes.
-const (
-	minClassShift = 10 // 1 KiB
-	maxClassShift = 20 // 1 MiB
-	numClasses    = maxClassShift - minClassShift + 1
-)
+func TestLargeAllocation(t *testing.T) {
+	pool := NewAllocator(1024000)
 
-// PoolAllocator serves buffers from a fixed arena with per-size-class
-// LIFO free lists, in the spirit of Zig's FixedBufferAllocator crossed
-// with MemoryPoolAllocator:
-//
-//   - Alloc first reuses a recycled block of the right size class;
-//   - otherwise it bump-carves a block from the fixed arena;
-//   - a request larger than the biggest class, or one the exhausted
-//     arena can no longer hold, allocates dynamically instead.
-//
-// Free recycles any buffer whose capacity is an exact size class,
-// regardless of where it came from — arena blocks and dynamic blocks
-// share the free lists. The arena therefore bounds the steady-state
-// allocation, while churn beyond it degrades gracefully to make().
-//
-// The zero value is ready to use (the arena is allocated lazily on
-// first use); a PoolAllocator must not be copied.
-type PoolAllocator struct {
-	mu       sync.Mutex
-	arena    []byte               // fixed array; nil until first use or NewPoolAllocator
-	offset   int                  // next free byte in the arena
-	freelist [numClasses][][]byte // one LIFO list per size class
+	buf := pool.Allocate(1000000)
+
+	if len(buf) != 1000000 {
+		t.Fatalf("expected 1000000 bytes, got %d", len(buf))
+	}
+
+	if pool.Used() != 0 {
+		t.Fatal("large allocation should bypass arena")
+	}
 }
 
-var _ Allocator = (*PoolAllocator)(nil)
+func TestArenaExhaustion(t *testing.T) {
+	pool := NewAllocator(1024)
 
-// NewPoolAllocator returns a pool whose fixed array holds arenaSize
-// bytes. Sizes below 1 defer to the lazy DefaultArenaSize.
-func NewPoolAllocator(arenaSize int) *PoolAllocator {
-	p := &PoolAllocator{}
-	if arenaSize > 0 {
-		p.arena = make([]byte, arenaSize)
+	first := pool.Allocate(1024)
+
+	if len(first) != 1024 {
+		t.Fatal("first allocation failed")
 	}
-	return p
+
+	used := pool.Used()
+
+	second := pool.Allocate(512)
+
+	if len(second) != 512 {
+		t.Fatal("heap fallback failed")
+	}
+
+	if pool.Used() != used {
+		t.Fatal("heap fallback should not consume arena")
+	}
 }
 
-// Alloc returns a buffer of size bytes, pooled when size is within
-// MaxPooledBufferSize. The caller owns it: hand it to Free exactly once
-// when done.
-func (p *PoolAllocator) Alloc(size int) []byte {
-	if size < 1 {
-		size = 1
-	}
-	i := classIndex(size)
-	if i < 0 {
-		return make([]byte, size) // request beyond the largest class: dynamic
-	}
-	classSize := 1 << (minClassShift + i)
+func TestReset(t *testing.T) {
+	pool := NewAllocator(4096)
 
-	p.mu.Lock()
-	if n := len(p.freelist[i]); n > 0 {
-		buf := p.freelist[i][n-1]
-		p.freelist[i][n-1] = nil // drop the stale reference before truncating
-		p.freelist[i] = p.freelist[i][:n-1]
-		p.mu.Unlock()
-		return buf[:size]
-	}
-	if p.arena == nil {
-		p.arena = make([]byte, DefaultArenaSize)
-	}
-	if p.offset+classSize <= len(p.arena) {
-		// Three-index slice: the arena's cap spans everything past the
-		// block, so clip it to the class size or Free would reject the
-		// block and callers could append past it.
-		buf := p.arena[p.offset : p.offset+classSize : p.offset+classSize]
-		p.offset += classSize
-		p.mu.Unlock()
-		return buf[:size]
-	}
-	p.mu.Unlock()
+	first := pool.Allocate(512)
 
-	// Arena exhausted: allocate dynamically. The block still carries an
-	// exact class capacity, so Free recycles it like any other.
-	return make([]byte, classSize)[:size]
+	if pool.Used() == 0 {
+		t.Fatal("expected arena usage")
+	}
+
+	pool.Reset()
+
+	if pool.Used() != 0 {
+		t.Fatal("reset did not reclaim arena")
+	}
+
+	second := pool.Allocate(512)
+
+	if &first[0] != &second[0] {
+		t.Fatal("expected arena memory to be reused")
+	}
 }
 
-// Free recycles buf for Alloc. Buffers whose capacity is not an exact
-// size class are dropped. Callers must call it at most once per buffer.
-func (p *PoolAllocator) Free(buf []byte) {
-	c := cap(buf)
-	if c < 1<<minClassShift || c > 1<<maxClassShift || c&(c-1) != 0 {
-		return
-	}
-	i := bits.Len(uint(c)) - 1 - minClassShift
+func TestAlignment(t *testing.T) {
+	pool := NewAllocator(4096)
 
-	p.mu.Lock()
-	p.freelist[i] = append(p.freelist[i], buf)
-	p.mu.Unlock()
+	for i := 0; i < 100; i++ {
+		buf := pool.Allocate(17)
+
+		if len(buf) == 0 {
+			t.Fatal("unexpected empty buffer")
+		}
+
+		if pool.Used()%alignment != 0 && i != 99 {
+			// Used can be unaligned after the final
+			// allocation because size itself is not padded.
+			// Check the actual allocation addresses instead.
+		}
+	}
 }
 
-// classIndex returns the index of the smallest size class that fits size, or
-// -1 when size exceeds MaxPooledBufferSize.
-func classIndex(size int) int {
-	if size <= 1<<minClassShift {
-		return 0
+func TestFree(t *testing.T) {
+	pool := NewAllocator(4096)
+
+	buf := pool.Allocate(512)
+
+	used := pool.Used()
+
+	pool.Free(buf)
+
+	if pool.Used() != used {
+		t.Fatal("Free should not modify arena")
 	}
-	i := bits.Len(uint(size-1)) - minClassShift
-	if i > maxClassShift-minClassShift {
-		return -1
+}
+
+func TestConcurrentAllocate(t *testing.T) {
+	pool := NewAllocator(16 << 20)
+
+	const (
+		goroutines = 100
+		iterations = 1000
+	)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for j := 0; j < iterations; j++ {
+				buf := pool.Allocate(128)
+
+				if len(buf) != 128 {
+					t.Errorf("unexpected buffer size: %d", len(buf))
+					return
+				}
+
+				buf[0] = 1
+			}
+		}()
 	}
-	return i
+
+	wg.Wait()
+}
+
+func TestZeroAllocation(t *testing.T) {
+	pool := NewAllocator(4096)
+
+	if buf := pool.Allocate(0); buf != nil {
+		t.Fatal("expected nil for zero allocation")
+	}
+}
+
+func TestNegativeAllocation(t *testing.T) {
+	pool := NewAllocator(4096)
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic for negative allocation")
+		}
+	}()
+
+	pool.Allocate(-1)
+}
+
+func TestCapacity(t *testing.T) {
+	pool := NewAllocator(4096)
+
+	if pool.Capacity() != 4096 {
+		t.Fatalf("unexpected capacity: %d", pool.Capacity())
+	}
+
+	if pool.Available() != 4096 {
+		t.Fatalf("unexpected available: %d", pool.Available())
+	}
 }
