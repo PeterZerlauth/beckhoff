@@ -28,6 +28,15 @@ type Client struct {
 	// unchanged, writes strip it. See readTLSPacket and Send.
 	tls bool
 	mu  sync.Mutex
+
+	// notifMu guards notifs.
+	notifMu sync.Mutex
+	// notifs holds the device notifications this client registered with
+	// servers, keyed by (handle, server). The router deletes them when the
+	// client disconnects (router_specs.md §4.4). Handles are recorded from
+	// the server's connection goroutine, so notifMu serializes them against
+	// this client's own disconnect cleanup.
+	notifs map[clientNotif]struct{}
 }
 
 func NewClient(conn net.Conn, r *Router) *Client {
@@ -175,6 +184,10 @@ func (c *Client) routeAMS(frame []byte) {
 	dest := ams.NetId(body[0:6])
 	destPort := binary.LittleEndian.Uint16(body[6:8])
 
+	// Watch Add/DeleteDeviceNotification traffic so disconnects can clean up
+	// (router_specs.md §4.4); a no-op for every other command.
+	c.router.trackNotifFrame(c, body)
+
 	if err := c.router.Forward(dest, destPort, frame); err != nil {
 		log.Println("Forward error:", err)
 	}
@@ -313,6 +326,11 @@ func (c *Client) Send(data []byte) error {
 }
 
 func (c *Client) shutdown() {
+	// Delete the device notifications this client registered before the
+	// route disappears, so the servers stop pushing to a dead connection
+	// (router_specs.md §4.4).
+	c.router.cleanupClientNotifications(c)
+
 	if c.netId != (ams.NetId{}) {
 		c.router.Unregister(c.netId, c.port, c)
 	}

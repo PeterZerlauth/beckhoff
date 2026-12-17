@@ -21,6 +21,9 @@ connections.
 - Assigns dynamic AMS ports to clients that register with `UNFIXEDPORT`
   (port `0`).
 - Forwards AMS traffic between local endpoints and configured remote systems.
+- Tracks device notification handles and deletes a disconnecting client's
+  registrations, so stale samples never reach a new client on a reused port
+  (see [Device notification tracking](#device-notification-tracking)).
 - Maintains remote-router links and reconnects after a link is lost.
 - Optionally secures router-to-router links with Secure ADS (TLS on port
   `8016`, self-signed certificates pinned by SHA-256 fingerprint); client and
@@ -136,6 +139,22 @@ All local devices share that NetId; the AMS port identifies each endpoint.
 Official clients also send `GetLocalId` (`0x1002`) to discover the router's
 NetId. The router responds with the `0x1002` command, a six-byte payload length,
 and the six-byte NetId.
+
+## Device notification tracking
+
+The router watches the Add/DeleteDeviceNotification commands that pass through
+it. When a client registers a device notification, the router records the
+server-assigned handle against that client; handles the client deletes itself
+are forgotten. When the client disconnects — even if it never deleted its
+registrations — the router sends a `DeleteDeviceNotification` to every server
+the client still holds a handle with, so the servers stop pushing to the dead
+route. The disconnected client's port is then held out of the dynamic
+assignment pool for a short cleanup window, so a new client cannot reuse it and
+receive the old client's stale samples.
+
+This covers local clients. Handles that remote subscribers hold on a local
+server are not cleaned up when a remote link drops (see
+[the spec](../specifications/router_specs.md)).
 
 ## Remote router connections
 

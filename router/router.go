@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,6 +47,17 @@ type Router struct {
 	routes  map[routeKey]*RouteEntry // local devices, by NetId + port
 	remotes map[ams.NetId]*Client    // remote routers, by NetId only
 	clients map[*Client]struct{}
+
+	// reservedPorts holds the ports of clients that disconnected while
+	// holding device notifications, with the time each reservation expires
+	// (router_specs.md §4.4). assignPortLocked keeps them out of the dynamic
+	// pool so a new client cannot reuse a port whose stale notifications are
+	// still being cleaned up. Guarded by mu.
+	reservedPorts map[routeKey]time.Time
+
+	// deleteInvokeID supplies invoke IDs for the DeleteDeviceNotification
+	// requests the router sends on behalf of disconnecting clients.
+	deleteInvokeID atomic.Uint32
 
 	// remoteCfg maps the NetIds of configured TCP_IP remote connections;
 	// inbound remote links are adopted only for these NetIds. Guarded by
@@ -107,13 +119,14 @@ type Router struct {
 
 func NewRouter() *Router {
 	return &Router{
-		routes:      make(map[routeKey]*RouteEntry),
-		remotes:     make(map[ams.NetId]*Client),
-		clients:     make(map[*Client]struct{}),
-		remoteCfg:   make(map[ams.NetId]RemoteConnection),
-		remoteStops: make(map[ams.NetId]chan struct{}),
-		log:         logger.GetLogger("", 7).Log(),
-		stop:        make(chan struct{}),
+		routes:        make(map[routeKey]*RouteEntry),
+		remotes:       make(map[ams.NetId]*Client),
+		clients:       make(map[*Client]struct{}),
+		reservedPorts: make(map[routeKey]time.Time),
+		remoteCfg:     make(map[ams.NetId]RemoteConnection),
+		remoteStops:   make(map[ams.NetId]chan struct{}),
+		log:           logger.GetLogger("", 7).Log(),
+		stop:          make(chan struct{}),
 	}
 }
 
@@ -379,12 +392,24 @@ func (r *Router) Register(id ams.NetId, port uint16, c *Client) (uint16, error) 
 }
 
 // assignPortLocked returns the lowest free dynamic port, or false if the
-// range is exhausted. The caller must hold r.mu.
+// range is exhausted. Ports of recently disconnected clients whose stale
+// notifications are still within their cleanup window are skipped and their
+// expired reservations pruned (router_specs.md §4.4). The caller must hold
+// r.mu.
 func (r *Router) assignPortLocked() (uint16, bool) {
+	now := time.Now()
 	for port := ams.AmsPortClientFirst; port <= ams.AmsPortClientLast; port++ {
-		if _, used := r.routes[routeKey{netId: r.localNetId, port: port}]; !used {
-			return port, true
+		key := routeKey{netId: r.localNetId, port: port}
+		if _, used := r.routes[key]; used {
+			continue
 		}
+		if until, reserved := r.reservedPorts[key]; reserved {
+			if now.Before(until) {
+				continue
+			}
+			delete(r.reservedPorts, key)
+		}
+		return port, true
 	}
 	return 0, false
 }

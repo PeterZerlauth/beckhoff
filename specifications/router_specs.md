@@ -234,7 +234,7 @@ The router forwards notifications unchanged, but must remember handles:
 - Keep the port reserved until this cleanup ends, so a new client does not receive old notifications.
 - Also record handles that remote subscribers hold on local servers. When a remote link drops, send DeleteNotification to the server for each of them.
 
-Status: **not implemented** in the Go stack. The router forwards notification streams unchanged and does not track handles or send DeleteNotification on client disconnect. Server-side registrations live until the subscriber deletes them, the addressed symbol handle is released, or the server is stopped.
+Status: **implemented for local clients** in the Go stack (`router/notifications.go`). The router watches Add/DeleteDeviceNotification frames as they pass through the forwarding path, records each server-assigned handle against the subscribing client, forgets handles the client deletes itself, and on client disconnect sends a `DeleteNotification` to every server the client still holds a handle with (bounded by the forward write timeout). The disconnected client's port is then held out of the dynamic assignment pool for a short cleanup window (`notifPortHoldTimeout`, default 2 s) so a new client cannot reuse it and receive stale samples. **Not implemented:** handles that remote subscribers hold on local servers (a dropped remote link does not clean them up) and the `0x1001` router-state notifications. Server-side registrations still live until the subscriber deletes them, the addressed symbol handle is released, or the server is stopped.
 
 ### 4.5 Connection lifecycle
 
@@ -409,7 +409,7 @@ These come from reading the code; none were reproduced by running it.
 
 Status: golden/framing tests live in `ams/`, `router/`, `client/` and `server/`; race runs are part of the validation gate; cross-stack interop against Beckhoff's .NET `TwinCAT.Ads` harnesses is in `compatibility/`; end-to-end flows, including gateway forwarding between two remote peers, are in `integration/`; performance and the C#/Go/C++ comparison are in `benchmark/` and the root README. Secure ADS is covered by Go-router-to-Go-router tests and the `TlsConnectInfo` fuzz target (`router/tls_test.go`); official interop is not testable because the official C# stack does not implement Secure ADS. Remote interop with `adstool` and with a PLC or TwinCAT VM remains open.
 
-Done when: 100 concurrent requests from one test client all match correctly; unplugging the PLC fails pending requests immediately; no race detector findings. ("Killing a client removes its PLC notifications" depends on the handle tracking in 4.4, which is not implemented.)
+Done when: 100 concurrent requests from one test client all match correctly; unplugging the PLC fails pending requests immediately; no race detector findings. ("Killing a client removes its PLC notifications" is covered by the handle tracking in 4.4 — `router/notifications_test.go` drives a client registration, the disconnect, and the resulting server-side delete.)
 
 ## 10. Decisions and open points
 

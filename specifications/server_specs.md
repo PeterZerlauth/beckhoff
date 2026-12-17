@@ -8,7 +8,7 @@ The server **always runs with a router**. `Start` dials the local AMS router (de
 
 - The router supplies the server's NetID from its configuration; routes and access from remote systems are the router's job.
 - There is **no automatic reconnect**: if the router connection drops, the workers end and the application must restart the server (a fresh `Start` re-registers the port).
-- Notifications survive a connection loss until they are deleted or the server is stopped — the Go stack has no router-side handle tracking (`router_specs.md` 4.4).
+- Notifications survive a connection loss until they are deleted or the server is stopped; the router's handle tracking (`router_specs.md` 4.4) cleans up a subscriber client's registrations when *that client* disconnects, but a server-side connection loss leaves them in place.
 
 ## 2. Scope
 
