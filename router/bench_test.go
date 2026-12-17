@@ -26,7 +26,7 @@ func BenchmarkRouterForward(b *testing.B) {
 	destNetId := ams.NetId{1, 2, 3, 4, 5, 6}
 	const destPort = uint16(25000)
 	r.mu.Lock()
-	r.routes[routeKey{netId: destNetId, port: destPort}] = dest
+	r.routes[routeKey{netId: destNetId, port: destPort}] = &RouteEntry{client: dest}
 	r.mu.Unlock()
 
 	frame := make([]byte, ams.TcpHeaderSize+ams.HeaderSize+16)

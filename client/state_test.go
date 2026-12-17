@@ -42,8 +42,8 @@ func TestRegisterStateNotification(t *testing.T) {
 	if len(req) != 40 {
 		t.Fatalf("request payload = %d bytes, want 40", len(req))
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpDeviceData {
-		t.Errorf("index group = 0x%04X, want IgrpDeviceData", got)
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupDeviceData) {
+		t.Errorf("index group = 0x%04X, want IndexGroupDeviceData", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
 		t.Errorf("index offset = %d, want 0", got)

@@ -39,7 +39,7 @@ const (
 
 // SymbolEntryHeaderSize is the size of the fixed AdsSymbolEntry header that
 // precedes the NUL-terminated name, type and comment strings (record layout
-// in specs/README.md §5).
+// in specifications/undocumented_specs.md §6.2).
 const SymbolEntryHeaderSize = 30
 
 // Flag bits of the version-3 ADSIGRP_SYM_UPLOADINFO2 (0xF00F) record — the

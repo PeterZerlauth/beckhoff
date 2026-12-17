@@ -100,7 +100,7 @@ func (ss *SymbolicServer) handleSumWrite(header *ams.Header, count uint32, paylo
 // single-value read path, RPC methods included — any other entry reads the
 // raw index group/offset.
 func (ss *SymbolicServer) sumReadEntry(e sum.ReadEntry, buf []byte) ads.ErrorCode {
-	if e.IndexGroup == ads.IgrpSymValueByHandle {
+	if e.IndexGroup == uint32(ads.IndexGroupSymbolValueByHandle) {
 		sym, ok := ss.lookupHandle(e.IndexOffset)
 		if !ok {
 			return ads.DeviceInvalidOffset
@@ -127,7 +127,7 @@ func (ss *SymbolicServer) sumReadEntry(e sum.ReadEntry, buf []byte) ads.ErrorCod
 // It reports the error code and the address of the written data (the symbol
 // address for handle entries) for on-change notification monitoring.
 func (ss *SymbolicServer) sumWriteEntry(e sum.WriteEntry, data []byte) (ads.ErrorCode, uint32, uint32) {
-	if e.IndexGroup == ads.IgrpSymValueByHandle {
+	if e.IndexGroup == uint32(ads.IndexGroupSymbolValueByHandle) {
 		sym, ok := ss.lookupHandle(e.IndexOffset)
 		if !ok {
 			return ads.DeviceInvalidOffset, 0, 0

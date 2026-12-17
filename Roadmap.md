@@ -36,6 +36,7 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 
 - **Status:** Todo
 - **Context / impact:** Coverage (measured 2026-12-15) is strongest in client/server but weakest in `symbol` (87.8%) and `router` (91.5%). Separately, `client.TestCustomRouterPort` intermittently fails with "address already in use" because the router/client/compatibility suites use fixed, process-global ports and can run concurrently. A third isolation defect confirmed 2026-12-16: `startTestRouter` in `router/remote_test.go` configures its remote as `Address: "127.0.0.1"` with no port override, so `connectRemote` dials the default router port 48898; any external router listening there (e.g. the examples router during local development) adopts the test remote's route first-wins, and inbound-adoption tests then fail because the NetId route is already taken.
+- **Progress (2026-12-17):** The `allocator` tests were rewritten for the new API (the user's uploaded API-contract tests kept; the vacuous `TestAlignment` strengthened into a real address-alignment assertion).
 - **Next step:** Fix the port-collision flake (dynamic allocation or serialized suites), make `startTestRouter` hermetic (point its remote at a closed port via the `remoteRouterAddress` seam so outbound dials fail fast instead of reaching a real router), raise coverage on the weak packages (symbol data-type skip paths, router `adoptRemoteByIP`/discovery), and add fuzz tests for AMS/ADS parsing.
 - **Acceptance criteria:** `go test ./...` is stable across repeated/parallel runs; weak-package coverage improves with meaningful branch tests; fuzz targets run clean.
 - **References:** `client/lifecycle_test.go`, `router/*_test.go`, `symbol/datatypes_test.go`, `ams/`, `ads/`.
@@ -44,17 +45,18 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 
 - **Status:** Todo
 - **Context / impact:** Package-internal microbenchmarks exist in `router`, `server`, `client`, `symbol` and `ams`, but no baseline is recorded and no profiling has been done. The top-level `benchmark/` package hosts the system-level end-to-end baselines; the C++ AdsLib cross-stack comparison is a manual harness run (`benchmark/cpp/`, `bench` mode) recorded in `benchmark/README.md`. Performance work should be evidence-driven, building on the buffer-pool audit and the Zig-style allocator rework (see Completed).
+- **Progress (2026-12-17):** The allocator redesign (see Completed) supersedes the old pooled Get/Put baseline: steady-state `Allocate`+`Free` round trip 17.3 ns/op, 0 allocs/op (`BenchmarkAllocatorRecycle`), `make([]byte, 512)` 25.5 ns/op, 1 alloc/op; carve-only and parallel (mutex-contention) numbers are recorded in `allocator/allocator_benchmark_test.go`. The pooling limit is now 512 KiB, so 512 KiB–1 MiB allocations fall back to the heap — worth an end-to-end check when symbol-transfer payloads are profiled.
 - **Next step:** Record a `-benchmem` baseline of the package-internal benchmarks and the `benchmark/` end-to-end baselines, profile the hot paths, and make targeted fixes with before/after measurements.
 - **Acceptance criteria:** Baseline committed; each optimization has a measured before/after; no unmeasured claims.
-- **References:** `benchmark/`, `router/bench_test.go`, `server/bench_test.go`, `client/bench_test.go`, `symbol/bench_test.go`, `ams/bench_test.go`.
+- **References:** `benchmark/`, `allocator/allocator_benchmark_test.go`, `router/bench_test.go`, `server/bench_test.go`, `client/bench_test.go`, `symbol/bench_test.go`, `ams/bench_test.go`.
 
-### [P2] Verify specifications/README.md against the official sources
+### [P2] Verify specifications/ against the official sources
 
 - **Status:** Todo
-- **Context / impact:** `specifications/README.md` is a 44 KB protocol notebook whose `[Live]`/`[Bench]` claims were never independently rerun. It should be checked against Beckhoff's published material.
+- **Context / impact:** The 44 KB protocol notebook was split and reconciled with the implementation (see Completed 2026-12-17): de facto findings with `[Live]`/`[Bench]` claims now live in `specifications/undocumented_specs.md`, protocol and layout in `router_specs.md`, library behavior in `client_specs.md`/`server_specs.md`. The claims were never independently rerun against Beckhoff's published material.
 - **Next step:** Fact-check the `[Beckhoff]` claims against infosys.beckhoff.com, the `AdsLib` source, and `Beckhoff.TwinCAT.Ads`; rerun the `[Live]`/`[Bench]` claims where the environment allows; correct inaccuracies.
 - **Acceptance criteria:** Each evidence label is backed by a cited source or a rerun test; corrections recorded.
-- **References:** `specifications/README.md`, https://infosys.beckhoff.com, github.com/Beckhoff/ADS, https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.
+- **References:** `specifications/undocumented_specs.md`, `specifications/router_specs.md`, https://infosys.beckhoff.com, github.com/Beckhoff/ADS, https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.
 
 ### [P2] Gap analysis: what is actually missing vs. the official stack
 
@@ -62,7 +64,7 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 - **Context / impact:** A parity comparison against the official C# stack has already identified candidate gaps; it needs to be refreshed and re-prioritized into actionable items. Known candidates: **type system** (typed marshalling from uploaded data-type descriptions — prerequisite for typed access), **typed read/write**, **router state & router notifications**, **`SymbolServer` abstraction**, **typed device notifications**, and **server-initiated `WriteControl`**.
 - **Next step:** Re-verify each candidate against the current code and the official API, then promote the agreed ones into scoped roadmap items.
 - **Acceptance criteria:** Each candidate is confirmed, scoped, and prioritized, or explicitly dropped.
-- **References:** official `TwinCAT.Ads` / `TwinCAT.Ads.Server` 7.0.453 API; Go `client`, `server`, `symbol` packages.
+- **References:** official `TwinCAT.Ads` / `TwinCAT.Ads.Server` 7.0.453 API; Go `client`, `server`, `symbol` packages; the reconciled `specifications/` documents are the target reference.
 
 ## Later
 
@@ -85,10 +87,10 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 ### [P3] GetRuntimeType (0x1003): verify the layout, then implement
 
 - **Status:** Todo
-- **Context / impact:** `0x1003` is observed as a router-control value associated with runtime-type discovery, but the project notes provide no verified payload layout (`specifications/README.md` §2.4) and neither the Go router nor the client implements it — the router logs unknown control frames as unsupported and ignores them.
+- **Context / impact:** `0x1003` is observed as a router-control value associated with runtime-type discovery, but the project notes provide no verified payload layout (`specifications/undocumented_specs.md` §2.3) and neither the Go router nor the client implements it — the router logs unknown control frames as unsupported and ignores them.
 - **Next step:** Establish the verified wire layout (official-stack capture or AdsLib sources), document it in the spec with evidence, then implement the router response and any client API; close the item as unverifiable if no layout can be confirmed.
-- **Acceptance criteria:** §2.4 documents a layout with evidence; if implementable, the router answers `0x1003` with tests covering it.
-- **References:** `specifications/README.md` §2.4, `router/client.go` (`processFrame`).
+- **Acceptance criteria:** §2.3 documents a layout with evidence; if implementable, the router answers `0x1003` with tests covering it.
+- **References:** `specifications/undocumented_specs.md` §2.3, `specifications/router_specs.md` §3.6, `router/client.go` (`handleRegister`).
 
 ### [P3] Housekeeping — ads sample repo
 
@@ -131,13 +133,31 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 
 - **Outcome:** The router's UDP discovery loop now answers the route-management services — AddRoute (6), DeleteRoute (7), ReadRoutes (8) — so remote routes can be managed on a running router. Added routes join the live route table and start their connect loop; deleted routes end their loop and close the live link; changes persist atomically back to `settings.json` (unknown fields preserved, a persistence failure rolls the change back so the live table and the file stay consistent). `remoteCfg`/`remoteOrder` became mutex-guarded runtime state, `adoptRemote` refuses unconfigured NetIds so a dial in flight cannot re-create a deleted route, `Stop` serializes against concurrent route additions, and per-route stop channels make deletes take effect without waiting out a backoff. Non-OK result codes are implementation-defined: the tested official managed router does not answer these services, so this is a Go-stack extension in the native TwinCAT model. The AdsUtil CLI/GUI/certificate-editor scope was dropped from the roadmap per user decision; this was the needed feature carved out of it.
 - **Validation:** new discovery route-service tests (add/duplicate/invalid, read listing, delete by NetId/name/unknown, live-link teardown without re-dial, persistence rollback in both directions) replace `TestRouterDiscoveryIgnoresRouteServices`; router suite race-clean; full suite green.
-- **References:** `router/discovery.go`, `router/router.go`, `router/discovery_test.go`, `specifications/README.md` §3.4, `router/README.md`.
+- **References:** `router/discovery.go`, `router/router.go`, `router/discovery_test.go`, `specifications/router_specs.md` §3.7, `specifications/undocumented_specs.md` §2.1, `router/README.md`.
+
+### [P0] Restore the build: allocator redesign and ads package cleanup — completed 2026-12-17
+
+- **Outcome:** Repaired the tree left unbuildable by the in-flight refactor (`a99aee3..9e4e326`). The `allocator` package was rewritten around the API contract in the user's uploaded tests: `NewAllocator(arenaSize)` with `Allocate`/`Free`/`Used`/`Reset`/`Capacity`/`Available`; size classes 1 KiB–512 KiB (pooling limit lowered from 1 MiB — the tests require a 1000000-byte request to bypass the arena), `Free` returns blocks to per-class LIFO free lists so `Used()` reports arena occupancy (bump offset), negative sizes panic, zero returns nil, and an exhausted arena falls back to class-sized heap blocks that `Free` still recycles. The old `PoolAllocator`/`Allocator` interface/`GetBuffer`/`PutBuffer` surface was removed outright (user decision) and all call sites in `ams`, `router`, `client` and `server` (plus tests/benchmarks) migrated to `allocator.Default`. `ads`: dropped the unused `fmt` import (error codes live in `error.go`), migrated every `IgrpSym*`/`IgrpDeviceData` reference (client, server, benchmark, integration) to the typed `IndexGroup` enum with `uint32(...)` conversions at boundaries, and removed leftover imports from the `server/notification.go` extraction. The vacuous `TestAlignment` now asserts real buffer-address alignment.
+- **Validation:** gofmt/vet clean; full `go test ./...` green; `-race` green on allocator/ams/server/client/router. Benchmarks (`-benchmem`): steady-state `Allocate`+`Free` round trip 17.3 ns/op, 0 allocs/op — parity with the old pool (17.2 ns); `make([]byte, 512)` baseline 25.5 ns/op, 1 alloc/op.
+- **References:** `allocator/allocator.go`, `allocator/allocator_test.go`, `allocator/allocator_benchmark_test.go`, `ads/ads.go`, `ads/error.go`, `server/notification.go`.
+
+### [P2] Reconcile specifications/ with the implemented stack — completed 2026-12-17
+
+- **Outcome:** The split spec documents (README + router/client/server/undocumented specs) were written as a from-scratch rewrite plan ("no code has been written yet", M1–M4 milestones, a `cmd/adsrouterd`/`peer`/`local`/`secure`/`udp` package layout) and contradicted the maintained implementation; per user decision they now document the current stack. `router_specs.md`: §2 reframed as implementation status (M1–M3 done, M4 Secure ADS open); §3.6 filled with the verified PortConnect/PortClose/GetLocalId/GetRuntimeType protocol (the capture task is gone); §3.7 expanded to the implemented UDP services and tags, with the password/username/fingerprint tags and the clear-text advisory moved to undocumented; §4.1/§4.3/§4.4 reconciled to the one-connection-per-NetID model, the 32768–65534 dynamic port range and the unimplemented notification tracking; §5 marked non-normative; §7's error table aligned to the `ads/error.go` names (the stale 0x752 row fixed to 0x714); §9/§10 point at the real test suites and the client package. `client_specs.md` and `server_specs.md` were rewritten against the actual APIs. The 7-line `undocumented_specs.md` placeholder now carries the verified findings migrated from the old 661-line protocol notebook (`git show a99aee3:specifications/README.md`) with `[Beckhoff]`/`[Live]`/`[Observed]`/`[Bench]` labels preserved. All code-comment and package-README cross-references now point into the split files.
+- **Validation:** docs-only change (plus comment updates): no spec claim contradicts code or tests, every previously verified finding has a home, references grep-clean, build and suites unaffected.
+- **References:** `specifications/*.md`.
+
+### [P3] Router: refactor the routes map to *RouteEntry — completed 2026-12-17
+
+- **Outcome:** `Router.routes` changed from `map[routeKey]*Client` to `map[routeKey]*RouteEntry` per the in-code refactor marker. `RouteEntry` carries the connection plus registration metadata (`registeredAt`, `requestedPort`; 0 = dynamically assigned), giving per-route state a stable home beyond the connection's lifecycle. `Register`, `Unregister`, `RemoveClient` and the forward lookup updated; direct-map test sites adjusted.
+- **Validation:** `go vet` clean; `go test -race ./router/` green; full suite green.
+- **References:** `router/router.go` (`RouteEntry`, `Register`, `RemoveClient`), `router/router_test.go`.
 
 ---
 
 ## See also
 
-- Protocol and implementation notes for Secure ADS and AMS/UDP discovery: `router/README.md` and `specifications/README.md`.
+- Protocol and implementation notes for Secure ADS and AMS/UDP discovery: `router/README.md` and `specifications/undocumented_specs.md`.
 - Broader C#↔Go parity checklist (nested instance paths, XAE symbol-upload validation, sample-repo hygiene): the ads sample repo's `IMPROVEMENTS.md`.
 
 ## Item template

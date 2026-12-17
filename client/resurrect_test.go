@@ -83,7 +83,7 @@ func TestResurrectReappliesRegistrations(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	if hdr.CommandID != ads.CmdReadWrite ||
-		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != ads.IgrpSymHandleByName {
+		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Fatalf("step 2 = (cmd 0x%04X, group %d), want HNDBYNAME", hdr.CommandID,
 			binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]))
 	}
@@ -92,7 +92,7 @@ func TestResurrectReappliesRegistrations(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	if hdr.CommandID != ads.CmdAddNotification ||
-		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != ads.IgrpSymValueByHandle {
+		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Fatalf("step 3 = (cmd 0x%04X, group %d), want VALBYHND notification", hdr.CommandID,
 			binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]))
 	}
@@ -105,7 +105,7 @@ func TestResurrectReappliesRegistrations(t *testing.T) {
 		t.Fatalf("by-name registration = (%d, %v), want (200, nil)", r.h, r.err)
 	}
 
-	// Registration 3: the state notification (on IgrpDeviceData).
+	// Registration 3: the state notification (on IndexGroupDeviceData).
 	stateRes := make(chan regResult, 1)
 	go func() {
 		h, err := c.RegisterStateNotification(func(StateInfo) {})
@@ -114,8 +114,8 @@ func TestResurrectReappliesRegistrations(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	if hdr.CommandID != ads.CmdAddNotification ||
-		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != ads.IgrpDeviceData {
-		t.Fatalf("state request = (cmd 0x%04X, group %d), want IgrpDeviceData notification", hdr.CommandID,
+		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != uint32(ads.IndexGroupDeviceData) {
+		t.Fatalf("state request = (cmd 0x%04X, group %d), want IndexGroupDeviceData notification", hdr.CommandID,
 			binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]))
 	}
 	resp = append(le32(uint32(ads.NoError)), le32(300)...)
@@ -154,12 +154,12 @@ func TestResurrectReappliesRegistrations(t *testing.T) {
 					t.Errorf("device re-registration offset = %d, want 5", got)
 				}
 				newH = 101
-			case ads.IgrpSymValueByHandle:
+			case uint32(ads.IndexGroupSymbolValueByHandle):
 				if got := binary.LittleEndian.Uint32(req[4:8]); got != symbolHandle {
 					t.Errorf("by-name re-registration used symbol handle %d, want %d", got, symbolHandle)
 				}
 				newH = 201
-			case ads.IgrpDeviceData:
+			case uint32(ads.IndexGroupDeviceData):
 				newH = 301
 			default:
 				t.Errorf("unexpected notification group 0x%X", group)
@@ -168,7 +168,7 @@ func TestResurrectReappliesRegistrations(t *testing.T) {
 			resp := append(le32(uint32(ads.NoError)), le32(newH)...)
 			writeResponse(t, peer, respHeader(ads.CmdAddNotification, hdr.InvokeID, 0, len(resp)), resp)
 		case ads.CmdReadWrite:
-			if binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymHandleByName {
+			if binary.LittleEndian.Uint32(req[0:4]) != uint32(ads.IndexGroupSymbolHandleByName) {
 				t.Errorf("unexpected ReadWrite group 0x%X", binary.LittleEndian.Uint32(req[0:4]))
 				continue
 			}
@@ -383,8 +383,8 @@ func TestResurrectPartialFailure(t *testing.T) {
 			writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(601)))
 		case ads.CmdWrite:
 			// The held symbol handle is released after the refusal.
-			if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymReleaseHandle {
-				t.Errorf("release group = 0x%X, want IgrpSymReleaseHandle", got)
+			if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolReleaseHandle) {
+				t.Errorf("release group = 0x%X, want IndexGroupSymbolReleaseHandle", got)
 			}
 			if got := binary.LittleEndian.Uint32(req[12:16]); got != 601 {
 				t.Errorf("released handle = %d, want 601", got)
@@ -744,7 +744,7 @@ func TestSymbolStaleHandleRetry(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	if hdr.CommandID != ads.CmdReadWrite ||
-		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != ads.IgrpSymHandleByName {
+		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Fatalf("step 1 = (cmd 0x%04X, group %d), want HNDBYNAME", hdr.CommandID,
 			binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]))
 	}
@@ -753,7 +753,7 @@ func TestSymbolStaleHandleRetry(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	if hdr.CommandID != ads.CmdRead ||
-		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != ads.IgrpSymValueByHandle {
+		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Fatalf("step 2 = (cmd 0x%04X, group %d), want VALBYHND read", hdr.CommandID,
 			binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]))
 	}
@@ -763,7 +763,7 @@ func TestSymbolStaleHandleRetry(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	if hdr.CommandID != ads.CmdReadWrite ||
-		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != ads.IgrpSymHandleByName {
+		binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]) != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Fatalf("step 3 = (cmd 0x%04X, group %d), want HNDBYNAME retry", hdr.CommandID,
 			binary.LittleEndian.Uint32(body[ams.HeaderSize:ams.HeaderSize+4]))
 	}

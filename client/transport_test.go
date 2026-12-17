@@ -782,8 +782,8 @@ func TestRegisterSymbolVersionChanged(t *testing.T) {
 	if len(req) != 40 {
 		t.Fatalf("request payload = %d bytes, want 40", len(req))
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymVersion {
-		t.Errorf("index group = 0x%04X, want 0x%04X", got, ads.IgrpSymVersion)
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolVersion) {
+		t.Errorf("index group = 0x%04X, want 0x%04X", got, uint32(ads.IndexGroupSymbolVersion))
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
 		t.Errorf("index offset = %d, want 0", got)

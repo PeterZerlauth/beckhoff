@@ -18,7 +18,7 @@ func attachedValueSymbol(t *testing.T, ss *server.SymbolicServer, value []byte) 
 		Value: value,
 	})
 	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
-		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.value"))))
+		rwPayload(uint32(ads.IndexGroupSymbolHandleByName), 0, 4, symReq("MAIN.value"))))
 	return binary.LittleEndian.Uint32(body[8:12])
 }
 
@@ -28,7 +28,7 @@ func TestSymbolicServerAttachedValueRead(t *testing.T) {
 	h := attachedValueSymbol(t, ss, []byte{42, 0})
 
 	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 2,
-		rPayload(ads.IgrpSymValueByHandle, h, 2)))
+		rPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, 2)))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
 		t.Fatalf("read result = 0x%04X, want NoError", got)
 	}
@@ -45,7 +45,7 @@ func TestSymbolicServerAttachedValueWrite(t *testing.T) {
 	h := attachedValueSymbol(t, ss, value)
 
 	_, body := handleSym(t, ss, buildReq(ads.CmdWrite, 2,
-		wPayload(ads.IgrpSymValueByHandle, h, []byte{0x34, 0x12})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, []byte{0x34, 0x12})))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
 		t.Fatalf("write result = 0x%04X, want NoError", got)
 	}
@@ -61,7 +61,7 @@ func TestSymbolicServerAttachedValuePartialWrite(t *testing.T) {
 
 	// A short write updates the leading bytes and leaves the rest.
 	_, body := handleSym(t, ss, buildReq(ads.CmdWrite, 2,
-		wPayload(ads.IgrpSymValueByHandle, h, []byte{9, 8})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, []byte{9, 8})))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
 		t.Fatalf("write result = 0x%04X, want NoError", got)
 	}
@@ -76,7 +76,7 @@ func TestSymbolicServerAttachedValueOversizedWrite(t *testing.T) {
 
 	// A write larger than the attached value has nowhere to go.
 	_, body := handleSym(t, ss, buildReq(ads.CmdWrite, 2,
-		wPayload(ads.IgrpSymValueByHandle, h, []byte{1, 2, 3, 4})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, []byte{1, 2, 3, 4})))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidData) {
 		t.Errorf("write result = 0x%04X, want DeviceInvalidData", got)
 	}
@@ -88,7 +88,7 @@ func TestSymbolicServerAttachedValueReadPadding(t *testing.T) {
 
 	// A read longer than the value is zero-padded after the value.
 	_, body := handleSym(t, ss, buildReq(ads.CmdRead, 2,
-		rPayload(ads.IgrpSymValueByHandle, h, 4)))
+		rPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, 4)))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
 		t.Fatalf("read result = 0x%04X, want NoError", got)
 	}
@@ -105,7 +105,7 @@ func TestSymbolicServerAttachedValueReadWrite(t *testing.T) {
 	// Read/Write on the handle: the write lands in place, the read returns
 	// the fresh value.
 	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 2,
-		rwPayload(ads.IgrpSymValueByHandle, h, 2, []byte{0x99, 0x55})))
+		rwPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, 2, []byte{0x99, 0x55})))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
 		t.Fatalf("read/write result = 0x%04X, want NoError", got)
 	}
@@ -127,7 +127,7 @@ func TestSymbolicServerAttachedValuePrecedence(t *testing.T) {
 		h := attachedValueSymbol(t, ss, []byte{2, 0})
 
 		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 2,
-			rPayload(ads.IgrpSymValueByHandle, h, 2)))
+			rPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, 2)))
 		if got := binary.LittleEndian.Uint16(body[8:10]); got != 1 {
 			t.Errorf("read value = %d, want 1 (OnReadSymbol wins)", got)
 		}
@@ -142,7 +142,7 @@ func TestSymbolicServerAttachedValuePrecedence(t *testing.T) {
 		h := attachedValueSymbol(t, ss, []byte{2, 0})
 
 		_, body := handleSym(t, ss, buildReq(ads.CmdRead, 2,
-			rPayload(ads.IgrpSymValueByHandle, h, 2)))
+			rPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, 2)))
 		if got := binary.LittleEndian.Uint16(body[8:10]); got != 2 {
 			t.Errorf("read value = %d, want 2 (attached value wins over OnRead)", got)
 		}
@@ -159,7 +159,7 @@ func TestSymbolicServerAttachedValuePrecedence(t *testing.T) {
 		h := attachedValueSymbol(t, ss, value)
 
 		_, body := handleSym(t, ss, buildReq(ads.CmdWrite, 2,
-			wPayload(ads.IgrpSymValueByHandle, h, []byte{9, 9})))
+			wPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, []byte{9, 9})))
 		if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
 			t.Fatalf("write result = 0x%04X, want NoError", got)
 		}
@@ -181,11 +181,11 @@ func TestSymbolicServerAttachedValueNoValueFallsBack(t *testing.T) {
 		Size: 2, DataType: ads.DtInt16, Type: "INT",
 	})
 	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
-		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq("MAIN.value"))))
+		rwPayload(uint32(ads.IndexGroupSymbolHandleByName), 0, 4, symReq("MAIN.value"))))
 	h := binary.LittleEndian.Uint32(body[8:12])
 
 	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
-		rPayload(ads.IgrpSymValueByHandle, h, 2)))
+		rPayload(uint32(ads.IndexGroupSymbolValueByHandle), h, 2)))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.DeviceInvalidOffset) {
 		t.Errorf("read result = 0x%04X, want DeviceInvalidOffset", got)
 	}

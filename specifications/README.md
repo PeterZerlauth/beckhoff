@@ -1,6 +1,6 @@
 # ADS in Go
 
-An ADS router, client library and server library in Go, for Linux and Windows. These are specifications; no code has been written yet.
+An ADS router, client library and server library in Go, for Linux and Windows. These documents specify the implemented stack; the code lives in this repository. Where a behavior is de facto rather than officially documented, `undocumented_specs.md` carries it with an evidence label.
 
 ## Documents
 
@@ -23,38 +23,31 @@ Beckhoff apps ┘   (settings.json)        └── other ADS router
 
 - The **router** connects local programs to remote systems and forwards between remote systems.
 - The **server** always runs through the router.
-- The **client** can connect through the router, or directly to a PLC.
+- The **client** connects through the local router and targets any NetID the router can reach, including PLCs.
 
-## Shared layout
+## Layout
 
 ```
-ams/       NetID, header, codec (used by all three)
-ads/       shared ADS types, payloads, error codes, router connection
-router/    route table, port table, forwarding
-client/    client API
-server/    server API
+ams/        NetID, address, header, codec (used by all three)
+ads/        shared ADS types, payloads, error codes
+router/     route table, port allocation, forwarding, UDP discovery, route services
+client/     client API: requests, notifications, symbol access
+server/     server API: request handlers, notifications, symbol server
+sum/        sum-command payloads shared by client and server
+symbol/     symbol records and upload encoding shared by client and server
+allocator/  recycling arena for packet buffers
+logger/     structured logging setup
 ```
 
-`router_specs.md` section 5 lists the router's further packages.
+`compatibility/`, `integration/` and `benchmark/` hold the cross-stack and performance test suites; see the repository root README.
 
-## Build order
+## Status and open points
 
-1. Router M1: codec, `settings.json`, routes to PLCs.
-2. Client C1 to C3, using direct mode.
-3. Capture the port registration traffic (`router_specs.md` section 3.6).
-4. Router M2 and M3: local programs, incoming peers, gateway forwarding.
-5. Server S1 and S2, and client C4 (router mode).
-6. Secure ADS.
-
-## Open points
-
-- **Port registration** is not defined in Beckhoff/ADS. It has to be captured from Beckhoff's .NET router before local programs can register.
-- Which Beckhoff clients and servers must work, and in which versions?
-- How much traffic is expected?
-- Is a PLC or TwinCAT VM available for testing?
-- Should the server expose raw index group and offset, or named variables?
-- Is symbol access needed in the first client release?
+- The router, client and server are implemented and interop-tested against Beckhoff's .NET `TwinCAT.Ads` stack (`compatibility/`, `integration/`).
+- Local port registration is verified behavior, not a capture task: `router_specs.md` section 3.6.
+- Secure ADS (TCP 8016) is specified (`router_specs.md` section 3.8) but **not implemented**; remote links are plain AMS/TCP.
+- Open: which Beckhoff clients and servers (and versions) matter, expected load, and whether a PLC or TwinCAT VM is available for testing. Tracked in the repository's `Roadmap.md`.
 
 ## Sources
 
-The specs are based on the AdsLib C++ files and [Beckhoff/ADS](https://github.com/Beckhoff/ADS). The `settings.json` format follows Beckhoff's [.NET TCP router](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter).
+The specs are based on the AdsLib C++ files and [Beckhoff/ADS](https://github.com/Beckhoff/ADS). The `settings.json` format follows Beckhoff's [.NET TCP router](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter). Cross-stack observations are labeled `[Live]`, `[Observed]` or `[Bench]` in `undocumented_specs.md`; its References section links the Beckhoff documentation and the repository artifacts behind each claim.

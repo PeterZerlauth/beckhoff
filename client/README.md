@@ -165,7 +165,9 @@ c.DeleteDeviceNotification(handle) // unsubscribe
 Like the official client, the handler only fires on actual changes — the
 subscription collapses duplicate pushes. The server triggers the pushes via
 `SetState`/`SetDeviceState` or a `WriteControl` request. Wire format:
-[specifications/README.md](../specifications/README.md) §5.
+[specifications/router_specs.md](../specifications/router_specs.md) §3.4;
+the device-state notification target in
+[specifications/undocumented_specs.md](../specifications/undocumented_specs.md) §5.2.
 
 ## Reconnection (Resurrect)
 
@@ -366,7 +368,7 @@ When the server rejects the sum command, the client falls back to individual
 reads/writes automatically; per-entry failures are reported in the result
 instead of as an error. Batches larger than one ADS packet travel as several
 sum requests. Wire format and server side:
-[specifications/README.md](../specifications/README.md) §6.
+[specifications/undocumented_specs.md](../specifications/undocumented_specs.md) §6.8.
 
 The batch path is gated by the client's access capabilities (the official
 `AccessCapabilities` enum): `SetAccessCapabilities` turns the

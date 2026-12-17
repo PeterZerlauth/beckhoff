@@ -22,13 +22,27 @@ type routeKey struct {
 	port  uint16
 }
 
+// RouteEntry is one registered local route: the connection serving it plus
+// its registration metadata. Per-route state that must outlive a single
+// lookup belongs here rather than on Client or in the map key.
+type RouteEntry struct {
+	client *Client
+
+	// registeredAt is when the route was registered.
+	registeredAt time.Time
+
+	// requestedPort is the port the client asked for; AmsPortUnfixed (0)
+	// means the router assigned the dynamic port recorded in the map key.
+	requestedPort uint16
+}
+
 type Router struct {
 	mu sync.RWMutex
 
 	localNetId ams.NetId
 
-	routes  map[routeKey]*Client  // local devices, by NetId + port // refactor to *RouteEntry
-	remotes map[ams.NetId]*Client // remote routers, by NetId only
+	routes  map[routeKey]*RouteEntry // local devices, by NetId + port
+	remotes map[ams.NetId]*Client    // remote routers, by NetId only
 	clients map[*Client]struct{}
 
 	// remoteCfg maps the NetIds of configured TCP_IP remote connections;
@@ -79,7 +93,7 @@ type Router struct {
 
 func NewRouter() *Router {
 	return &Router{
-		routes:      make(map[routeKey]*Client),
+		routes:      make(map[routeKey]*RouteEntry),
 		remotes:     make(map[ams.NetId]*Client),
 		clients:     make(map[*Client]struct{}),
 		remoteCfg:   make(map[ams.NetId]RemoteConnection),
@@ -277,6 +291,7 @@ func (r *Router) Register(id ams.NetId, port uint16, c *Client) (uint16, error) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	requested := port
 	if port == ams.AmsPortUnfixed {
 		assigned, ok := r.assignPortLocked()
 		if !ok {
@@ -287,13 +302,17 @@ func (r *Router) Register(id ams.NetId, port uint16, c *Client) (uint16, error) 
 	}
 
 	key := routeKey{netId: id, port: port}
-	if existing, ok := r.routes[key]; ok && existing != c {
+	if existing, ok := r.routes[key]; ok && existing.client != c {
 		r.log.Warn("Route already in use, replacing",
 			"netid", id,
 			"port", port,
 		)
 	}
-	r.routes[key] = c
+	r.routes[key] = &RouteEntry{
+		client:        c,
+		registeredAt:  time.Now(),
+		requestedPort: requested,
+	}
 
 	r.log.Info("Route registered",
 		"local", r.localNetId,
@@ -320,7 +339,7 @@ func (r *Router) Unregister(id ams.NetId, port uint16, c *Client) {
 	defer r.mu.Unlock()
 
 	key := routeKey{netId: id, port: port}
-	if existing, ok := r.routes[key]; ok && existing == c {
+	if existing, ok := r.routes[key]; ok && existing.client == c {
 		delete(r.routes, key)
 	}
 }
@@ -331,8 +350,8 @@ func (r *Router) RemoveClient(c *Client) {
 
 	delete(r.clients, c)
 
-	for key, client := range r.routes {
-		if client == c {
+	for key, entry := range r.routes {
+		if entry.client == c {
 			delete(r.routes, key)
 		}
 	}
@@ -352,9 +371,12 @@ func (r *Router) Forward(dest ams.NetId, destPort uint16, data []byte) error {
 	default:
 	}
 
+	var client *Client
 	r.mu.RLock()
-	client, ok := r.routes[routeKey{netId: dest, port: destPort}]
-	if !ok {
+	entry, ok := r.routes[routeKey{netId: dest, port: destPort}]
+	if ok {
+		client = entry.client
+	} else {
 		// No local device: fall back to a remote router registered for the
 		// NetId, which routes the port onward.
 		client, ok = r.remotes[dest]
@@ -499,7 +521,7 @@ func (r *Router) connectRemote(rc RemoteConnection, stop <-chan struct{}) {
 // dialRemote performs one outbound dial of a remote route: connect and
 // adopt the connection (first one wins). The peer adopts the inbound link
 // by source IP — the model the official stack uses — when it carries AMS
-// traffic (specs/README.md §3.4).
+// traffic (specifications/undocumented_specs.md §3).
 func (r *Router) dialRemote(rc RemoteConnection, netid ams.NetId) error {
 	addr := remoteRouterAddress(rc)
 

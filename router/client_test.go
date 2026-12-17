@@ -48,7 +48,7 @@ func FuzzReadPacket(f *testing.F) {
 			t.Fatalf("command = 0x%04X, want 0x%04X", command, want)
 		}
 		// The buffer must be recyclable without panicking.
-		allocator.PutBuffer(frame)
+		allocator.Default.Free(frame)
 	})
 }
 
@@ -150,7 +150,7 @@ func TestHandleRegisterErrorPaths(t *testing.T) {
 		// Exhaust the dynamic port range so an unfixed registration fails.
 		r.mu.Lock()
 		for p := ams.AmsPortClientFirst; p <= ams.AmsPortClientLast; p++ {
-			r.routes[routeKey{netId: r.localNetId, port: p}] = nil
+			r.routes[routeKey{netId: r.localNetId, port: p}] = &RouteEntry{}
 		}
 		r.mu.Unlock()
 

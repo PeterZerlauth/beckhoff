@@ -515,7 +515,7 @@ func startNotifSymbolicServer(t *testing.T, fr *fakeRouter) *server.SymbolicServ
 func symbolHandle(t *testing.T, ss *server.SymbolicServer, name string) uint32 {
 	t.Helper()
 	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
-		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq(name))))
+		rwPayload(uint32(ads.IndexGroupSymbolHandleByName), 0, 4, symReq(name))))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("HNDBYNAME(%s) result = 0x%04X, want NoError", name, uint32(code))
 	}
@@ -539,7 +539,7 @@ func TestNotificationBySymbolHandle(t *testing.T) {
 	symHandle := symbolHandle(t, ss, "MAIN.nValue")
 
 	// Register an on-change notification on the symbol handle.
-	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+	_, body := handleSym(t, ss, notifReq(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, 2,
 		ads.AdsTransServerOnCha, 0, 0))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("notification result = 0x%04X, want NoError", uint32(code))
@@ -554,7 +554,7 @@ func TestNotificationBySymbolHandle(t *testing.T) {
 
 	// A write through the symbol handle pushes the new sample.
 	handleSym(t, ss, buildReq(ads.CmdWrite, 2,
-		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x39, 0x00})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, []byte{0x39, 0x00})))
 	hdr, payload := parsePushedFrame(t, fr.nextFrame(t))
 	if hdr.CommandID != ads.CmdNotification {
 		t.Errorf("CommandID = 0x%04X, want 0x%04X", hdr.CommandID, ads.CmdNotification)
@@ -572,13 +572,13 @@ func TestNotificationBySymbolHandle(t *testing.T) {
 
 	// Writing the same value again must not push (on-change semantics).
 	handleSym(t, ss, buildReq(ads.CmdWrite, 3,
-		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x39, 0x00})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, []byte{0x39, 0x00})))
 	fr.expectNoFrame(t, 200*time.Millisecond)
 
 	// Releasing the symbol handle tears the notification down: the
 	// notification handle no longer resolves, and a raw write pushes nothing.
 	handleSym(t, ss, buildReq(ads.CmdWrite, 4,
-		wPayload(ads.IgrpSymReleaseHandle, 0, le32(symHandle))))
+		wPayload(uint32(ads.IndexGroupSymbolReleaseHandle), 0, le32(symHandle))))
 	_, delBody := handle(t, ss.Server, buildReq(ads.CmdDeleteNotification, 5, le32(notifHandle)))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(delBody[0:4])); code != ads.DeviceNotifyHandleInvalid {
 		t.Errorf("delete after release = 0x%04X, want DeviceNotifyHandleInvalid", uint32(code))
@@ -594,7 +594,7 @@ func TestNotificationBySymbolHandleUnknownHandle(t *testing.T) {
 	fr := newFakeRouter(t)
 	ss := startNotifSymbolicServer(t, fr)
 
-	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, 999999, 2,
+	_, body := handleSym(t, ss, notifReq(uint32(ads.IndexGroupSymbolValueByHandle), 999999, 2,
 		ads.AdsTransServerOnCha, 0, 0))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceSymbolNotFound {
 		t.Errorf("result = 0x%04X, want DeviceSymbolNotFound", uint32(code))
@@ -609,7 +609,7 @@ func TestNotificationBySymbolHandleRemovedSymbol(t *testing.T) {
 	ss := startNotifSymbolicServer(t, fr)
 
 	symHandle := symbolHandle(t, ss, "MAIN.nValue")
-	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+	_, body := handleSym(t, ss, notifReq(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, 2,
 		ads.AdsTransServerOnCha, 0, 0))
 	notifHandle := binary.LittleEndian.Uint32(body[4:8])
 
@@ -688,7 +688,7 @@ func TestNotificationBySymbolHandleSymbolCallbacksOnly(t *testing.T) {
 	})
 
 	symHandle := symbolHandle(t, ss, "MAIN.nValue")
-	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+	_, body := handleSym(t, ss, notifReq(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, 2,
 		ads.AdsTransServerOnCha, 0, 0))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("notification result = 0x%04X, want NoError", uint32(code))
@@ -706,12 +706,12 @@ func TestNotificationBySymbolHandleSymbolCallbacksOnly(t *testing.T) {
 	// the baseline was read through the symbol callback (a failed baseline
 	// would push on this first write instead).
 	handleSym(t, ss, buildReq(ads.CmdWrite, 2,
-		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x00, 0x00})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, []byte{0x00, 0x00})))
 	fr.expectNoFrame(t, 200*time.Millisecond)
 
 	// A changed value pushes, read back through OnReadSymbol.
 	handleSym(t, ss, buildReq(ads.CmdWrite, 3,
-		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x42, 0x00})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, []byte{0x42, 0x00})))
 	_, payload := parsePushedFrame(t, fr.nextFrame(t))
 	samples, err := ads.ParseNotificationStream(payload)
 	if err != nil {
@@ -726,7 +726,7 @@ func TestNotificationBySymbolHandleSymbolCallbacksOnly(t *testing.T) {
 
 	// On-change semantics hold for the symbol-callback path too.
 	handleSym(t, ss, buildReq(ads.CmdWrite, 4,
-		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x42, 0x00})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, []byte{0x42, 0x00})))
 	fr.expectNoFrame(t, 200*time.Millisecond)
 }
 
@@ -776,7 +776,7 @@ func TestNotificationBySymbolHandleCallbackPreference(t *testing.T) {
 
 	// Symbol-handle registration on MAIN.nValue at (1,7).
 	symHandle := symbolHandle(t, ss, "MAIN.nValue")
-	_, body := handleSym(t, ss, notifReq(ads.IgrpSymValueByHandle, symHandle, 2,
+	_, body := handleSym(t, ss, notifReq(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, 2,
 		ads.AdsTransServerOnCha, 0, 0))
 	symNotifHandle := binary.LittleEndian.Uint32(body[4:8])
 
@@ -790,7 +790,7 @@ func TestNotificationBySymbolHandleCallbackPreference(t *testing.T) {
 	// A write through the symbol handle pushes the symbol-callback value
 	// (v+1000), not the raw one.
 	handleSym(t, ss, buildReq(ads.CmdWrite, 2,
-		wPayload(ads.IgrpSymValueByHandle, symHandle, []byte{0x05, 0x00})))
+		wPayload(uint32(ads.IndexGroupSymbolValueByHandle), symHandle, []byte{0x05, 0x00})))
 	_, payload := parsePushedFrame(t, fr.nextFrame(t))
 	samples, err := ads.ParseNotificationStream(payload)
 	if err != nil {
@@ -828,7 +828,7 @@ func TestSymbolVersionWatch(t *testing.T) {
 	ss := startNotifSymbolicServer(t, fr) // adds MAIN.nValue → version 1
 
 	// Register the official-style watch: on-change on (0xF008, 0), length 1.
-	_, body := handleSym(t, ss, notifReq(ads.IgrpSymVersion, 0, 1,
+	_, body := handleSym(t, ss, notifReq(uint32(ads.IndexGroupSymbolVersion), 0, 1,
 		ads.AdsTransServerOnCha, 0, 0))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("notification result = 0x%04X, want NoError", uint32(code))
@@ -887,7 +887,7 @@ func TestSymbolVersionWatch(t *testing.T) {
 
 	// A second watcher registered now baselines at the current version: no
 	// immediate push.
-	_, body = handleSym(t, ss, notifReq(ads.IgrpSymVersion, 0, 1,
+	_, body = handleSym(t, ss, notifReq(uint32(ads.IndexGroupSymbolVersion), 0, 1,
 		ads.AdsTransServerOnCha, 0, 0))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("second notification result = 0x%04X, want NoError", uint32(code))
@@ -898,7 +898,7 @@ func TestSymbolVersionWatch(t *testing.T) {
 	// response carries [Result][Length][Data], so the version byte is at
 	// body[8].
 	_, body = handleSym(t, ss, buildReq(ads.CmdRead, 2,
-		rPayload(ads.IgrpSymVersion, 0, 1)))
+		rPayload(uint32(ads.IndexGroupSymbolVersion), 0, 1)))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("read result = 0x%04X, want NoError", uint32(code))
 	}
@@ -909,7 +909,7 @@ func TestSymbolVersionWatch(t *testing.T) {
 	// Read/Write serves the version byte too, but the group is read-only:
 	// write data is rejected.
 	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 3,
-		rwPayload(ads.IgrpSymVersion, 0, 1, nil)))
+		rwPayload(uint32(ads.IndexGroupSymbolVersion), 0, 1, nil)))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.NoError {
 		t.Fatalf("read/write result = 0x%04X, want NoError", uint32(code))
 	}
@@ -917,7 +917,7 @@ func TestSymbolVersionWatch(t *testing.T) {
 		t.Errorf("read/write version = %d, want 4", got)
 	}
 	_, body = handleSym(t, ss, buildReq(ads.CmdReadWrite, 4,
-		rwPayload(ads.IgrpSymVersion, 0, 1, []byte{0xFF})))
+		rwPayload(uint32(ads.IndexGroupSymbolVersion), 0, 1, []byte{0xFF})))
 	if code := ads.ErrorCode(binary.LittleEndian.Uint32(body[0:4])); code != ads.DeviceInvalidSize {
 		t.Errorf("write to version group = 0x%04X, want DeviceInvalidSize", uint32(code))
 	}

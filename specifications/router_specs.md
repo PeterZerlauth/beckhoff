@@ -30,14 +30,16 @@ A standalone router also has to [D]:
 | `NotificationDispatcher.cpp` | Notification parsing | not ported (client side) |
 | `AdsLib.cpp` | Client API | not ported (appendix A) |
 
-## 2. Scope
+## 2. Scope and implementation status
 
-- **M1:** codec, `settings.json`, outgoing routes.
-- **M2:** after the capture in 3.6: local server on 48898, port registration for Beckhoff clients and servers, local forwarding.
-- **M3:** incoming peers, gateway forwarding, UDP service, saving runtime route changes.
-- **M4:** Secure ADS on 8016.
+The milestone split below was the original build plan. Everything except M4 is implemented and interop-tested (`compatibility/`, `integration/`); this spec documents the implemented stack.
 
-Not in scope: a Go client API, hosting a PLC or system service, EtherCAT AoE, symbol caching, TPM or PKCS#11 keys.
+- **M1:** codec, `settings.json`, outgoing routes. — Done.
+- **M2:** local server on 48898, port registration for Beckhoff clients and servers, local forwarding. — Done; the port-registration exchange is verified (3.6), no capture task remains.
+- **M3:** incoming peers, gateway forwarding, UDP service, saving runtime route changes. — Done.
+- **M4:** Secure ADS on 8016. — Not implemented; remote links are plain AMS/TCP. Section 3.8 stands as the target design.
+
+Not in scope: hosting a PLC or system service, EtherCAT AoE, symbol caching, TPM or PKCS#11 keys. The Go client API **is** part of this project; see `client_specs.md`.
 
 ## 3. Wire protocol
 
@@ -109,40 +111,47 @@ stamps   u32
 
 Validate every length before reading. On a malformed frame, drop that frame only. An unknown handle skips `size` bytes. A size that differs from the registered one drops the frame.
 
-### 3.6 Local router protocol: to be captured
+### 3.6 Local router protocol [Live]
 
-Local programs built on Beckhoff's clients and servers need to register a port with the router. **Beckhoff/ADS does not define this exchange:** AdsLib has its router inside the process, sends 0 in the first two bytes of the AMS/TCP header, and has no port registration.
+Local programs register a port with the router over router-control messages that reuse the first two bytes of the AMS/TCP header. **Beckhoff/ADS does not publish this exchange** (AdsLib keeps its router in-process and has no port registration); the layouts below are the implemented and interop-verified behavior of this stack, confirmed against Beckhoff's .NET `TwinCAT.Ads` clients and servers.
 
-The router needs these operations. Their command values and payloads are **unknown in this spec**:
+| Command | Direction | Body |
+|---|---|---|
+| `0x1000` PortConnect | client → router | requested port u16; `0` (UNFIXEDPORT) asks for a free dynamic port |
+| `0x1000` PortConnect response | router → client | assigned NetId (6 bytes) + assigned port u16 |
+| `0x0001` PortClose | client → router | NetId (6) + port u16; releases the port, then the connection closes |
+| `0x1002` GetLocalId | client → router | empty; the router answers with its local NetId |
+| `0x1002` GetLocalId response | router → client | local NetId, declared length **6** — the tested official client rejects the reply unless the length is 6 |
+| `0x1003` GetRuntimeType | client → router | recognized value, not implemented by this router |
 
-| Operation | Needed for |
-|---|---|
-| Port connect | assign a free or requested port, return the local NetID |
-| Port close | release the port |
-| Get local NetID | clients that ask before connecting |
-| Router state notification | tell clients and servers that the router starts or stops |
+The router registers the route **before** answering PortConnect, so the reply carries the assigned (possibly dynamic) port. Dynamic ports come from 32768–65534 (`ams.AmsPortClientFirst` / `AmsPortClientLast`); see 4.3 for the allocation and duplicate rules.
 
-Capture task, required before M2:
+An AMS data frame (`0x0000`) arriving as the first frame on a connection identifies a remote router link: the router adopts it by source IP when that IP matches a configured `RemoteConnection` and no route for the NetID exists yet (4.2). Unsupported control commands are logged and ignored; the tested official managed router instead closes the connection on some unsupported values (`undocumented_specs.md`).
 
-1. Run Beckhoff's .NET TCP router [B].
-2. Connect a `TwinCAT.Ads` client and server to it over loopback.
-3. Record the traffic for start, port registration, a request, shutdown and a router restart.
-4. Write the observed bytes into this section and turn them into golden tests.
+`0x1001` (router state notification) is observed in the official managed router but not implemented here; see `undocumented_specs.md`.
 
-### 3.7 UDP service, port 48899 [U]
+### 3.7 UDP service, port 48899 [U/Live]
+
+Beckhoff documents UDP 48899 for ADS broadcast discovery. This router implements discovery and route management on that port; the datagram layout below is interoperability-verified, not published:
 
 ```
-cookie    u32 = 0x71146603
-invokeId  u32
-serviceId u32        1 = server info, 6 = add route; response sets 0x80000000
+cookie    u32    0x71146603 (the codec also accepts 0xDE40F297)
+invokeId  u32    echoed in the response
+serviceId u32    low 31 bits; the response flag is bit 31
 source    AmsAddr
 tagCount  u32
 tags      { id u16, length u16, value }
 ```
 
-Tag IDs: 1 status (u32, in responses), 2 password, 5 computer name or address, 7 NetID, 12 route name, 13 username, 18 TLS fingerprint. Strings are NUL-terminated.
+Services: `1` ServerInfo, `6` AddRoute, `7` DeleteRoute, `8` ReadRoutes.
 
-Add route sends the password **in clear text**. Use it only on a trusted network, and never log it.
+Tags: `1` Result (u32, in responses), `5` ComputerName, `6` Description, `7` NetID (6 bytes), `8` IPAddress, `9` Temporary, `12` RouteName, `20` FQDN. Strings are UTF-8 with a trailing NUL counted in the declared length.
+
+AddRoute adds a remote route: NetID tag 7 identifies the peer, IPAddress tag 8 carries its address, RouteName tag 12 is its label (defaults to the NetID string). The router starts the outbound link and persists the route to `settings.json`. DeleteRoute removes a route by NetID tag or by route name and closes the live link. ReadRoutes answers with one repeated NetID/IPAddress/RouteName tag triple per configured route.
+
+Result codes: `0` is OK; every non-zero code (invalid request, route exists, route not found, router stopping, internal error) is implementation-defined. The tested official managed router does not answer these services (`undocumented_specs.md`), so route management over UDP is a Go-stack extension in the native TwinCAT model, not a wire format verified against the official package.
+
+Password (tag 2), username (tag 13) and TLS fingerprint (tag 18) tags appear in observed official traffic but are **not implemented** here. If they are ever added, the clear-text-password advisory in `undocumented_specs.md` applies: never send or log credentials over plain UDP.
 
 ### 3.8 Secure ADS, TCP port 8016 [C/U]
 
@@ -184,6 +193,8 @@ Errors: 1 version, 2 hostname mismatch, 3 unknown certificate, 4 bad credentials
 - Resolve DNS and dial **outside** the table lock. Concurrent adds for one NetID wait for the first attempt [C].
 - Delete removes that NetID, and closes the connection when no NetID uses it.
 
+Implementation status: the bullets above describe the official model. This Go router keys remote routes by NetID and holds **one connection per NetID** — connection sharing, the `0x506` duplicate rule and the TLS-matching rules are official behavior that is **not implemented** here (known limitation; there is no TLS at all, see 3.8). Route adds resolve DNS and dial outside the table lock, and deletes are per-NetID, matching the list.
+
 ### 4.2 Forwarding
 
 For each frame from any link:
@@ -204,8 +215,8 @@ Additional rules:
 
 ### 4.3 Local ports
 
-- Dynamic range 30000 to 30127 (configurable size). Exhaustion returns `0x508`.
-- A requested fixed port is granted if free, else `0x506`.
+- Dynamic range **32768 to 65534** (`ams.AmsPortClientFirst` / `AmsPortClientLast`); the allocator takes the lowest free port. Exhaustion fails the PortConnect with a Go error (the connection closes), not a `0x508` response. AdsLib's in-process router uses 30000–30127 for its local endpoints; that range is not this router's behavior.
+- A requested fixed port replaces an existing route for the same (NetID, port) with a warning. The official `0x506` "port already in use" behavior is not implemented.
 - A port is released on port close or socket loss.
 - **Local ADS servers** register their fixed port this way. The router then delivers requests for that port to them and routes their responses and notifications back.
 
@@ -219,6 +230,8 @@ The router forwards notifications unchanged, but must remember handles:
 - Keep the port reserved until this cleanup ends, so a new client does not receive old notifications.
 - Also record handles that remote subscribers hold on local servers. When a remote link drops, send DeleteNotification to the server for each of them.
 
+Status: **not implemented** in the Go stack. The router forwards notification streams unchanged and does not track handles or send DeleteNotification on client disconnect. Server-side registrations live until the subscriber deletes them, the addressed symbol handle is released, or the server is stopped.
+
 ### 4.5 Connection lifecycle
 
 - On peer loss, fail every pending request at once with `0x1A` [C].
@@ -227,6 +240,8 @@ The router forwards notifications unchanged, but must remember handles:
 - Default request timeout 5 s, connect timeout 20 s [C/U].
 
 ## 5. Go design [D]
+
+> **Non-normative — deferred alternative design.** The implemented router is a single `router/` package (layout in the repository root README and `README.md`); there is no `cmd/adsrouterd`, `peer/`, `local/`, `secure/`, `udp/` or `config/` package. This section described a proposed decomposition and is kept for reference only.
 
 ```
 cmd/adsrouterd/     settings.json, signals, service, logging
@@ -347,22 +362,24 @@ One file holds the router settings **and is the store for routes**. It is the sa
 
 ## 7. Error codes [C]
 
-| Code | Meaning |
-|---|---|
-| `0x06` | target port not found |
-| `0x07` | missing route |
-| `0x19` | no memory |
-| `0x1A` | TCP send error |
-| `0x506` | port already in use |
-| `0x507` | port not registered |
-| `0x508` | no more ports |
-| `0x701` | service not supported |
-| `0x705` | invalid size |
-| `0x741` | invalid parameter |
-| `0x745` | timeout |
-| `0x748` | port not open |
-| `0x752` | notification handle not found |
-| `0x754` | invalid response |
+The full named enum lives in `ads/error.go` (`ads.ErrorCode`); the router-relevant subset:
+
+| Code | ads/error.go name | Meaning |
+|---|---|---|
+| `0x06` | TargetPortNotFound | target port not found |
+| `0x07` | TargetMachineNotFound | target machine not found (no route) |
+| `0x19` | NoMemory | no memory |
+| `0x1A` | TCPSendError | TCP send error |
+| `0x506` | PortAlreadyInUse | port already in use (official router; this router replaces instead, 4.3) |
+| `0x507` | PortNotRegistered | port not registered |
+| `0x508` | NoMoreQueues | no more ports |
+| `0x701` | DeviceServiceNotSupported | service not supported |
+| `0x705` | DeviceInvalidSize | invalid size |
+| `0x714` | DeviceNotifyHandleInvalid | notification handle not found |
+| `0x741` | ClientInvalidParameter | invalid parameter |
+| `0x745` | ClientSyncTimeOut | timeout |
+| `0x748` | ClientPortNotOpen | port not open |
+| `0x754` | ClientSyncResInvalid | invalid response (client-side; see `undocumented_specs.md`) |
 
 ## 8. C++ behavior not to copy [C]
 
@@ -386,7 +403,9 @@ These come from reading the code; none were reproduced by running it.
 - Compare behavior with Beckhoff's .NET TCP router, which offers neither port 10000 nor Secure ADS [B].
 - Native `TcAdsDll` clients are unverified. Test them before promising support.
 
-Done when: 100 concurrent requests from one test client all match correctly; killing a client removes its PLC notifications; unplugging the PLC fails pending requests immediately; no race detector findings.
+Status: golden/framing tests live in `ams/`, `router/`, `client/` and `server/`; race runs are part of the validation gate; cross-stack interop against Beckhoff's .NET `TwinCAT.Ads` harnesses is in `compatibility/`; end-to-end flows, including gateway forwarding between two remote peers, are in `integration/`; performance and the C#/Go/C++ comparison are in `benchmark/` and the root README. Remote interop with `adstool` and with a PLC or TwinCAT VM remains open.
+
+Done when: 100 concurrent requests from one test client all match correctly; unplugging the PLC fails pending requests immediately; no race detector findings. ("Killing a client removes its PLC notifications" depends on the handle tracking in 4.4, which is not implemented.)
 
 ## 10. Decisions and open points
 
@@ -398,13 +417,13 @@ Decided:
 - Gateway forwarding between remote systems is required.
 - On PLC connection loss, affected clients are disconnected.
 - Plain ADS first, Secure ADS later (it will need extra keys per route).
-- The Go client API is **not** part of this project.
+- The Go client API **is** part of this project (`client/`); it is specified in `client_specs.md`.
 
-Open: which Beckhoff clients and servers (and versions) you use, expected load, and whether a PLC or TwinCAT VM is available.
+Open: which Beckhoff clients and servers (and versions) you use, expected load, and whether a PLC or TwinCAT VM is available. Tracked in the repository's `Roadmap.md`.
 
 ## Appendix A: method names for the client library
 
-Not part of this project. The client is specified in `client_specs.md`.
+Naming reference for the implemented client (`client/`); the current API is specified in `client_specs.md`.
 
 | C++ | Go method |
 |---|---|

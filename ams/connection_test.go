@@ -130,7 +130,7 @@ func FuzzReadPacket(f *testing.F) {
 			t.Fatalf("command = 0x%04X, want 0x%04X", command, want)
 		}
 		// The buffer must be recyclable without panicking.
-		allocator.PutBuffer(buf)
+		allocator.Default.Free(buf)
 	})
 }
 

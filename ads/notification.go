@@ -19,7 +19,7 @@ type NotificationSample struct {
 }
 
 // BuildNotificationStream packs samples into the official command 0x0008
-// push format (the wire layout is documented in specs/README.md §4). All
+// push format (the wire layout is documented in specifications/router_specs.md §3.5). All
 // samples share the single stamp; this stack pushes one sample per event.
 func BuildNotificationStream(timestamp uint64, samples ...NotificationSample) []byte {
 	size := 8 + 12 // stream header + one stamp header

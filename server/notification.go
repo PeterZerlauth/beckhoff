@@ -3,15 +3,11 @@ package server
 import (
 	"bytes"
 	"encoding/binary"
-	"log/slog"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
 	"github.com/PeterZerlauth/beckhoff/allocator"
 	"github.com/PeterZerlauth/beckhoff/ams"
-	"github.com/PeterZerlauth/beckhoff/logger"
 )
 
 // handleDeleteDeviceNotification implements ADS Delete Device Notification
@@ -91,17 +87,17 @@ func (s *Server) checkNotifications(group, offset uint32) {
 			continue
 		}
 		if n.hasBaseline && bytes.Equal(n.baseline, buf) {
-			allocator.PutBuffer(buf) // unchanged: recycle the sample right away
+			allocator.Default.Free(buf) // unchanged: recycle the sample right away
 			continue
 		}
 
 		// Changed: the push gets its own copy, so a later change can recycle
 		// the baseline while this push is in flight. Under this lock only
 		// the baseline slot still references the old baseline.
-		push := allocator.GetBuffer(len(buf))
+		push := allocator.Default.Allocate(len(buf))
 		copy(push, buf)
 		if n.baseline != nil {
-			allocator.PutBuffer(n.baseline)
+			allocator.Default.Free(n.baseline)
 		}
 		n.baseline = buf
 		n.hasBaseline = true
@@ -111,7 +107,7 @@ func (s *Server) checkNotifications(group, offset uint32) {
 
 	for _, p := range toPush {
 		s.pushNotification(p.n, p.data)
-		allocator.PutBuffer(p.data)
+		allocator.Default.Free(p.data)
 	}
 }
 
@@ -133,7 +129,7 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 				}
 				s.pushNotification(n, buf)
 				// No baseline: the push copied the sample; recycle.
-				allocator.PutBuffer(buf)
+				allocator.Default.Free(buf)
 			}
 		}
 	}()
@@ -179,4 +175,3 @@ type deviceNotification struct {
 	done    chan struct{}
 	ticker  *time.Ticker
 }
-

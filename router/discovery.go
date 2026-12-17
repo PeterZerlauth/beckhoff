@@ -10,7 +10,7 @@ import (
 
 // Result codes for route-management responses. The discovery protocol
 // carries a 32-bit Result tag; the official managed router does not answer
-// these services (specifications/README.md §3.5), so every code except
+// these services (specifications/undocumented_specs.md §2.1), so every code except
 // resultOK is implementation-defined for this router.
 const (
 	resultOK int32 = iota

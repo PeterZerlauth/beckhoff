@@ -107,9 +107,9 @@ func startBenchResponder(b *testing.B, peer net.Conn) {
 
 			case ads.CmdReadWrite:
 				switch group {
-				case ads.IgrpSymHandleByName:
+				case uint32(ads.IndexGroupSymbolHandleByName):
 					writeBenchResponse(b, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(1)))
-				case ads.IgrpSymInfoByNameEx:
+				case uint32(ads.IndexGroupSymbolInfoByNameEx):
 					entry := symbolEntry("BENCH.symbol", "INT", "", 1, 2, 2, ads.DtInt16, 0)
 					writeBenchResponse(b, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, len(entry)+8), readBody(0, entry))
 				default:
@@ -367,10 +367,10 @@ func BenchmarkClientUploadDataTypes(b *testing.B) {
 				continue
 			}
 			switch binary.LittleEndian.Uint32(req[0:4]) {
-			case ads.IgrpSymUploadInfo2:
+			case uint32(ads.IndexGroupSymbolUploadInfo2):
 				writeBenchResponse(b, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(info)),
 					readBody(0, info))
-			case ads.IgrpSymDtUpload:
+			case uint32(ads.IndexGroupSymbolDataTypeUpload):
 				writeBenchResponse(b, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+len(blob)),
 					readBody(0, blob))
 			}

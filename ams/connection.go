@@ -12,7 +12,7 @@ import (
 )
 
 // Handler processes one AMS packet. The connection owns both buffers: it
-// recycles req and the returned response with allocator.PutBuffer after the
+// recycles req and the returned response with allocator.Default.Free after the
 // call, so implementations must not retain either buffer.
 type Handler interface {
 	HandlePacket(req []byte) ([]byte, error)
@@ -178,7 +178,7 @@ func (c *Connection) loop() {
 			select {
 			case c.jobs <- p:
 			case <-c.stop:
-				allocator.PutBuffer(p)
+				allocator.Default.Free(p)
 				return
 			}
 			continue
@@ -189,7 +189,7 @@ func (c *Connection) loop() {
 		if command == AmsTcpCmdRouterNote && c.noteHandler != nil {
 			c.noteHandler(p)
 		}
-		allocator.PutBuffer(p)
+		allocator.Default.Free(p)
 	}
 }
 
@@ -220,17 +220,17 @@ func (c *Connection) worker() {
 			// The response came from the pool: recycle it once sent or
 			// dropped.
 			if resp != nil {
-				allocator.PutBuffer(resp)
+				allocator.Default.Free(resp)
 			}
 
-			allocator.PutBuffer(p)
+			allocator.Default.Free(p)
 		}
 	}
 }
 
 // readPacket reads one AMS/TCP frame into a pooled buffer and returns the
 // frame's command word plus the body. The caller owns buf and recycles it
-// with allocator.PutBuffer.
+// with allocator.Default.Free.
 func (c *Connection) readPacket() (command uint16, buf []byte, err error) {
 	var tcp [TcpHeaderSize]byte
 
@@ -249,12 +249,12 @@ func (c *Connection) readPacket() (command uint16, buf []byte, err error) {
 		return command, nil, fmt.Errorf("zero-length packet")
 	}
 
-	// Pooled buffer; the worker recycles it with allocator.PutBuffer.
-	buf = allocator.GetBuffer(int(length))
+	// Pooled buffer; the worker recycles it with allocator.Default.Free.
+	buf = allocator.Default.Allocate(int(length))
 
 	_, err = io.ReadFull(c.conn, buf)
 	if err != nil {
-		allocator.PutBuffer(buf)
+		allocator.Default.Free(buf)
 		return command, nil, err
 	}
 

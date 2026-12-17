@@ -160,19 +160,19 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 	case ads.CmdRead:
 		if len(req) >= 12 {
 			switch binary.LittleEndian.Uint32(req[0:4]) {
-			case ads.IgrpSymValueByHandle:
+			case uint32(ads.IndexGroupSymbolValueByHandle):
 				// ADSIGRP_SYM_VALBYHND: indexOffset = handle, length = size.
 				return ss.handleSymbolValueByRead(header,
 					binary.LittleEndian.Uint32(req[4:8]),
 					binary.LittleEndian.Uint32(req[8:12])), true
-			case ads.IgrpSymUploadInfo:
+			case uint32(ads.IndexGroupSymbolUploadInfo):
 				// ADSIGRP_SYM_UPLOADINFO: symbol-table summary.
 				return ss.handleSymbolUploadInfo(header), true
-			case ads.IgrpSymUploadInfo2:
+			case uint32(ads.IndexGroupSymbolUploadInfo2):
 				// ADSIGRP_SYM_UPLOADINFO2: the version-3 symbol/data
 				// type upload summary.
 				return ss.handleSymbolUploadInfo2(header), true
-			case ads.IgrpSymDtUpload:
+			case uint32(ads.IndexGroupSymbolDataTypeUpload):
 				// ADSIGRP_SYM_DT_UPLOAD: the data type blob;
 				// indexOffset is a byte offset into it, and the
 				// 0x80000000 bit switches to entry resume (the
@@ -180,13 +180,13 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 				return ss.handleSymbolDataTypeUpload(header,
 					binary.LittleEndian.Uint32(req[4:8]),
 					binary.LittleEndian.Uint32(req[8:12])), true
-			case ads.IgrpSymUpload:
+			case uint32(ads.IndexGroupSymbolUpload):
 				// ADSIGRP_SYM_UPLOAD: symbol-table blob; indexOffset is a
 				// byte offset into it, so clients may read in chunks.
 				return ss.handleSymbolUpload(header,
 					binary.LittleEndian.Uint32(req[4:8]),
 					binary.LittleEndian.Uint32(req[8:12])), true
-			case ads.IgrpSymVersion:
+			case uint32(ads.IndexGroupSymbolVersion):
 				// ADSIGRP_SYM_VERSION: the symbol-version counter (1 byte).
 				return ss.handleSymbolVersion(header,
 					binary.LittleEndian.Uint32(req[8:12])), true
@@ -199,15 +199,15 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 			length := binary.LittleEndian.Uint32(req[8:12])
 			if uint64(length) <= uint64(len(req)-12) {
 				switch group {
-				case ads.IgrpSymReleaseHandle:
+				case uint32(ads.IndexGroupSymbolReleaseHandle):
 					// ADSIGRP_SYM_RELEASEHND: write data = handle.
 					return ss.handleSymbolRelease(header, req[12:12+length]), true
-				case ads.IgrpSymValueByHandle:
+				case uint32(ads.IndexGroupSymbolValueByHandle):
 					// ADSIGRP_SYM_VALBYHND: indexOffset = handle.
 					return ss.handleSymbolValueByWrite(header,
 						binary.LittleEndian.Uint32(req[4:8]),
 						req[12:12+length]), true
-				case ads.IgrpSymDownload:
+				case uint32(ads.IndexGroupSymbolDownload):
 					// ADSIGRP_SYM_DOWNLOAD: write data = symbol-table
 					// payload (see handleSymbolDownload).
 					return ss.handleSymbolDownload(header, req[12:12+length], false), true
@@ -222,13 +222,13 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 			if uint64(writeLen) <= uint64(len(req)-16) {
 				writeData := req[16 : 16+writeLen]
 				switch group {
-				case ads.IgrpSymHandleByName:
+				case uint32(ads.IndexGroupSymbolHandleByName):
 					// ADSIGRP_SYM_HNDBYNAME: write data = NUL-terminated name.
 					return ss.handleSymbolHandleByName(header, writeData), true
-				case ads.IgrpSymInfoByNameEx:
+				case uint32(ads.IndexGroupSymbolInfoByNameEx):
 					// ADSIGRP_SYM_INFOBYNAMEEX: write data = name.
 					return ss.handleSymbolInfoByNameEx(header, writeData), true
-				case ads.IgrpSymValueByHandle:
+				case uint32(ads.IndexGroupSymbolValueByHandle):
 					// ADSIGRP_SYM_VALBYHND via Read/Write (indexOffset =
 					// handle, req[8:12] = read length): the command the C#
 					// ReadWrite and PLC method calls send.
@@ -236,7 +236,7 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 						binary.LittleEndian.Uint32(req[4:8]),
 						binary.LittleEndian.Uint32(req[8:12]),
 						writeData), true
-				case ads.IgrpSymVersion:
+				case uint32(ads.IndexGroupSymbolVersion):
 					// ADSIGRP_SYM_VERSION via Read/Write: read-only group,
 					// any write data is rejected.
 					if writeLen > 0 {
@@ -244,7 +244,7 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 					}
 					return ss.handleSymbolVersion(header,
 						binary.LittleEndian.Uint32(req[8:12])), true
-				case ads.IgrpSymDownload:
+				case uint32(ads.IndexGroupSymbolDownload):
 					// ADSIGRP_SYM_DOWNLOAD via Read/Write: the write data
 					// carries the payload; the read response is empty.
 					return ss.handleSymbolDownload(header, writeData, true), true
@@ -272,7 +272,7 @@ func (ss *SymbolicServer) handleSymbolCommand(header *ams.Header, req []byte) ([
 		// AddDeviceNotification on ADSIGRP_SYM_VALBYHND: the official
 		// client subscribes to a symbol path via a variable handle; translate
 		// the handle to the symbol's raw address.
-		if len(req) >= 24 && binary.LittleEndian.Uint32(req[0:4]) == ads.IgrpSymValueByHandle {
+		if len(req) >= 24 && binary.LittleEndian.Uint32(req[0:4]) == uint32(ads.IndexGroupSymbolValueByHandle) {
 			return ss.handleNotificationBySymbolHandle(header, req), true
 		}
 	}
@@ -635,7 +635,7 @@ func (ss *SymbolicServer) handleSymbolRelease(header *ams.Header, data []byte) [
 }
 
 // handleNotificationBySymbolHandle serves AddDeviceNotification on
-// ADSIGRP_SYM_VALBYHND (specs/README.md §4): it registers on the symbol's
+// ADSIGRP_SYM_VALBYHND (specifications/undocumented_specs.md §5.2): it registers on the symbol's
 // raw address and remembers the mapping so releasing the handle tears the
 // notification down, like the official servers.
 func (ss *SymbolicServer) handleNotificationBySymbolHandle(header *ams.Header, req []byte) []byte {
@@ -688,7 +688,7 @@ func (ss *SymbolicServer) deleteHandleNotifications(symHandle uint32) {
 // reach. Official clients register an on-change watch on this group at
 // connect.
 func (ss *SymbolicServer) handleSymbolVersionRead(group, offset uint32, buf []byte) (ads.ErrorCode, bool) {
-	if group != ads.IgrpSymVersion || offset != 0 || len(buf) == 0 {
+	if group != uint32(ads.IndexGroupSymbolVersion) || offset != 0 || len(buf) == 0 {
 		return 0, false
 	}
 	buf[0] = byte(ss.symVersion.Load())
@@ -715,7 +715,7 @@ func (ss *SymbolicServer) handleSymbolVersion(header *ams.Header, length uint32)
 // counter is atomic, so it cannot deadlock against a concurrent table change.
 func (ss *SymbolicServer) bumpSymbolVersion() {
 	ss.symVersion.Add(1)
-	ss.Server.checkNotifications(ads.IgrpSymVersion, 0)
+	ss.Server.checkNotifications(uint32(ads.IndexGroupSymbolVersion), 0)
 }
 
 /* ===================== SYMBOL TABLE ===================== */

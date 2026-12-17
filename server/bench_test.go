@@ -40,7 +40,7 @@ func BenchmarkHandlePacketRead(b *testing.B) {
 		}
 		// Recycle the response frame, as the connection worker does:
 		// keeps the pool warm and the benchmark allocation-free.
-		allocator.PutBuffer(resp)
+		allocator.Default.Free(resp)
 	}
 }
 
@@ -80,14 +80,14 @@ func BenchmarkHandlePacketConcurrent(b *testing.B) {
 				b.Error(err)
 				return
 			}
-			allocator.PutBuffer(resp)
+			allocator.Default.Free(resp)
 
 			resp, err = srv.HandlePacket(writeReq)
 			if err != nil {
 				b.Error(err)
 				return
 			}
-			allocator.PutBuffer(resp)
+			allocator.Default.Free(resp)
 		}
 	})
 }
@@ -99,7 +99,7 @@ func acquireBenchSymbolHandle(b *testing.B, ss *server.SymbolicServer, name stri
 	b.Helper()
 
 	payload := make([]byte, 0, 16+len(name)+1)
-	payload = binary.LittleEndian.AppendUint32(payload, ads.IgrpSymHandleByName)
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(ads.IndexGroupSymbolHandleByName))
 	payload = binary.LittleEndian.AppendUint32(payload, 0) // offset: unused
 	payload = binary.LittleEndian.AppendUint32(payload, 0) // read length: unused
 	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(name)+1))
@@ -112,7 +112,7 @@ func acquireBenchSymbolHandle(b *testing.B, ss *server.SymbolicServer, name stri
 	}
 	// Response payload: [result][handle].
 	h := binary.LittleEndian.Uint32(resp[ams.TcpHeaderSize+ams.HeaderSize+4:])
-	allocator.PutBuffer(resp)
+	allocator.Default.Free(resp)
 	if h == 0 {
 		b.Fatal("HNDBYNAME returned handle 0")
 	}
@@ -153,7 +153,7 @@ func BenchmarkSymbolValueRead(b *testing.B) {
 	h := acquireBenchSymbolHandle(b, ss, "BENCH.sym")
 
 	payload := make([]byte, 12)
-	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymValueByHandle)
+	binary.LittleEndian.PutUint32(payload[0:4], uint32(ads.IndexGroupSymbolValueByHandle))
 	binary.LittleEndian.PutUint32(payload[4:8], h)
 	binary.LittleEndian.PutUint32(payload[8:12], 2)
 	req := buildReq(ads.CmdRead, 6, payload)
@@ -164,7 +164,7 @@ func BenchmarkSymbolValueRead(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		allocator.PutBuffer(resp)
+		allocator.Default.Free(resp)
 	}
 }
 
@@ -177,7 +177,7 @@ func BenchmarkSymbolValueWrite(b *testing.B) {
 
 	data := make([]byte, 2)
 	payload := make([]byte, 0, 14)
-	payload = binary.LittleEndian.AppendUint32(payload, ads.IgrpSymValueByHandle)
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(ads.IndexGroupSymbolValueByHandle))
 	payload = binary.LittleEndian.AppendUint32(payload, h)
 	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(data)))
 	payload = append(payload, data...)
@@ -189,7 +189,7 @@ func BenchmarkSymbolValueWrite(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		allocator.PutBuffer(resp)
+		allocator.Default.Free(resp)
 	}
 }
 
@@ -202,7 +202,7 @@ func BenchmarkSymbolValueReadWrite(b *testing.B) {
 
 	data := make([]byte, 2)
 	payload := make([]byte, 0, 18)
-	payload = binary.LittleEndian.AppendUint32(payload, ads.IgrpSymValueByHandle)
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(ads.IndexGroupSymbolValueByHandle))
 	payload = binary.LittleEndian.AppendUint32(payload, h)
 	payload = binary.LittleEndian.AppendUint32(payload, 2) // read length
 	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(data)))
@@ -215,7 +215,7 @@ func BenchmarkSymbolValueReadWrite(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		allocator.PutBuffer(resp)
+		allocator.Default.Free(resp)
 	}
 }
 
@@ -315,7 +315,7 @@ func BenchmarkNotifyPush(b *testing.B) {
 		}
 		// Recycle the write response, as the ams connection worker does
 		// after sending it.
-		allocator.PutBuffer(resp)
+		allocator.Default.Free(resp)
 	}
 }
 
@@ -336,7 +336,7 @@ func BenchmarkStateNotifyPush(b *testing.B) {
 	b.Cleanup(srv.Stop)
 
 	// Register the on-change state watch.
-	if _, err := srv.HandlePacket(notifReq(ads.IgrpDeviceData, 0, 4, ads.AdsTransServerOnCha, 0, 0)); err != nil {
+	if _, err := srv.HandlePacket(notifReq(uint32(ads.IndexGroupDeviceData), 0, 4, ads.AdsTransServerOnCha, 0, 0)); err != nil {
 		b.Fatalf("register notification: %v", err)
 	}
 
@@ -370,7 +370,7 @@ func BenchmarkSymbolDataTypeUpload(b *testing.B) {
 	}
 
 	payload := make([]byte, 12)
-	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymDtUpload)
+	binary.LittleEndian.PutUint32(payload[0:4], uint32(ads.IndexGroupSymbolDataTypeUpload))
 	binary.LittleEndian.PutUint32(payload[4:8], 0)
 	binary.LittleEndian.PutUint32(payload[8:12], ams.MaxPacketSize)
 	req := buildReq(ads.CmdRead, 8, payload)
@@ -381,6 +381,6 @@ func BenchmarkSymbolDataTypeUpload(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		allocator.PutBuffer(resp)
+		allocator.Default.Free(resp)
 	}
 }

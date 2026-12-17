@@ -1,9 +1,9 @@
-
 package allocator
 
 import (
 	"sync"
 	"testing"
+	"unsafe"
 )
 
 func TestAllocate(t *testing.T) {
@@ -90,14 +90,15 @@ func TestAlignment(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		buf := pool.Allocate(17)
 
-		if len(buf) == 0 {
-			t.Fatal("unexpected empty buffer")
+		if len(buf) != 17 {
+			t.Fatalf("expected 17 bytes, got %d", len(buf))
 		}
 
-		if pool.Used()%alignment != 0 && i != 99 {
-			// Used can be unaligned after the final
-			// allocation because size itself is not padded.
-			// Check the actual allocation addresses instead.
+		// The bump offset is always a multiple of the 1 KiB class
+		// size and the runtime places the arena base 16-byte
+		// aligned, so every buffer address satisfies alignment.
+		if off := uintptr(unsafe.Pointer(&buf[0])) % alignment; off != 0 {
+			t.Fatalf("buffer %d misaligned: address offset %d", i, off)
 		}
 	}
 }

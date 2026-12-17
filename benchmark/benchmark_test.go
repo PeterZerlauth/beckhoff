@@ -295,7 +295,7 @@ func BenchmarkEndToEndDeviceNotificationPush(b *testing.B) {
 		default:
 		}
 	}
-	handle, err := c.AddDeviceNotification(ads.IgrpDeviceData, 0, 4,
+	handle, err := c.AddDeviceNotification(uint32(ads.IndexGroupDeviceData), 0, 4,
 		ads.AdsTransServerOnCha, 0, 0, handler)
 	if err != nil {
 		b.Fatalf("register state notification: %v", err)

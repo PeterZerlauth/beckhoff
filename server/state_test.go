@@ -38,7 +38,7 @@ func TestStateNotificationOnCha(t *testing.T) {
 	fr := newFakeRouter(t)
 	srv := startNotifServer(t, fr)
 
-	_, body := handle(t, srv, notifReq(ads.IgrpDeviceData, 0, 4, ads.AdsTransServerOnCha, 0, 0))
+	_, body := handle(t, srv, notifReq(uint32(ads.IndexGroupDeviceData), 0, 4, ads.AdsTransServerOnCha, 0, 0))
 	h := binary.LittleEndian.Uint32(body[4:8])
 	if h == 0 {
 		t.Fatal("notification handle = 0, want non-zero")
@@ -74,7 +74,7 @@ func TestStateNotificationWriteControl(t *testing.T) {
 	fr := newFakeRouter(t)
 	srv := startNotifServer(t, fr)
 
-	_, body := handle(t, srv, notifReq(ads.IgrpDeviceData, 0, 4, ads.AdsTransServerOnCha, 0, 0))
+	_, body := handle(t, srv, notifReq(uint32(ads.IndexGroupDeviceData), 0, 4, ads.AdsTransServerOnCha, 0, 0))
 	h := binary.LittleEndian.Uint32(body[4:8])
 
 	// The official 8-byte layout carries state and device word.
@@ -108,7 +108,7 @@ func TestStateNotificationCycle(t *testing.T) {
 	srv := startNotifServer(t, fr)
 
 	// 100 ms cycle time (notifReq converts ms to 100ns ticks).
-	_, body := handle(t, srv, notifReq(ads.IgrpDeviceData, 0, 4, ads.AdsTransServerCycle, 0, 100))
+	_, body := handle(t, srv, notifReq(uint32(ads.IndexGroupDeviceData), 0, 4, ads.AdsTransServerCycle, 0, 100))
 	h := binary.LittleEndian.Uint32(body[4:8])
 
 	// The default state is STATE_RUN; every tick pushes it.
@@ -123,7 +123,7 @@ func TestStateNotificationInvalidSize(t *testing.T) {
 	srv := startNotifServer(t, fr)
 
 	for _, length := range []uint32{0, 1, 2, 3, 5, 8} {
-		_, body := handle(t, srv, notifReq(ads.IgrpDeviceData, 0, length, ads.AdsTransServerOnCha, 0, 0))
+		_, body := handle(t, srv, notifReq(uint32(ads.IndexGroupDeviceData), 0, length, ads.AdsTransServerOnCha, 0, 0))
 		if code := binary.LittleEndian.Uint32(body[0:4]); code != uint32(ads.DeviceInvalidSize) {
 			t.Errorf("length %d: result = 0x%04X, want DeviceInvalidSize", length, code)
 		}
@@ -145,7 +145,7 @@ func TestStateNotificationSymbolicServer(t *testing.T) {
 	}
 	t.Cleanup(srv.Stop)
 
-	_, body := handle(t, srv.Server, notifReq(ads.IgrpDeviceData, 0, 4, ads.AdsTransServerOnCha, 0, 0))
+	_, body := handle(t, srv.Server, notifReq(uint32(ads.IndexGroupDeviceData), 0, 4, ads.AdsTransServerOnCha, 0, 0))
 	h := binary.LittleEndian.Uint32(body[4:8])
 
 	srv.SetState(ads.STATE_INIT)

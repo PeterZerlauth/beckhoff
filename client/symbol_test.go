@@ -70,7 +70,7 @@ func TestSymbolHandleByNameRequest(t *testing.T) {
 		t.Errorf("CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
 	}
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Errorf("indexGroup = 0x%04X, want HNDBYNAME", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
@@ -136,7 +136,7 @@ func TestSymbolInfoByNameRequest(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymInfoByNameEx {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolInfoByNameEx) {
 		t.Errorf("indexGroup = 0x%04X, want INFOBYNAMEEX", got)
 	}
 	// The official client starts with a 4 KiB read buffer; match it.
@@ -297,7 +297,7 @@ func TestReadByNameFlow(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Fatalf("step 1 group = 0x%04X, want HNDBYNAME", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
@@ -309,7 +309,7 @@ func TestReadByNameFlow(t *testing.T) {
 	if hdr.CommandID != ads.CmdRead {
 		t.Errorf("step 2 CommandID = 0x%04X, want Read", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 7 {
@@ -336,7 +336,7 @@ func TestReadByNameFlow(t *testing.T) {
 	if hdr.CommandID != ads.CmdRead {
 		t.Errorf("second read CommandID = 0x%04X, want Read", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("second read group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 7 {
@@ -371,7 +371,7 @@ func TestWriteByNameFlow(t *testing.T) {
 	if hdr.CommandID != ads.CmdWrite {
 		t.Errorf("step 2 CommandID = 0x%04X, want Write", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 9 {
@@ -411,7 +411,7 @@ func TestReadWriteByNameFlow(t *testing.T) {
 	if hdr.CommandID != ads.CmdReadWrite {
 		t.Errorf("step 2 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 11 {
@@ -490,7 +490,7 @@ func TestReadByNameStaleHandleRetry(t *testing.T) {
 
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Fatalf("group = 0x%04X, want VALBYHND", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 4),
@@ -499,7 +499,7 @@ func TestReadByNameStaleHandleRetry(t *testing.T) {
 	// Re-resolution -> handle 8; the retry succeeds with the fresh handle.
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Errorf("retry group = 0x%04X, want HNDBYNAME", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(8)))
@@ -527,7 +527,7 @@ func TestReadByNameStaleHandleRetry(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("next read group = 0x%04X, want VALBYHND (cached)", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 8 {
@@ -578,7 +578,7 @@ func TestReadByNameStaleHandlePersistent(t *testing.T) {
 
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Errorf("group = 0x%04X, want HNDBYNAME (entry was evicted)", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(9)))
@@ -648,7 +648,7 @@ func TestWriteStringByNameFlow(t *testing.T) {
 	// Step 1: INFOBYNAMEEX -> entry without an address.
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymInfoByNameEx {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolInfoByNameEx) {
 		t.Fatalf("group = 0x%04X, want INFOBYNAMEEX", got)
 	}
 	entry := symbolEntry("MAIN.sWide", "WSTRING(3)", "", 0, 0, 8, ads.DtWString, 0)
@@ -715,7 +715,7 @@ func TestSymbolWriteString(t *testing.T) {
 
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Fatalf("group = 0x%04X, want HNDBYNAME", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(6)))
@@ -726,7 +726,7 @@ func TestSymbolWriteString(t *testing.T) {
 	if hdr.CommandID != ads.CmdWrite {
 		t.Errorf("CommandID = 0x%04X, want Write", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 6 {
@@ -795,7 +795,7 @@ func TestReadValueFlow(t *testing.T) {
 		t.Errorf("step 1 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
 	}
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Errorf("step 1 group = 0x%04X, want HNDBYNAME", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(5)))
@@ -807,7 +807,7 @@ func TestReadValueFlow(t *testing.T) {
 	if hdr.CommandID != ads.CmdRead {
 		t.Errorf("step 2 CommandID = 0x%04X, want Read", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("step 2 group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 5 {
@@ -887,7 +887,7 @@ func scriptValueRead(t *testing.T, peer net.Conn, handle uint32, value []byte) {
 		t.Fatalf("VALBYHND command = 0x%04X, want Read", hdr.CommandID)
 	}
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Fatalf("VALBYHND group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != handle {
@@ -1092,7 +1092,7 @@ func TestReadValueAs(t *testing.T) {
 	if hdr.CommandID != ads.CmdRead {
 		t.Errorf("mismatch case CommandID = 0x%04X, want Read (cached handle)", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("mismatch case group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 8 {
@@ -1215,7 +1215,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymInfoByNameEx {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolInfoByNameEx) {
 		t.Fatalf("group = 0x%04X, want INFOBYNAMEEX", got)
 	}
 	entry := symbolEntry("BENCH.symbol", "INT", "", 1, 2, 2, ads.DtInt16, 0)
@@ -1239,7 +1239,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Fatalf("first Read group = 0x%04X, want HNDBYNAME", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
@@ -1248,7 +1248,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
 	if hdr.CommandID != ads.CmdRead ||
-		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymValueByHandle ||
+		binary.LittleEndian.Uint32(req[0:4]) != uint32(ads.IndexGroupSymbolValueByHandle) ||
 		binary.LittleEndian.Uint32(req[4:8]) != 7 {
 		t.Fatalf("first Read: want VALBYHND read at handle 7, got cmd 0x%04X", hdr.CommandID)
 	}
@@ -1268,7 +1268,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	if hdr.CommandID != ads.CmdRead {
 		t.Fatalf("second Read CommandID = 0x%04X, want Read (cached handle)", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("second Read group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 7 {
@@ -1286,7 +1286,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
 	if hdr.CommandID != ads.CmdWrite ||
-		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymValueByHandle ||
+		binary.LittleEndian.Uint32(req[0:4]) != uint32(ads.IndexGroupSymbolValueByHandle) ||
 		binary.LittleEndian.Uint32(req[4:8]) != 7 {
 		t.Fatalf("Write: want VALBYHND write at handle 7, got cmd 0x%04X", hdr.CommandID)
 	}
@@ -1321,7 +1321,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
 	if hdr.CommandID != ads.CmdReadWrite ||
-		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymValueByHandle ||
+		binary.LittleEndian.Uint32(req[0:4]) != uint32(ads.IndexGroupSymbolValueByHandle) ||
 		binary.LittleEndian.Uint32(req[4:8]) != 7 {
 		t.Fatalf("ReadWrite: want VALBYHND Read/Write at handle 7, got cmd 0x%04X", hdr.CommandID)
 	}
@@ -1340,7 +1340,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
 	if hdr.CommandID != ads.CmdWrite ||
-		binary.LittleEndian.Uint32(req[0:4]) != ads.IgrpSymReleaseHandle ||
+		binary.LittleEndian.Uint32(req[0:4]) != uint32(ads.IndexGroupSymbolReleaseHandle) ||
 		binary.LittleEndian.Uint32(req[12:16]) != 7 {
 		t.Fatalf("Release: want RELEASEHND at handle 7, got cmd 0x%04X", hdr.CommandID)
 	}
@@ -1356,7 +1356,7 @@ func TestSymbolCachedHandleFlow(t *testing.T) {
 	go func() { readCh <- symbol.Read(buf) }()
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Fatalf("Read after Release group = 0x%04X, want HNDBYNAME", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(8)))
@@ -1429,7 +1429,7 @@ func TestSymbolOperationErrors(t *testing.T) {
 
 		body := readRequestFrame(t, peer)
 		hdr, _ := ams.Decode(body[:ams.HeaderSize])
-		if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+		if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 			t.Errorf("%s: group = 0x%04X, want HNDBYNAME", op.name, got)
 		}
 		writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 8),
@@ -1469,7 +1469,7 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 		t.Errorf("step 1 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
 	}
 	req := body[ams.HeaderSize:]
-	if g := binary.LittleEndian.Uint32(req[0:4]); g != ads.IgrpSymInfoByNameEx {
+	if g := binary.LittleEndian.Uint32(req[0:4]); g != uint32(ads.IndexGroupSymbolInfoByNameEx) {
 		t.Errorf("step 1 group = 0x%04X, want INFOBYNAMEEX", g)
 	}
 	if s := string(req[16:]); s != "MAIN.greeting\x00" {
@@ -1490,7 +1490,7 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 		t.Fatalf("step 2 CommandID = 0x%04X, want ReadWrite", hdr.CommandID)
 	}
 	req = body[ams.HeaderSize:]
-	if g := binary.LittleEndian.Uint32(req[0:4]); g != ads.IgrpSymHandleByName {
+	if g := binary.LittleEndian.Uint32(req[0:4]); g != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Errorf("step 2 group = 0x%04X, want HNDBYNAME", g)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
@@ -1510,7 +1510,7 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 	if len(req) != 40 {
 		t.Fatalf("step 3 payload = %d bytes, want 40", len(req))
 	}
-	if v := binary.LittleEndian.Uint32(req[0:4]); v != ads.IgrpSymValueByHandle {
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("index group = 0x%04X, want VALBYHND (official handle flow)", v)
 	}
 	if v := binary.LittleEndian.Uint32(req[4:8]); v != 7 {
@@ -1582,8 +1582,8 @@ func TestAddDeviceNotificationByNameFlow(t *testing.T) {
 		t.Fatalf("release CommandID = 0x%04X, want Write (handle release)", hdr.CommandID)
 	}
 	req = body[ams.HeaderSize:]
-	if v := binary.LittleEndian.Uint32(req[0:4]); v != ads.IgrpSymReleaseHandle {
-		t.Errorf("release group = 0x%04X, want IgrpSymReleaseHandle", v)
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != uint32(ads.IndexGroupSymbolReleaseHandle) {
+		t.Errorf("release group = 0x%04X, want IndexGroupSymbolReleaseHandle", v)
 	}
 	if v := binary.LittleEndian.Uint32(req[12:16]); v != 7 {
 		t.Errorf("released handle = %d, want 7", v)
@@ -1637,8 +1637,8 @@ func TestAddDeviceNotificationByNameRegFailureReleasesHandle(t *testing.T) {
 	}
 	// Write payload: [group][offset][data length][data].
 	req := body[ams.HeaderSize:]
-	if v := binary.LittleEndian.Uint32(req[0:4]); v != ads.IgrpSymReleaseHandle {
-		t.Errorf("release group = 0x%04X, want IgrpSymReleaseHandle", v)
+	if v := binary.LittleEndian.Uint32(req[0:4]); v != uint32(ads.IndexGroupSymbolReleaseHandle) {
+		t.Errorf("release group = 0x%04X, want IndexGroupSymbolReleaseHandle", v)
 	}
 	if v := binary.LittleEndian.Uint32(req[12:16]); v != 7 {
 		t.Errorf("released handle = %d, want 7", v)
@@ -1759,7 +1759,7 @@ func TestSymbolUploadFlow(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo2 {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolUploadInfo2) {
 		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
@@ -1769,7 +1769,7 @@ func TestSymbolUploadFlow(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUpload {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolUpload) {
 		t.Fatalf("step 2 group = 0x%04X, want UPLOAD", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
@@ -1828,7 +1828,7 @@ func TestSymbolUploadChunked(t *testing.T) {
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo2 {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolUploadInfo2) {
 		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
@@ -1838,7 +1838,7 @@ func TestSymbolUploadChunked(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUpload {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolUpload) {
 		t.Fatalf("step 2 group = 0x%04X, want UPLOAD", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
@@ -1911,7 +1911,7 @@ func TestSymbolUploadInfoError(t *testing.T) {
 		body = readRequestFrame(t, peer)
 		hdr, _ = ams.Decode(body[:ams.HeaderSize])
 		req := body[ams.HeaderSize:]
-		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymUploadInfo {
+		if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolUploadInfo) {
 			t.Errorf("fallback group = 0x%04X, want UPLOADINFO", got)
 		}
 		writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8),
@@ -2002,7 +2002,7 @@ func TestReadWriteByNameHandleError(t *testing.T) {
 
 			body := readRequestFrame(t, peer)
 			hdr, _ := ams.Decode(body[:ams.HeaderSize])
-			if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymHandleByName {
+			if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 				t.Errorf("group = 0x%04X, want HNDBYNAME", got)
 			}
 			writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 4),
@@ -2241,7 +2241,7 @@ func TestUploadDataTypesFlow(t *testing.T) {
 	// Step 1: UPLOADINFO2 -> the version-3 record with the data type block.
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != ads.IgrpSymUploadInfo2 {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize : ams.HeaderSize+4]); got != uint32(ads.IndexGroupSymbolUploadInfo2) {
 		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),
@@ -2251,7 +2251,7 @@ func TestUploadDataTypesFlow(t *testing.T) {
 	body = readRequestFrame(t, peer)
 	hdr, _ = ams.Decode(body[:ams.HeaderSize])
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymDtUpload {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolDataTypeUpload) {
 		t.Fatalf("step 2 group = 0x%04X, want DT_UPLOAD", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
@@ -2329,7 +2329,7 @@ func TestUploadDataTypesChunked(t *testing.T) {
 		body := readRequestFrame(t, peer)
 		hdr, _ = ams.Decode(body[:ams.HeaderSize])
 		req := body[ams.HeaderSize:]
-		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymDtUpload {
+		if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolDataTypeUpload) {
 			t.Fatalf("group = 0x%04X, want DT_UPLOAD", got)
 		}
 		offset := binary.LittleEndian.Uint32(req[4:8])
@@ -2503,7 +2503,7 @@ func TestSymbolValueBitSizeZero(t *testing.T) {
 	if hdr.CommandID != ads.CmdRead {
 		t.Errorf("CommandID = 0x%04X, want Read", hdr.CommandID)
 	}
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("group = 0x%04X, want VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[8:12]); got != 1 {
@@ -2606,7 +2606,7 @@ func TestInvokeRpcMethodRequest(t *testing.T) {
 		t.Fatalf("CommandID = 0x%04X, want CmdReadWrite", hdr.CommandID)
 	}
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymHandleByName {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolHandleByName) {
 		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_HNDBYNAME", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[8:12]); got != 4 {
@@ -2624,7 +2624,7 @@ func TestInvokeRpcMethodRequest(t *testing.T) {
 		t.Fatalf("decode request: %v", err)
 	}
 	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 42 {
@@ -2661,7 +2661,7 @@ func TestInvokeRpcMethodRequest(t *testing.T) {
 		t.Fatalf("decode request: %v", err)
 	}
 	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("cached call index group = 0x%04X, want ADSIGRP_SYM_VALBYHND (no HNDBYNAME)", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdReadWrite, hdr.InvokeID, 0, 12), readBody(0, le32(7)))
@@ -2724,7 +2724,7 @@ func TestInvokeRpcMethodProperty(t *testing.T) {
 		t.Fatalf("decode request: %v", err)
 	}
 	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_VALBYHND", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[12:16]); got != 0 {
@@ -2753,7 +2753,7 @@ func TestInvokeRpcMethodProperty(t *testing.T) {
 		t.Fatalf("decode request: %v", err)
 	}
 	req = body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 		t.Errorf("set index group = 0x%04X, want ADSIGRP_SYM_VALBYHND (cached handle)", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[12:16]); got != 4 {
@@ -2798,7 +2798,7 @@ func TestSymbolDownloadRequest(t *testing.T) {
 		t.Errorf("command = 0x%04X, want CmdWrite (0x%04X)", hdr.CommandID, ads.CmdWrite)
 	}
 	req := body[ams.HeaderSize:]
-	if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymDownload {
+	if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolDownload) {
 		t.Errorf("index group = 0x%04X, want ADSIGRP_SYM_DOWNLOAD (0xF00A)", got)
 	}
 	if got := binary.LittleEndian.Uint32(req[4:8]); got != 0 {
@@ -2876,7 +2876,7 @@ func TestSubscribeAllRequest(t *testing.T) {
 	// Step 1: UPLOADINFO2 -> the version-3 record.
 	body := readRequestFrame(t, peer)
 	hdr, _ := ams.Decode(body[:ams.HeaderSize])
-	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize:][:4]); got != ads.IgrpSymUploadInfo2 {
+	if got := binary.LittleEndian.Uint32(body[ams.HeaderSize:][:4]); got != uint32(ads.IndexGroupSymbolUploadInfo2) {
 		t.Fatalf("step 1 group = 0x%04X, want UPLOADINFO2", got)
 	}
 	writeResponse(t, peer, respHeader(ads.CmdRead, hdr.InvokeID, 0, 8+64),

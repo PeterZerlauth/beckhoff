@@ -422,7 +422,7 @@ func (c *Client) reRegister(n *notification) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	h, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, symbolHandle,
+	h, err := c.AddDeviceNotification(uint32(ads.IndexGroupSymbolValueByHandle), symbolHandle,
 		n.length, n.mode, n.maxDelay, n.cycleTime, n.handler)
 	if err != nil {
 		// The subscription did not take: release the symbol handle.
@@ -943,7 +943,7 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 	// Wire frame: [6-byte TCP header][32-byte AMS header][payload]. Pooled
 	// buffer; the command word is written explicitly because pooled buffers
 	// carry previous contents.
-	frame := allocator.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + len(payload))
+	frame := allocator.Default.Allocate(ams.TcpHeaderSize + ams.HeaderSize + len(payload))
 	binary.LittleEndian.PutUint16(frame[0:2], ams.AmsTcpCmdPacket)
 	binary.LittleEndian.PutUint32(frame[2:6], uint32(ams.HeaderSize+len(payload)))
 	h.EncodeTo(frame[ams.TcpHeaderSize:])
@@ -962,12 +962,12 @@ func (c *Client) do(op string, cmd uint16, payload []byte) ([]byte, error) {
 	c.inflightMu.Unlock()
 
 	if err := c.conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
-		allocator.PutBuffer(frame)
+		allocator.Default.Free(frame)
 		c.clearInflight(inf)
 		return nil, err
 	}
 	_, writeErr := c.conn.Write(frame)
-	allocator.PutBuffer(frame) // the write consumed the frame; recycle it
+	allocator.Default.Free(frame) // the write consumed the frame; recycle it
 	if writeErr != nil {
 		c.clearInflight(inf)
 		return nil, fmt.Errorf("ads %s: write: %w", op, writeErr)

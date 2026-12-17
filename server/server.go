@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"encoding/binary"
 	"log/slog"
 	"sync"
@@ -82,7 +81,7 @@ func (s *Server) SetRouterAddress(addr string) {
 
 // SetState sets the ADS state reported to ReadState requests; the default is
 // ads.STATE_RUN. Invalid states are ignored. State-change notifications
-// registered on IgrpDeviceData fire when the state changes.
+// registered on IndexGroupDeviceData fire when the state changes.
 func (s *Server) SetState(state ads.ADSState) {
 	if state >= ads.STATE_MAXSTATES {
 		return
@@ -90,17 +89,17 @@ func (s *Server) SetState(state ads.ADSState) {
 	s.mu.Lock()
 	s.state = state
 	s.mu.Unlock()
-	s.checkNotifications(ads.IgrpDeviceData, 0)
+	s.checkNotifications(uint32(ads.IndexGroupDeviceData), 0)
 }
 
 // SetDeviceState sets the device state word reported alongside the ADS state;
 // the default is 0. Its meaning is device-specific. State-change
-// notifications registered on IgrpDeviceData fire when it changes.
+// notifications registered on IndexGroupDeviceData fire when it changes.
 func (s *Server) SetDeviceState(deviceState uint16) {
 	s.mu.Lock()
 	s.deviceState = deviceState
 	s.mu.Unlock()
-	s.checkNotifications(ads.IgrpDeviceData, 0)
+	s.checkNotifications(uint32(ads.IndexGroupDeviceData), 0)
 }
 
 func (s *Server) Stop() {
@@ -136,7 +135,7 @@ func (s *Server) teardownLocked(n *deviceNotification) {
 	// Recycle the baseline: pushes carry their own copy, and the caller
 	// holds notifMu.
 	if n.baseline != nil {
-		allocator.PutBuffer(n.baseline)
+		allocator.Default.Free(n.baseline)
 		n.baseline = nil
 	}
 	s.notifCount.Add(-1)
@@ -349,8 +348,8 @@ func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 	s.mu.Unlock()
 
 	if err == ads.NoError {
-		// State-change notifications watch IgrpDeviceData.
-		s.checkNotifications(ads.IgrpDeviceData, 0)
+		// State-change notifications watch IndexGroupDeviceData.
+		s.checkNotifications(uint32(ads.IndexGroupDeviceData), 0)
 	}
 
 	return buildWriteControlResponse(header, err)
@@ -359,7 +358,7 @@ func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
 /* ===================== DEVICE NOTIFICATIONS ===================== */
 
 // handleAddDeviceNotification implements ADS Add Device Notification
-// (command 0x0006; request layout in specs/README.md §4). SERVERONCHA fires
+// (command 0x0006; request layout in specifications/router_specs.md §3.4). SERVERONCHA fires
 // when the monitored data changes (checked after every successful write to
 // it); SERVERCYCLE fires every cycle time.
 func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []byte {
@@ -394,7 +393,7 @@ func (s *Server) registerNotification(header *ams.Header, sym *Symbol, group, of
 		// Official code for an oversized notification.
 		return nil, ads.DeviceInvalidWatchsize
 	}
-	if group == ads.IgrpDeviceData && length != 4 {
+	if group == uint32(ads.IndexGroupDeviceData) && length != 4 {
 		// The device state data is exactly 4 bytes.
 		return nil, ads.DeviceInvalidSize
 	}
@@ -454,21 +453,19 @@ func (s *Server) registerNotification(header *ams.Header, sym *Symbol, group, of
 	return n, ads.NoError
 }
 
-
-
 // readSample reads n.length bytes of the monitored data. Device state
-// registrations (IgrpDeviceData) read the server's own state fields;
+// registrations (IndexGroupDeviceData) read the server's own state fields;
 // everything else goes through the symRead hook (if set), then
 // symNotifRead for symbol-handle registrations, then OnRead — all under
 // s.mu.RLock.
 //
-// The sample comes from the ams buffer pool: on success the caller owns it
-// (retain it or PutBuffer); on error it is recycled here and nil returned.
+// The sample comes from the allocator pool: on success the caller owns it
+// (retain it or Free it); on error it is recycled here and nil returned.
 func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
-	buf := allocator.GetBuffer(int(n.length))
+	buf := allocator.Default.Allocate(int(n.length))
 
 	s.mu.RLock()
-	if n.group == ads.IgrpDeviceData {
+	if n.group == uint32(ads.IndexGroupDeviceData) {
 		// The state data is exactly 4 bytes (registration enforces this):
 		// [adsState u16][deviceState u16].
 		binary.LittleEndian.PutUint16(buf[0:2], uint16(s.state))
@@ -501,15 +498,16 @@ func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
 	s.mu.RUnlock()
 
 	if err != ads.NoError {
-		allocator.PutBuffer(buf)
+		allocator.Default.Free(buf)
 		return nil, err
 	}
 	return buf, ads.NoError
 }
 
 // pushNotification sends one sample to the registering client as an official
-// ADS Device Notification (command 0x0008; wire layout in specs/README.md
-// §4). A failed push removes the notification so it cannot leak.
+// ADS Device Notification (command 0x0008; wire layout in
+// specifications/router_specs.md §3.5). A failed push removes the
+// notification so it cannot leak.
 func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 	s.notifMu.Lock()
 	_, stillRegistered := s.notifs[n.handle]
@@ -530,7 +528,7 @@ func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 	// requests (state flags 0x0004): the official client dispatches command 8
 	// only from its request path and drops response-flagged frames.
 	streamLen := ads.NotificationStreamSize(len(data))
-	out := allocator.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + streamLen)
+	out := allocator.Default.Allocate(ams.TcpHeaderSize + ams.HeaderSize + streamLen)
 
 	binary.LittleEndian.PutUint16(out[0:2], ams.AmsTcpCmdPacket)
 	binary.LittleEndian.PutUint32(out[2:6], uint32(ams.HeaderSize+streamLen))
@@ -548,7 +546,7 @@ func (s *Server) pushNotification(n *deviceNotification, data []byte) {
 		filetimeNow(), ads.NotificationSample{Handle: n.handle, Data: data})
 
 	err := conn.Push(out)
-	allocator.PutBuffer(out)
+	allocator.Default.Free(out)
 	if err != nil {
 		s.log.Warn("Device notification push failed, deleting notification",
 			"handle", n.handle,

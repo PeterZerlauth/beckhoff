@@ -11,10 +11,10 @@ import (
 /* ===================== RESPONSE BUILDERS ===================== */
 
 // respBuffer returns a pooled frame buffer for a response: [TCP header]
-// [AMS header][payload]. The connection recycles it with allocator.PutBuffer after
+// [AMS header][payload]. The connection recycles it with allocator.Default.Free after
 // sending.
 func respBuffer(payloadLen int) []byte {
-	return allocator.GetBuffer(ams.TcpHeaderSize + ams.HeaderSize + payloadLen)
+	return allocator.Default.Allocate(ams.TcpHeaderSize + ams.HeaderSize + payloadLen)
 }
 
 // beginFrame writes the AMS/TCP framing into out (a respBuffer(payloadLen))

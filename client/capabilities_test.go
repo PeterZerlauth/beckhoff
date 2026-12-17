@@ -47,7 +47,7 @@ func TestSumReadCapabilityGate(t *testing.T) {
 			t.Fatalf("CommandID = 0x%04X, want Read (the gate must skip the batch)", hdr.CommandID)
 		}
 		req := body[ams.HeaderSize:]
-		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 			t.Errorf("index group = 0x%X, want VALBYHND", got)
 		}
 		if got := binary.LittleEndian.Uint32(req[4:8]); got != symbol.handle {
@@ -101,7 +101,7 @@ func TestSumWriteCapabilityGate(t *testing.T) {
 			t.Fatalf("CommandID = 0x%04X, want Write (the gate must skip the batch)", hdr.CommandID)
 		}
 		req := body[ams.HeaderSize:]
-		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 			t.Errorf("index group = 0x%X, want VALBYHND", got)
 		}
 		if got := binary.LittleEndian.Uint32(req[4:8]); got != symbol.handle {

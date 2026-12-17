@@ -491,7 +491,7 @@ func TestRouteAMS(t *testing.T) {
 		TargetPort:  851,
 		CommandID:   2,
 	}).Encode()
-	frame := allocator.GetBuffer(ams.TcpHeaderSize + len(amsBody))
+	frame := allocator.Default.Allocate(ams.TcpHeaderSize + len(amsBody))
 	copy(frame[ams.TcpHeaderSize:], amsBody)
 	want := append([]byte(nil), frame...)
 
@@ -705,7 +705,7 @@ func TestRegisterReplacesExistingRoute(t *testing.T) {
 	r.mu.RLock()
 	got := r.routes[routeKey{netId: r.localNetId, port: 851}]
 	r.mu.RUnlock()
-	if got != second {
+	if got == nil || got.client != second {
 		t.Error("route still points at the first client")
 	}
 }

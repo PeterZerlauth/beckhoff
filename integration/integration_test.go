@@ -1481,7 +1481,7 @@ func TestNotificationBySymbolHandleEndToEnd(t *testing.T) {
 	}
 
 	notes := make(chan client.DeviceNotification, 4)
-	notifHandle, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, handle, 2,
+	notifHandle, err := c.AddDeviceNotification(uint32(ads.IndexGroupSymbolValueByHandle), handle, 2,
 		ads.AdsTransServerOnCha, 0, 0, func(n client.DeviceNotification) { notes <- n })
 	if err != nil {
 		t.Fatalf("AddDeviceNotification on symbol handle: %v", err)
@@ -1584,7 +1584,7 @@ func TestSymbolVersionWatchEndToEnd(t *testing.T) {
 
 	// A direct read of the group serves the same version byte.
 	verBuf := make([]byte, 1)
-	if err := c.Read(ads.IgrpSymVersion, 0, verBuf); err != nil {
+	if err := c.Read(uint32(ads.IndexGroupSymbolVersion), 0, verBuf); err != nil {
 		t.Fatalf("read symbol version: %v", err)
 	}
 	if verBuf[0] != 5 {

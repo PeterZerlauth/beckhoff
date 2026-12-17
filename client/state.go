@@ -13,7 +13,7 @@ type StateChangeHandler func(info StateInfo)
 
 // RegisterStateNotification subscribes to the server's device state changes
 // (the official RegisterAdsStateChanged flow): it registers an on-change
-// device notification on the reserved IgrpDeviceData group and calls handler
+// device notification on the reserved IndexGroupDeviceData group and calls handler
 // with the new StateInfo whenever the server reports a change. The handler
 // runs on the client's reader goroutine.
 //
@@ -33,7 +33,7 @@ func (c *Client) RegisterStateNotification(handler StateChangeHandler) (uint32, 
 		have bool
 	)
 
-	return c.AddDeviceNotification(ads.IgrpDeviceData, 0, 4,
+	return c.AddDeviceNotification(uint32(ads.IndexGroupDeviceData), 0, 4,
 		ads.AdsTransServerOnCha, 0, 0, func(n DeviceNotification) {
 			info, ok := parseStateInfo(n.Data)
 			if !ok {

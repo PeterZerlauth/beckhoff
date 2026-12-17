@@ -1,7 +1,5 @@
 package ads
 
-import "fmt"
-
 // ADS command IDs, per the TwinCAT 3 ADS documentation.
 const (
 	CmdInvalid            = 0x0000
@@ -84,14 +82,13 @@ const (
 	IndexGroupSymbolNote           IndexGroup = 0xF010
 
 	// I/O image access
-	IndexGroupIOImageRWIB    IndexGroup = 61472
-	IndexGroupIOImageRWIX    IndexGroup = 61473
-	IndexGroupIOImageRWOB    IndexGroup = 61488
-	IndexGroupIOImageRWOX    IndexGroup = 61489
-	IndexGroupIOImageClearI  IndexGroup = 61504
-	IndexGroupIOImageClearO  IndexGroup = 61520
+	IndexGroupIOImageRWIB   IndexGroup = 61472
+	IndexGroupIOImageRWIX   IndexGroup = 61473
+	IndexGroupIOImageRWOB   IndexGroup = 61488
+	IndexGroupIOImageRWOX   IndexGroup = 61489
+	IndexGroupIOImageClearI IndexGroup = 61504
+	IndexGroupIOImageClearO IndexGroup = 61520
 
 	// Device data
 	IndexGroupDeviceData IndexGroup = 0xF100
 )
-

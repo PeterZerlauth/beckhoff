@@ -155,7 +155,7 @@ func TestSumReadFallbackOnRejection(t *testing.T) {
 			t.Errorf("fallback request %d: CommandID = 0x%04X, want Read", i, hdr.CommandID)
 		}
 		req := body[ams.HeaderSize:]
-		if got := binary.LittleEndian.Uint32(req[0:4]); got != ads.IgrpSymValueByHandle {
+		if got := binary.LittleEndian.Uint32(req[0:4]); got != uint32(ads.IndexGroupSymbolValueByHandle) {
 			t.Errorf("fallback request %d: indexGroup = 0x%04X, want VALBYHND", i, got)
 		}
 		if got := binary.LittleEndian.Uint32(req[4:8]); got != symbol.handle {

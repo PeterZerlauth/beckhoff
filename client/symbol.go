@@ -28,12 +28,12 @@ func (c *Client) SymbolInfoByName(name string) (*SymbolInfo, error) {
 
 	nameBytes := symbol.TerminatedName(name)
 
-	// Official read-size strategy (specs/README.md §6): start at 4 KiB,
+	// Official read-size strategy (specifications/undocumented_specs.md §7.4): start at 4 KiB,
 	// grow on DeviceInvalidSize, capped at three attempts.
 	readLen := uint32(4096)
 	for attempt := 0; ; attempt++ {
 		payload := make([]byte, 16+len(nameBytes))
-		binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymInfoByNameEx)
+		binary.LittleEndian.PutUint32(payload[0:4], uint32(ads.IndexGroupSymbolInfoByNameEx))
 		binary.LittleEndian.PutUint32(payload[4:8], 0)
 		binary.LittleEndian.PutUint32(payload[8:12], readLen)
 		binary.LittleEndian.PutUint32(payload[12:16], uint32(len(nameBytes)))
@@ -72,7 +72,7 @@ func (c *Client) SymbolHandleByName(name string) (uint32, error) {
 	nameBytes := symbol.TerminatedName(name)
 
 	payload := make([]byte, 16+len(nameBytes))
-	binary.LittleEndian.PutUint32(payload[0:4], ads.IgrpSymHandleByName)
+	binary.LittleEndian.PutUint32(payload[0:4], uint32(ads.IndexGroupSymbolHandleByName))
 	binary.LittleEndian.PutUint32(payload[4:8], 0)
 	binary.LittleEndian.PutUint32(payload[8:12], 4) // read length: the handle
 	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(nameBytes)))
@@ -103,26 +103,26 @@ func (c *Client) SymbolHandleByName(name string) (uint32, error) {
 func (c *Client) ReleaseSymbolHandle(handle uint32) error {
 	var data [4]byte
 	binary.LittleEndian.PutUint32(data[:], handle)
-	return c.Write(ads.IgrpSymReleaseHandle, 0, data[:])
+	return c.Write(uint32(ads.IndexGroupSymbolReleaseHandle), 0, data[:])
 }
 
 // ReadByHandle reads size bytes of the symbol referenced by handle into buf,
 // using ADSIGRP_SYM_VALBYHND.
 func (c *Client) ReadByHandle(handle uint32, buf []byte) error {
-	return c.Read(ads.IgrpSymValueByHandle, handle, buf)
+	return c.Read(uint32(ads.IndexGroupSymbolValueByHandle), handle, buf)
 }
 
 // WriteByHandle writes data to the symbol referenced by handle using
 // ADSIGRP_SYM_VALBYHND.
 func (c *Client) WriteByHandle(handle uint32, data []byte) error {
-	return c.Write(ads.IgrpSymValueByHandle, handle, data)
+	return c.Write(uint32(ads.IndexGroupSymbolValueByHandle), handle, data)
 }
 
 // ReadWriteByHandle writes data to the symbol referenced by handle and reads
 // the response back into readBuf, using the official Read/Write command on
 // ADSIGRP_SYM_VALBYHND.
 func (c *Client) ReadWriteByHandle(handle uint32, readBuf, writeData []byte) error {
-	return c.ReadWrite(ads.IgrpSymValueByHandle, handle, readBuf, writeData)
+	return c.ReadWrite(uint32(ads.IndexGroupSymbolValueByHandle), handle, readBuf, writeData)
 }
 
 // staleHandleErr reports whether err marks a cached symbol handle as stale:
@@ -415,7 +415,7 @@ var uploadInfoRecordSizes = map[int]int{8: 1, 24: 2, 64: 3}
 // (8 = version 1, 24 = version 2, 64 = version 3).
 func (c *Client) SymbolUploadInfo() (*UploadInfo, error) {
 	buf := make([]byte, 64)
-	n, err := c.readInto(ads.IgrpSymUploadInfo2, 0, buf)
+	n, err := c.readInto(uint32(ads.IndexGroupSymbolUploadInfo2), 0, buf)
 	if err != nil {
 		var se *StatusError
 		if !errors.As(err, &se) ||
@@ -424,7 +424,7 @@ func (c *Client) SymbolUploadInfo() (*UploadInfo, error) {
 		}
 		// Version-1 server: the short record over the old index group.
 		buf = make([]byte, 8)
-		if n, err = c.readInto(ads.IgrpSymUploadInfo, 0, buf); err != nil {
+		if n, err = c.readInto(uint32(ads.IndexGroupSymbolUploadInfo), 0, buf); err != nil {
 			return nil, err
 		}
 	}
@@ -473,7 +473,7 @@ func (c *Client) UploadSymbols() ([]SymbolInfo, error) {
 			want = uploadChunkSize
 		}
 		buf := make([]byte, want)
-		if err := c.Read(ads.IgrpSymUpload, uint32(len(blob)), buf); err != nil {
+		if err := c.Read(uint32(ads.IndexGroupSymbolUpload), uint32(len(blob)), buf); err != nil {
 			return nil, err
 		}
 		blob = append(blob, buf...)
@@ -526,7 +526,7 @@ func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 	var entries []*symbol.DataTypeEntry
 	if info.DataTypesBlockSize < 65536 {
 		buf := make([]byte, info.DataTypesBlockSize)
-		if _, err := c.readInto(ads.IgrpSymDtUpload, 0, buf); err != nil {
+		if _, err := c.readInto(uint32(ads.IndexGroupSymbolDataTypeUpload), 0, buf); err != nil {
 			return nil, err
 		}
 		entries = symbol.ParseDataTypeEntries(buf)
@@ -535,7 +535,7 @@ func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 		// far, so an entry split across reads never goes missing.
 		for count := uint32(0); count < info.DataTypeCount; {
 			buf := make([]byte, dataTypeUploadChunkSize)
-			n, err := c.readInto(ads.IgrpSymDtUpload, 0x80000000|count, buf)
+			n, err := c.readInto(uint32(ads.IndexGroupSymbolDataTypeUpload), 0x80000000|count, buf)
 			if err != nil {
 				return nil, err
 			}
@@ -576,7 +576,7 @@ func (c *Client) DataTypes() []*symbol.DataTypeEntry {
 // with TwinCAT tooling. The whole table travels in one Write; a table
 // larger than a single ADS packet is rejected.
 func (c *Client) DownloadSymbols(symbols []SymbolInfo) error {
-	return c.Write(ads.IgrpSymDownload, 0, symbol.BuildDownloadPayload(symbols))
+	return c.Write(uint32(ads.IndexGroupSymbolDownload), 0, symbol.BuildDownloadPayload(symbols))
 }
 
 /* ===================== CACHED SYMBOLS ===================== */
@@ -727,7 +727,7 @@ func (c *Client) AddDeviceNotificationByName(name string, mode ads.AdsTransMode,
 	if err != nil {
 		return 0, err
 	}
-	h, err := c.AddDeviceNotification(ads.IgrpSymValueByHandle, symbolHandle, info.Size, mode, maxDelay, cycleTime, handler)
+	h, err := c.AddDeviceNotification(uint32(ads.IndexGroupSymbolValueByHandle), symbolHandle, info.Size, mode, maxDelay, cycleTime, handler)
 	if err != nil {
 		// The subscription did not take: release the symbol handle.
 		_ = c.ReleaseSymbolHandle(symbolHandle)
@@ -752,7 +752,7 @@ func (c *Client) AddDeviceNotificationByName(name string, mode ads.AdsTransMode,
 // instance starts, so interop checks must trigger at least two table changes
 // for the event to fire. Go clients receive every push.
 func (c *Client) RegisterSymbolVersionChanged(handler NotificationHandler) (uint32, error) {
-	return c.AddDeviceNotification(ads.IgrpSymVersion, 0, 1,
+	return c.AddDeviceNotification(uint32(ads.IndexGroupSymbolVersion), 0, 1,
 		ads.AdsTransServerOnCha, 0, 0, handler)
 }
 

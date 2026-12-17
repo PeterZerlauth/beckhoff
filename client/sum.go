@@ -227,7 +227,7 @@ func (c *Client) sumReadChunk(handles []uint32, sizes []int, result *SumResult, 
 		entries := make([]sum.ReadEntry, len(handles))
 		for i, h := range handles {
 			entries[i] = sum.ReadEntry{
-				IndexGroup:  ads.IgrpSymValueByHandle,
+				IndexGroup:  uint32(ads.IndexGroupSymbolValueByHandle),
 				IndexOffset: h,
 				Length:      sizes[i],
 			}
@@ -280,7 +280,7 @@ func (c *Client) sumWriteChunk(handles []uint32, values [][]byte, result *SumRes
 		entries := make([]sum.WriteEntry, len(handles))
 		for i, h := range handles {
 			entries[i] = sum.WriteEntry{
-				IndexGroup:  ads.IgrpSymValueByHandle,
+				IndexGroup:  uint32(ads.IndexGroupSymbolValueByHandle),
 				IndexOffset: h,
 				Data:        values[i],
 			}

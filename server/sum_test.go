@@ -15,7 +15,7 @@ import (
 func resolveHandle(t *testing.T, ss *server.SymbolicServer, name string) uint32 {
 	t.Helper()
 	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
-		rwPayload(ads.IgrpSymHandleByName, 0, 4, symReq(name))))
+		rwPayload(uint32(ads.IndexGroupSymbolHandleByName), 0, 4, symReq(name))))
 	if got := binary.LittleEndian.Uint32(body[0:4]); got != uint32(ads.NoError) {
 		t.Fatalf("resolve %s: result = 0x%04X, want NoError", name, got)
 	}
@@ -52,12 +52,12 @@ func TestSumReadSymbolEntries(t *testing.T) {
 	hb := resolveHandle(t, ss, "MAIN.b")
 
 	entries := []sum.ReadEntry{
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: ha, Length: 4},
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hb, Length: 2},
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: ha, Length: 4},
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: hb, Length: 2},
 		// A raw entry addresses the same memory as MAIN.a.
 		{IndexGroup: 1, IndexOffset: 1, Length: 4},
 		// An unknown handle fails on its own — the batch still runs.
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: 0xFFFFFFFF, Length: 2},
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: 0xFFFFFFFF, Length: 2},
 	}
 	readLen := 4*len(entries) + 4 + 2 + 4 + 2
 
@@ -122,10 +122,10 @@ func TestSumWriteSymbolEntries(t *testing.T) {
 	hb := resolveHandle(t, ss, "MAIN.b")
 
 	entries := []sum.WriteEntry{
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: ha, Data: le32(0x11223344)},
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hb, Data: []byte{0x34, 0x12}},
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: ha, Data: le32(0x11223344)},
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: hb, Data: []byte{0x34, 0x12}},
 		// An unknown handle fails on its own — the batch still runs.
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: 0xFFFFFFFF, Data: le32(1)},
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: 0xFFFFFFFF, Data: le32(1)},
 	}
 
 	_, body := handleSym(t, ss, buildReq(ads.CmdReadWrite, 1,
@@ -276,9 +276,9 @@ func TestSumReadEntryBranches(t *testing.T) {
 	hm := resolveHandle(t, ss, "MAIN#M_Echo")
 
 	entries := []sum.ReadEntry{
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hm, Length: 1}, // RPC method
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hn, Length: 4}, // handle entry
-		{IndexGroup: 1, IndexOffset: 1, Length: 4},                         // raw address
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: hm, Length: 1}, // RPC method
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: hn, Length: 4}, // handle entry
+		{IndexGroup: 1, IndexOffset: 1, Length: 4},                                          // raw address
 	}
 	sizes := []int{1, 4, 4}
 	req := buildReq(ads.CmdReadWrite, 1, rwPayload(ads.IgrpSumRead,
@@ -356,9 +356,9 @@ func TestSumWriteEntryBranches(t *testing.T) {
 	hm := resolveHandle(t, ss, "MAIN#M_Echo")
 
 	entries := []sum.WriteEntry{
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hm, Data: []byte{7}}, // RPC method
-		{IndexGroup: ads.IgrpSymValueByHandle, IndexOffset: hn, Data: le32(9)},   // handle entry
-		{IndexGroup: 1, IndexOffset: 1, Data: le32(11)},                          // raw address
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: hm, Data: []byte{7}}, // RPC method
+		{IndexGroup: uint32(ads.IndexGroupSymbolValueByHandle), IndexOffset: hn, Data: le32(9)},   // handle entry
+		{IndexGroup: 1, IndexOffset: 1, Data: le32(11)},                                           // raw address
 	}
 	payload := func() []byte {
 		return rwPayload(ads.IgrpSumWrite, uint32(len(entries)), 0, sum.BuildWritePayload(entries))

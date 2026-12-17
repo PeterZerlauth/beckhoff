@@ -121,9 +121,9 @@ func reuseRespond(req *ams.Header, payload []byte) (hdr *ams.Header, body []byte
 
 	case ads.CmdReadWrite:
 		switch binary.LittleEndian.Uint32(payload[0:4]) {
-		case ads.IgrpSymHandleByName:
+		case uint32(ads.IndexGroupSymbolHandleByName):
 			return respHeader(ads.CmdReadWrite, req.InvokeID, 0, 12), readBody(0, le32(0x1234)), true
-		case ads.IgrpSymInfoByNameEx:
+		case uint32(ads.IndexGroupSymbolInfoByNameEx):
 			entry := symbolEntry("REUSE.symbol", "INT", "", 1, 2, 2, ads.DtInt16, 0)
 			return respHeader(ads.CmdReadWrite, req.InvokeID, 0, len(entry)+8), readBody(0, entry), true
 		default:
