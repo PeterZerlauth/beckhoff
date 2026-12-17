@@ -138,3 +138,45 @@ func (s *Server) startCyclePush(n *deviceNotification) {
 		}
 	}()
 }
+
+// stopAllNotifications tears down every registered device notification
+// (cycle tickers included).
+func (s *Server) stopAllNotifications() {
+	s.notifMu.Lock()
+	defer s.notifMu.Unlock()
+	for _, n := range s.notifs {
+		s.teardownLocked(n)
+	}
+	s.notifs = make(map[uint32]*deviceNotification)
+}
+
+// deviceNotification is one registered AddDeviceNotification: samples are
+// read back through OnRead and pushed to the registering client.
+type deviceNotification struct {
+	handle    uint32
+	group     uint32
+	offset    uint32
+	length    uint32
+	transMode ads.AdsTransMode
+	cycleTime time.Duration // SERVERCYCLE only
+
+	targetNetId ams.NetId
+	targetPort  uint16
+
+	// sym, when non-nil, marks a symbol-handle registration
+	// (ADSIGRP_SYM_VALBYHND): sample reads go through the symbol callback
+	// with a fallback to OnRead. Releasing the symbol tears the
+	// notification down.
+	sym *Symbol
+
+	// baseline is the last sample sent (change detection in SERVERONCHA mode).
+	baseline    []byte
+	hasBaseline bool
+
+	// stopped guards the one-time teardown so delete and Stop cannot
+	// double-close.
+	stopped bool
+	done    chan struct{}
+	ticker  *time.Ticker
+}
+
