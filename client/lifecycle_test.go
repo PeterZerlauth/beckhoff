@@ -3,6 +3,7 @@ package client_test
 import (
 	"encoding/binary"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,13 +181,28 @@ func TestConcurrentRequests(t *testing.T) {
 	}
 }
 
+// freeTestPort reserves a TCP port on :0 and returns it after closing the
+// listener. The suites use fixed, process-global ports; tests that bind a
+// listener of their own allocate dynamically instead, so repeated and
+// parallel runs cannot collide on a well-known port.
+func freeTestPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
 // TestCustomRouterPort verifies end-to-end that a router configured with the
 // official optional TcpPort setting works with clients and servers pointed at
 // it via SetRouterAddress.
 func TestCustomRouterPort(t *testing.T) {
 	logger.GetLogger(t.TempDir(), 7)
 
-	const routerPort = 48998
+	routerPort := freeTestPort(t)
 
 	dir := t.TempDir()
 	cfg := fmt.Sprintf(`{
@@ -208,7 +224,8 @@ func TestCustomRouterPort(t *testing.T) {
 	}
 	t.Cleanup(r.Stop)
 
-	srv := server.NewServer(25002, "CustomPortServer")
+	serverPort := uint16(freeTestPort(t))
+	srv := server.NewServer(serverPort, "CustomPortServer")
 	srv.OnRead = func(indexGroup, indexOffset uint32, buf []byte) ads.ErrorCode {
 		if indexGroup == 1 && indexOffset == 1 && len(buf) >= 2 {
 			binary.LittleEndian.PutUint16(buf, 77)
@@ -225,7 +242,7 @@ func TestCustomRouterPort(t *testing.T) {
 	c := client.NewClient()
 	c.SetTimeout(3 * time.Second)
 	c.SetRouterAddress(fmt.Sprintf("127.0.0.1:%d", routerPort))
-	if err := c.Connect(testRouterNetId, 25002); err != nil {
+	if err := c.Connect(testRouterNetId, serverPort); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })

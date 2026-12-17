@@ -1,6 +1,7 @@
 package allocator
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -62,4 +63,24 @@ func BenchmarkAllocatorParallel(b *testing.B) {
 			_ = buf[0] // read keeps the allocation from being eliminated
 		}
 	})
+}
+
+// BenchmarkAllocatorLarge measures sizes around the pooling limit: the
+// largest pooled class (512 KiB) recycles through the arena, while anything
+// above it takes a heap make per call that GC reclaims. The old pool pooled
+// up to 1 MiB, so this quantifies the fallback cost for the 512 KiB–1 MiB
+// band (symbol-transfer payloads).
+func BenchmarkAllocatorLarge(b *testing.B) {
+	for _, size := range []int{512 << 10, 600 << 10, 1 << 20} {
+		b.Run(fmt.Sprintf("%dKiB", size>>10), func(b *testing.B) {
+			pool := NewAllocator(64 << 20)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				buf := pool.Allocate(size)
+				pool.Free(buf)
+				sink = buf
+			}
+		})
+	}
 }

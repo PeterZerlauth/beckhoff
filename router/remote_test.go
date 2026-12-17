@@ -201,8 +201,18 @@ func TestConnectRemoteRetriesOnFailure(t *testing.T) {
 }
 
 // startTestRouter starts a router on a free port with one configured remote.
+// The outbound dial is kept hermetic: remoteRouterAddress points at a closed
+// local port so the connect loop fails fast instead of reaching a real router
+// on the default port 48898 (e.g. the examples router during local
+// development), which would adopt the test remote's route first-wins and
+// break the inbound-adoption tests.
 func startTestRouter(t *testing.T, netidStr string, remoteNetId string) (*Router, int) {
 	t.Helper()
+
+	orig := remoteRouterAddress
+	remoteRouterAddress = func(rc RemoteConnection) string { return "127.0.0.1:1" }
+	t.Cleanup(func() { remoteRouterAddress = orig })
+
 	r := NewRouter()
 	cfg := &Config{}
 	cfg.AmsRouter.Name = "TestRouter"

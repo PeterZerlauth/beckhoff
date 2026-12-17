@@ -155,7 +155,10 @@ Password (tag 2), username (tag 13) and TLS fingerprint (tag 18) tags appear in 
 
 ### 3.8 Secure ADS, TCP port 8016 [C/U]
 
-- TLS 1.2 to 1.3.
+- TLS 1.2 — the officially specified version (Beckhoff documents TLSv1.2
+  between routers); Go's `crypto/tls` can negotiate higher versions, but do
+  not assume them without verifying the peer. Design guidance only: the Go
+  stack does not implement Secure ADS.
 - **Shared CA mode:** client certificate, peer verified against the CA. The C++ code configures no hostname check.
 - **Self-signed mode:** client certificate, peer pinned by SHA-256 certificate fingerprint. In Go use `InsecureSkipVerify` together with `VerifyConnection`, which must reject a mismatch.
 - After the handshake, exchange `TlsConnectInfo` before any AMS frame.
@@ -215,7 +218,7 @@ Additional rules:
 
 ### 4.3 Local ports
 
-- Dynamic range **32768 to 65534** (`ams.AmsPortClientFirst` / `AmsPortClientLast`); the allocator takes the lowest free port. Exhaustion fails the PortConnect with a Go error (the connection closes), not a `0x508` response. AdsLib's in-process router uses 30000–30127 for its local endpoints; that range is not this router's behavior.
+- Dynamic range **32768 to 65534** (`ams.AmsPortClientFirst` / `AmsPortClientLast` — Go constants of this repo, matching the range in Beckhoff's published AmsPort documentation for UNFIXEDPORT servers); the allocator takes the lowest free port. Exhaustion fails the PortConnect with a Go error (the connection closes), not a `0x508` response. AdsLib's in-process router uses 30000–30127 for its local endpoints; that range is not this router's behavior.
 - A requested fixed port replaces an existing route for the same (NetID, port) with a warning. The official `0x506` "port already in use" behavior is not implemented.
 - A port is released on port close or socket loss.
 - **Local ADS servers** register their fixed port this way. The router then delivers requests for that port to them and routes their responses and notifications back.

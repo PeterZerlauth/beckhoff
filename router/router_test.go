@@ -751,3 +751,44 @@ func TestConnectRemoteDialFailure(t *testing.T) {
 		t.Errorf("remotes = %d, want 0 after a failed dial", n)
 	}
 }
+
+// TestIsLocalAddress verifies the local-interface check used by the
+// wildcard-bind listener match: the loopback address is local, an address
+// from no local interface is not.
+func TestIsLocalAddress(t *testing.T) {
+	if !isLocalAddress(net.ParseIP("127.0.0.1")) {
+		t.Error("127.0.0.1 is not reported as a local address")
+	}
+	if !isLocalAddress(net.IPv6loopback) {
+		t.Error("::1 is not reported as a local address")
+	}
+	// TEST-NET-3: reserved for documentation, never assigned to an
+	// interface of a dev machine running the suite.
+	if isLocalAddress(net.ParseIP("203.0.113.1")) {
+		t.Error("203.0.113.1 is reported as a local address")
+	}
+}
+
+// TestRemoteAddressMatches covers the configured-address matcher: bare IPs,
+// IP host:port pairs, mismatches, hostnames and malformed strings.
+func TestRemoteAddressMatches(t *testing.T) {
+	ip := net.ParseIP("192.168.1.21")
+	tests := []struct {
+		address string
+		want    bool
+	}{
+		{"192.168.1.21", true},
+		{"192.168.1.21:48898", true},
+		{"192.168.1.22", false},
+		{"192.168.1.22:48898", false},
+		{"router.example.com", false},
+		{"router.example.com:48898", false},
+		{"", false},
+		{"not an address", false},
+	}
+	for _, tc := range tests {
+		if got := remoteAddressMatches(tc.address, ip); got != tc.want {
+			t.Errorf("remoteAddressMatches(%q, %v) = %v, want %v", tc.address, ip, got, tc.want)
+		}
+	}
+}

@@ -399,6 +399,121 @@ func BenchmarkDataTypeParse(b *testing.B) {
 	}
 }
 
+// TestParseDataTypeMalformedOptionalSections exercises the failure paths of
+// the unmodeled optional sections: a malformed section makes the entry
+// unparseable, and the parser must skip it on its declared length and keep
+// the stream aligned for the next entry (the official resync behavior).
+func TestParseDataTypeMalformedOptionalSections(t *testing.T) {
+	// refactorChain builds n refactor-info links that all carry the next
+	// bit, so the chain exceeds the official limit.
+	refactorChain := func(n int) []byte {
+		var buf []byte
+		for i := 0; i < n; i++ {
+			buf = binary.LittleEndian.AppendUint32(buf, refactorInfoNextBit|1)
+			buf = binary.LittleEndian.AppendUint16(buf, 1)
+			buf = append(buf, 'a', 0)
+		}
+		return buf
+	}
+
+	tests := []struct {
+		name     string
+		flag     DataTypeFlags
+		sections []byte
+	}{
+		{"TypeGuidTruncated", DataTypeFlagTypeGuid, make([]byte, 15)},
+		{"CopyMaskTruncated", DataTypeFlagCopyMask, nil},
+		{"MethodInfosCountTruncated", DataTypeFlagMethodInfos, []byte{1}},
+		{"MethodInfosEntryLenTruncated", DataTypeFlagMethodInfos, []byte{1, 0, 8, 0}},
+		{"MethodInfosEntryLenTooSmall", DataTypeFlagMethodInfos, []byte{1, 0, 2, 0, 0, 0, 0, 0, 0, 0}},
+		{"MethodInfosEntryLenOverSpan", DataTypeFlagMethodInfos, []byte{1, 0, 100, 0, 0, 0}},
+		{"AttributesCountTruncated", DataTypeFlagAttributes, []byte{1}},
+		{"AttributesNameMissing", DataTypeFlagAttributes, []byte{1, 0}},
+		{"AttributesNameTruncated", DataTypeFlagAttributes, []byte{1, 0, 2, 'o'}},
+		{"AttributesValueMissing", DataTypeFlagAttributes, []byte{1, 0, 1, 'o', 0}},
+		{"AttributesValueTruncated", DataTypeFlagAttributes, []byte{1, 0, 1, 'o', 0, 1, '1'}},
+		{"EnumInfosCountTruncated", DataTypeFlagEnumInfos, []byte{1}},
+		{"EnumInfosNameTruncated", DataTypeFlagEnumInfos, []byte{1, 0, 2, 'A'}},
+		{"EnumInfosValueTruncated", DataTypeFlagEnumInfos, []byte{1, 0, 1, 'A', 0, 1}},
+		{"RefactorInfoHeaderTruncated", DataTypeFlagRefactorInfo, []byte{1, 0, 0, 1}},
+		{"RefactorInfoNameTruncated", DataTypeFlagRefactorInfo, []byte{1, 0, 0, 0, 2, 0, 'a'}},
+		{"RefactorInfoChainTooLong", DataTypeFlagRefactorInfo, refactorChain(maxRefactorInfoChain + 1)},
+		{"DeRefsCountTruncated", DataTypeFlagDeRefTypeItem, []byte{1}},
+		{"DeRefsOverSpan", DataTypeFlagDeRefTypeItem, append([]byte{2, 0}, make([]byte, 16)...)},
+		{"ExtendedEnumInfosCountTruncated", DataTypeFlagExtendedEnumInfos, []byte{1}},
+		{"ExtendedEnumInfosItemLenTruncated", DataTypeFlagExtendedEnumInfos, []byte{1, 0, 4}},
+		{"ExtendedEnumInfosItemLenTooSmall", DataTypeFlagExtendedEnumInfos, []byte{1, 0, 1, 0}},
+		{"ExtendedEnumInfosItemLenOverSpan", DataTypeFlagExtendedEnumInfos, []byte{1, 0, 100, 0}},
+		{"SoftwareProtectionHeaderTruncated", DataTypeFlagSoftwareProtection, []byte{1, 0, 0}},
+		{"SoftwareProtectionOverSpan", DataTypeFlagSoftwareProtection, []byte{2, 0, 0, 0, 1, 0}},
+		{"ExtendedFlagsTruncated", DataTypeFlagExtendedFlags, make([]byte, 3)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Build the entry without the section flag so the encoder
+			// emits nothing for it, then set the flag bit in the header
+			// and append the malformed section bytes. The modeled
+			// sections (type GUID, copy mask, enum infos, extended
+			// flags) would otherwise be emitted valid by the encoder.
+			e := primitiveDataTypeEntry("MALFORMED", ads.DtInt16, 2)
+			buf := BuildDataTypeEntries([]*DataTypeEntry{e})
+			flags := binary.LittleEndian.Uint32(buf[28:32])
+			binary.LittleEndian.PutUint32(buf[28:32], flags|uint32(tc.flag))
+			blob := append(buf, tc.sections...)
+			binary.LittleEndian.PutUint32(blob[0:4], uint32(len(blob)))
+
+			// A valid entry follows: the stream must stay aligned.
+			blob = append(blob, BuildDataTypeEntries([]*DataTypeEntry{
+				primitiveDataTypeEntry("AFTER", ads.DtInt16, 2),
+			})...)
+
+			entries := ParseDataTypeEntries(blob)
+			if len(entries) != 1 || entries[0].EntryName != "AFTER" {
+				t.Fatalf("entries = %+v, want only AFTER after skipping the malformed entry", entries)
+			}
+		})
+	}
+}
+
+// TestStreamOffsetAfterEntriesMalformed covers the failure paths of the
+// chunked-upload offset walker.
+func TestStreamOffsetAfterEntriesMalformed(t *testing.T) {
+	good := BuildDataTypeEntries([]*DataTypeEntry{primitiveDataTypeEntry("INT", ads.DtInt16, 2)})
+
+	t.Run("TruncatedLengthHeader", func(t *testing.T) {
+		if _, ok := StreamOffsetAfterEntries([]byte{1, 2}, 1); ok {
+			t.Error("two-byte blob accepted, want false")
+		}
+	})
+
+	t.Run("EntryLenTooSmall", func(t *testing.T) {
+		blob := make([]byte, dataTypeEntryMinSize)
+		binary.LittleEndian.PutUint32(blob[0:4], 10) // below the minimum
+		if _, ok := StreamOffsetAfterEntries(blob, 1); ok {
+			t.Error("undersized entry length accepted, want false")
+		}
+	})
+
+	t.Run("EntryLenOverBlob", func(t *testing.T) {
+		blob := make([]byte, 8)
+		binary.LittleEndian.PutUint32(blob[0:4], 1000)
+		if _, ok := StreamOffsetAfterEntries(blob, 1); ok {
+			t.Error("over-declared entry length accepted, want false")
+		}
+	})
+
+	t.Run("ValidStream", func(t *testing.T) {
+		off, ok := StreamOffsetAfterEntries(good, 1)
+		if !ok {
+			t.Fatal("valid stream rejected")
+		}
+		if off != len(good) {
+			t.Errorf("offset = %d, want %d", off, len(good))
+		}
+	})
+}
+
 func BenchmarkDataTypeBuild(b *testing.B) {
 	entry := &DataTypeEntry{
 		EntryName: "ST_BENCH", TypeName: "ST_BENCH", BaseTypeID: ads.DtBigType,

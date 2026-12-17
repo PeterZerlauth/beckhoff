@@ -2,6 +2,7 @@ package router
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -593,4 +594,49 @@ func TestRouterDiscoveryBindFailureKeepsRouterUp(t *testing.T) {
 		t.Fatalf("start with occupied discovery port: %v", err)
 	}
 	t.Cleanup(r.Stop)
+}
+
+// TestRemoteAddressIP covers the configured-address parser: bare IPs, IP
+// host:port pairs, hostnames and malformed strings.
+func TestRemoteAddressIP(t *testing.T) {
+	tests := []struct {
+		address string
+		want    string // "" means nil
+	}{
+		{"192.168.1.21", "192.168.1.21"},
+		{"127.0.0.1:48898", "127.0.0.1"},
+		{"10.0.0.1", "10.0.0.1"},
+		{"router.example.com", ""},
+		{"router.example.com:48898", ""},
+		{"", ""},
+		{"not an address", ""},
+	}
+	for _, tc := range tests {
+		got := remoteAddressIP(tc.address)
+		if tc.want == "" {
+			if got != nil {
+				t.Errorf("remoteAddressIP(%q) = %v, want nil", tc.address, got)
+			}
+			continue
+		}
+		if got == nil || got.String() != tc.want {
+			t.Errorf("remoteAddressIP(%q) = %v, want %s", tc.address, got, tc.want)
+		}
+	}
+}
+
+// TestRouteResultCode maps the internal route errors onto the discovery
+// result codes; unknown errors fall back to resultInternal.
+func TestRouteResultCode(t *testing.T) {
+	tests := []struct {
+		err  error
+		want int32
+	}{{errRouteExists, resultRouteExists}, {errRouteNotFound, resultRouteNotFound},
+		{errRouterStopping, resultRouterStopping},
+		{errors.New("boom"), resultInternal}}
+	for _, tc := range tests {
+		if got := routeResultCode(tc.err); got != tc.want {
+			t.Errorf("routeResultCode(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
 }
