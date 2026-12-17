@@ -27,7 +27,7 @@ type Router struct {
 
 	localNetId ams.NetId
 
-	routes  map[routeKey]*Client  // local devices, by NetId + port
+	routes  map[routeKey]*Client  // local devices, by NetId + port // refactor to *RouteEntry
 	remotes map[ams.NetId]*Client // remote routers, by NetId only
 	clients map[*Client]struct{}
 
@@ -90,7 +90,6 @@ func NewRouter() *Router {
 }
 
 /* ===================== START ===================== */
-
 func (r *Router) Start() error {
 	r.configPath = "settings.json"
 	cfg, err := LoadConfig(r.configPath)
@@ -202,7 +201,6 @@ func listenRetry(addr string, port int) (net.Listener, error) {
 }
 
 /* ===================== STOP ===================== */
-
 func (r *Router) Stop() {
 	r.once.Do(func() {
 		r.log.Info("Ads router stop")
@@ -234,7 +232,6 @@ func (r *Router) Stop() {
 }
 
 /* ===================== ACCEPT LOOP ===================== */
-
 func (r *Router) acceptLoop() {
 	for {
 		select {
@@ -348,7 +345,6 @@ func (r *Router) RemoveClient(c *Client) {
 }
 
 /* ===================== FORWARD ===================== */
-
 func (r *Router) Forward(dest ams.NetId, destPort uint16, data []byte) error {
 	select {
 	case <-r.stop:
@@ -392,7 +388,6 @@ func (r *Router) Forward(dest ams.NetId, destPort uint16, data []byte) error {
 var forwardTimeout = 5 * time.Second
 
 /* ===================== REMOTE CONNECTION ===================== */
-
 // Remote-connection timing knobs; variables so tests can shorten them.
 var (
 	initialRemoteBackoff = time.Second
