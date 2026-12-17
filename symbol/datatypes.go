@@ -189,8 +189,11 @@ type DataTypeEntry struct {
 	HashValue     uint32
 	TypeHashValue uint32
 
-	// Size is the type's size in bytes; Offset its bit offset within a
-	// containing instance (sub-item entries carry the member layout).
+	// Size is the type's size in bytes; Offset its offset within a
+	// containing instance (sub-item entries carry the member layout). Both
+	// are in bytes, except for members carrying the BitValues flag, whose
+	// Offset and Size are in bits (the official Member.Offset rule: "in
+	// bits or bytes dependent on IsBitType").
 	Size   uint32
 	Offset uint32
 

@@ -88,9 +88,11 @@ type Client struct {
 	// cachedSymbols and cachedDataTypes hold the results of the last
 	// UploadSymbols/UploadDataTypes call (the symbol-loader pattern):
 	// Symbols()/DataTypes() return them without another round trip.
-	// Guarded by mu.
+	// typeRegistry indexes cachedDataTypes for the typed-value codec
+	// (ReadValue/WriteValue). Guarded by mu.
 	cachedSymbols   []SymbolInfo
 	cachedDataTypes []*symbol.DataTypeEntry
+	typeRegistry    *symbol.TypeRegistry
 
 	// inflightMu guards the single in-flight request; the reader goroutine
 	// routes responses to it.

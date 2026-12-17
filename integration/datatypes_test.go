@@ -26,7 +26,7 @@ func TestSymbolLoaderEndToEnd(t *testing.T) {
 		Size: 8, Flags: symbol.DataTypeFlagDataType,
 		SubItems: []*symbol.DataTypeEntry{
 			{EntryName: "X", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 0},
-			{EntryName: "Y", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 32},
+			{EntryName: "Y", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 4},
 		},
 	})
 	ss.AddDataType(&symbol.DataTypeEntry{
@@ -72,7 +72,7 @@ func TestSymbolLoaderEndToEnd(t *testing.T) {
 		t.Fatalf("uploaded %d data types, want 2", len(types))
 	}
 	if types[0].EntryName != "ST_POINT" || len(types[0].SubItems) != 2 ||
-		types[0].SubItems[0].EntryName != "X" || types[0].SubItems[1].Offset != 32 {
+		types[0].SubItems[0].EntryName != "X" || types[0].SubItems[1].Offset != 4 {
 		t.Errorf("ST_POINT = %+v, want the struct with X and Y", types[0])
 	}
 	if types[1].EntryName != "E_COLOR" || len(types[1].Enums) != 1 ||

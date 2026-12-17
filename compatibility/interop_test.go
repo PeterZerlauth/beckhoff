@@ -10,8 +10,8 @@
 //
 // Fixed ports (router 48994, C# server 25094, Go server 25093; official
 // router 48993/48992 with Go server 25092 and C# server 25091; sum-command Go
-// server 25099; state-change Go server 25100): never run this suite
-// concurrently with another test suite.
+// server 25099; state-change Go server 25100; typed-struct router 48995 with
+// Go server 25102): never run this suite concurrently with another test suite.
 package compatibility
 
 import (

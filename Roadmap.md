@@ -23,14 +23,6 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 
 ## Next
 
-### [P1] Type system: typed marshalling from data-type descriptions
-
-- **Status:** Todo
-- **Context / impact:** `symbol/datatypes.go` parses and encodes `DataTypeEntry` (the 0xF00E upload stream), and the client uploads and caches types (`client/symbol.go UploadDataTypes`, `DataTypes()`), but no codec builds typed values from them: `symbol.DecodeValue` is primitives-only and structs/arrays/enums fall back to raw `[]byte`; there is no typed write (only `WriteString`/`WriteAny`). Structs and arrays are the dominant PLC data shape, and typed access is the official stack's headline capability (`Symbol.ReadValue`, `ReadAnyValue<T>`, `Connection.WriteValue` in `Beckhoff.TwinCAT.Ads` / `TwinCAT.Ads.TypeSystem`). This is also the prerequisite for typed device notifications (P3 item below) and for the ads sample repo's B5.
-- **Next step:** Add a type registry over `DataTypeEntry` (name/size/offset/base-type/SubItems/ArrayInfo/EnumInfo) with decode+encode for structs, arrays and enums (ANSI and Unicode strings); wire it into `client ReadValue`/`ReadValueAs[T]` plus a new typed write API (`WriteValue`/`WriteValueAs[T]`); keep the raw-byte APIs and the raw fallback unchanged.
-- **Acceptance criteria:** Round-trip tests for struct/array/enum symbols against the C# compatibility stack (`compatibility/`); `ReadValueAs[T]` succeeds for struct symbols; the typed write API is covered by tests; raw APIs unchanged; no hot-path regression in the client benchmarks.
-- **References:** `symbol/datatypes.go`, `symbol/symbol.go` (`DecodeValue`), `client/symbol.go`, official `Beckhoff.TwinCAT.Ads.TypeSystem`, github.com/Beckhoff/TF6000_ADS_DOTNET_V5_Samples (AdsSymbolicServerSample); gap-analysis resolution of 2026-12-17 (this file's Completed section).
-
 ### [P1] Secure ADS: router-to-router TLS (port 8016)
 
 - **Status:** Todo
@@ -49,8 +41,8 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 
 ### [P3] Typed device notification samples
 
-- **Status:** Blocked
-- **Context / impact:** Blocked by the P1 type-system item. Subscribers decode `DeviceNotification.Data` manually (`client/client.go`, raw `[]byte`); the official stack delivers typed notification values (`WhenNotification` → typed `Value`). A real ergonomics gap for struct/enum subscriptions, but a consumer of the type registry.
+- **Status:** Todo
+- **Context / impact:** Unblocked by the completed P1 type-system item (the `symbol.TypeRegistry` + `Decode` codec it needs now exists). Subscribers decode `DeviceNotification.Data` manually (`client/client.go`, raw `[]byte`); the official stack delivers typed notification values (`WhenNotification` → typed `Value`). A real ergonomics gap for struct/enum subscriptions, but a consumer of the type registry.
 - **Next step:** Add a typed subscription helper (e.g. `AddDeviceNotificationTyped[T]` or a notifier wrapper) that decodes samples via `SymbolInfo.DataType` + the uploaded `DataTypeEntry`.
 - **Acceptance criteria:** Typed struct/enum notification decoding covered by round-trip tests; docs/example.
 - **References:** `client/client.go`, `client/symbol.go`, `symbol/datatypes.go`; Beckhoff `WhenNotification` sample usage.
@@ -187,6 +179,12 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 - **Outcome:** All six candidates re-verified against the current code and the official 7.0.453 API, then resolved: **promoted** — type system/typed marshalling (P1, absorbs the typed read/write candidate: one type registry + encoder is the single root cause), router notification handle tracking + disconnect cleanup (P2), typed device notification samples (P3, blocked by the type-system item); **dropped** — typed read/write API (duplicate of the type-system item), `SymbolServer` abstraction (Go `SymbolicServer` matches the official `AdsSymbolicServer` scope; the official typed symbol objects are client-side TypeSystem, covered by the promoted item), server-initiated `WriteControl` (premise invalid: WriteControl is strictly client→server in the official stack; server→client state flows through the state notifications the Go stack has). Two new gaps flagged: Secure ADS/TLS 8016 (promoted as a P1 item) and NetID connection-sharing rules (P3 flag, decide on requirement first). The promoted items are now in Next with scoped drafts.
 - **Validation:** each verdict carries code references (file paths) and official-API evidence; the promoted drafts follow the item template.
 - **References:** the promoted items in Next; `specifications/router_specs.md` §4.4; official `TwinCAT.Ads` / `TwinCAT.Ads.Server` 7.0.453.
+
+### [P1] Type system: typed marshalling from data-type descriptions — completed 2026-12-17
+
+- **Outcome:** A typed-value codec built on the uploaded `DataTypeEntry` table. `symbol.TypeRegistry` (case- and whitespace-insensitive name lookup) resolves an entry's `TypeName` reference — the official resolution rule for array element types, enum base types and struct member types — and `symbol.Decode`/`Encode`/`ConvertTo` marshal structs (dynamic `map[string]any` ↔ Go struct, `ads:"name"` tag honored), arrays (nested `[]any`, multi-dimensional, outermost dimension first), enums (base integer; encode from integer or enumerator name) and primitives, with BitValues struct members at bit offsets. The client wires it in: `ReadValue`/`Symbol.Value` decode typed with a primitive/raw fallback when the symbol's type is not in the table, `ReadValueAs[T]` reshapes struct/slice/array targets (primitive targets keep their strict exact-match contract), and a new typed write API (`WriteValue`/`WriteValueByName`/`WriteValueAs[T]`/`WriteValueByNameAs[T]`) encodes and writes. Raw-byte APIs and the raw fallback are unchanged. Member `Offset`/`Size` semantics corrected to bytes (bits only for `DataTypeFlagBitValues` members) across the codec, tests and fixtures.
+- **Validation:** `symbol/marshal_test.go` (codec round trips, 0xF00E wire round trip, BitValues, error paths, `ConvertTo`, `EncodePrimitiveValue`); `integration/typed_test.go` (end-to-end typed struct/array/enum read/write, generic wrappers, primitive/unknown fallback); `compatibility/struct_test.go` + the C# harness's new `struct` mode prove the typed wire layout byte-exact against the official stack in both directions (official write → Go typed read, Go typed write → official raw read). Full `go test ./...` green; `-race` green on symbol/client/integration/compatibility; gofmt and `go vet ./...` clean. Client hot path unchanged: `BenchmarkClientReadValueByName` at/below its baseline (`BenchmarkClientRead` control confirms the machine ran ~5% faster); `BenchmarkClientUploadDataTypes` grew +288 B / +3 allocs/op from the one-time registry build (a setup path, not a hot path).
+- **References:** `symbol/registry.go`, `symbol/marshal.go`, `symbol/marshal_base.go`, `symbol/marshal_test.go`, `client/symbol.go`, `integration/typed_test.go`, `compatibility/struct_test.go`, `compatibility/csharp/RouterInterop/Program.cs`.
 
 ---
 

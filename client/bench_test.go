@@ -343,7 +343,7 @@ func BenchmarkClientUploadDataTypes(b *testing.B) {
 			Size: 8, Flags: symbol.DataTypeFlagDataType,
 			SubItems: []*symbol.DataTypeEntry{
 				{EntryName: "X", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 0},
-				{EntryName: "Y", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 32},
+				{EntryName: "Y", TypeName: "REAL", BaseTypeID: ads.DtReal32, Size: 4, Offset: 4},
 			},
 		},
 		{EntryName: "E_BENCH", TypeName: "E_BENCH", BaseTypeID: ads.DtInt16,

@@ -364,7 +364,7 @@ func BenchmarkSymbolDataTypeUpload(b *testing.B) {
 			BaseTypeID: ads.DtBigType, Size: 16, Flags: symbol.DataTypeFlagDataType,
 			SubItems: []*symbol.DataTypeEntry{
 				{EntryName: "A", TypeName: "INT", BaseTypeID: ads.DtInt16, Size: 2, Offset: 0},
-				{EntryName: "B", TypeName: "DINT", BaseTypeID: ads.DtInt32, Size: 4, Offset: 16},
+				{EntryName: "B", TypeName: "DINT", BaseTypeID: ads.DtInt32, Size: 4, Offset: 4},
 			},
 		})
 	}

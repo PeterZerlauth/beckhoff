@@ -23,11 +23,20 @@
 //	                                line per command for the Go benchmark
 //	                                driver (benchmark/csharp_test.go). See
 //	                                benchmark/README.md for the methodology.
+//	struct write <netId> <amsPort> <ig> <offset> <hex>
+//	struct read  <netId> <amsPort> <ig> <offset> <size>
+//	                                — raw byte read/write at an index-group
+//	                                address through the official stack, for
+//	                                the typed-wire compatibility test
+//	                                (compatibility/struct_test.go): write
+//	                                prints STRUCTWROTE <code>, read prints
+//	                                STRUCTREAD 0 <hex> <float interpretations>.
 //
 // Exit codes: 0 on success, 1 on usage/setup errors, 2 on protocol failure
 // (an unexpected error code or value).
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
 using TwinCAT.Ads;
 using TwinCAT.Ads.Server;
 
@@ -47,6 +56,8 @@ switch (args[0])
 		return RunNotify(args);
 	case "bench":
 		return RunBench(args);
+	case "struct":
+		return RunStruct(args);
 	default:
 		await Console.Error.WriteLineAsync($"unknown mode '{args[0]}'");
 		return 1;
@@ -340,6 +351,77 @@ static int RunBench(string[] args)
 
 	Console.Out.Flush();
 	return 0;
+}
+
+static int RunStruct(string[] args)
+{
+	// Raw byte read/write at an index-group address, for the typed-wire
+	// compatibility test: the Go typed encoder's output must arrive here
+	// verbatim, and bytes written here must decode through the Go typed
+	// reader. Floats are printed with the official stack's little-endian
+	// interpretation so the Go test can cross-check both hex and values.
+	//
+	//	struct write <netId> <amsPort> <ig> <offset> <hex>
+	//	struct read <netId> <amsPort> <ig> <offset> <size>
+	if (args.Length < 2)
+	{
+		Console.Error.WriteLine("usage: RouterInterop struct <write|read> <netId> <amsPort> <ig> <offset> <hex|size>");
+		return 1;
+	}
+	var mode = args[1];
+	if (args.Length < 6)
+	{
+		Console.Error.WriteLine("usage: RouterInterop struct <write|read> <netId> <amsPort> <ig> <offset> <hex|size>");
+		return 1;
+	}
+	var netId = args[2];
+	var port = ushort.Parse(args[3]);
+	var ig = uint.Parse(args[4]);
+	var offset = uint.Parse(args[5]);
+
+	using var client = new AdsClient();
+	client.Connect(netId, port);
+
+	try
+	{
+		switch (mode)
+		{
+			case "write":
+				if (args.Length < 7)
+				{
+					Console.Error.WriteLine("struct write needs a hex payload");
+					return 1;
+				}
+				client.Write(ig, offset, Convert.FromHexString(args[6]));
+				Console.WriteLine("STRUCTWROTE 0");
+				return 0;
+
+			case "read":
+				if (args.Length < 7 || !int.TryParse(args[6], out var size) || size <= 0)
+				{
+					Console.Error.WriteLine("struct read needs a positive size");
+					return 1;
+				}
+				var buf = client.ReadAsResult(ig, offset, size).Data;
+				var parts = new List<string> { Convert.ToHexString(buf.ToArray()).ToLowerInvariant() };
+				for (int i = 0; i + 4 <= buf.Length; i += 4)
+				{
+					parts.Add(BinaryPrimitives.ReadSingleLittleEndian(buf.Span.Slice(i, 4))
+						.ToString("R", CultureInfo.InvariantCulture));
+				}
+				Console.WriteLine($"STRUCTREAD 0 {string.Join(" ", parts)}");
+				return 0;
+
+			default:
+				Console.Error.WriteLine($"unknown struct mode '{mode}'");
+				return 1;
+		}
+	}
+	catch (AdsErrorException e)
+	{
+		Console.WriteLine($"STRUCT{mode.ToUpperInvariant()}-FAIL {(int)(uint)e.ErrorCode}");
+		return 2;
+	}
 }
 
 /// <summary>

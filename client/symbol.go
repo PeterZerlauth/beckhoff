@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -301,6 +302,23 @@ func (c *Client) ReadValue(info *SymbolInfo) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.decodeValue(info, buf)
+}
+
+// decodeValue marshals raw symbol bytes: through the uploaded data type
+// table when the symbol's type resolves there (structs become
+// map[string]any, arrays nested []any, enums their base integer), otherwise
+// via the primitive DecodeValue — the raw fallback for symbols whose type
+// is not described by the table.
+func (c *Client) decodeValue(info *SymbolInfo, buf []byte) (any, error) {
+	c.mu.Lock()
+	registry := c.typeRegistry
+	c.mu.Unlock()
+	if registry != nil && info.Type != "" {
+		if entry, ok := registry.Lookup(info.Type); ok {
+			return symbol.Decode(registry, entry, buf)
+		}
+	}
 	return symbol.DecodeValue(info.DataType, buf), nil
 }
 
@@ -318,20 +336,40 @@ func (c *Client) ReadValueByName(name string) (any, error) {
 // a package-level function because Go only allows type parameters on
 // functions: ReadValueAs[uint32](c, info).
 //
-// T must be the Go type the symbol's DataType decodes to (int16 for an INT
-// symbol, uint32 for a UDINT, ...); a mismatch is reported as an error.
+// T is the Go type the symbol's value marshals to: the Go type the symbol's
+// DataType decodes to for primitives (int16 for an INT symbol, uint32 for a
+// UDINT, ...) — a primitive target must match the decoded type exactly, a
+// mismatch is reported as an error. For struct and slice/array targets the
+// dynamic map[string]any / []any decode form is reshaped into T by member
+// and element name (case-insensitive, `ads:"name"` tag honored).
 func ReadValueAs[T any](c *Client, info *SymbolInfo) (T, error) {
+	var zero T
 	v, err := c.ReadValue(info)
 	if err != nil {
-		var zero T
 		return zero, err
 	}
 	out, ok := v.(T)
-	if !ok {
-		var zero T
-		return zero, fmt.Errorf("ads readvalue: symbol %q decodes to %T, want %T", info.Name, v, zero)
+	if ok {
+		return out, nil
 	}
-	return out, nil
+
+	// Only complex targets reshape: primitive reads keep their strict
+	// exact-match contract, so a UDINT symbol read as int32 reports the
+	// mismatch instead of silently converting.
+	target := reflect.TypeOf((*T)(nil)).Elem()
+	switch target.Kind() {
+	case reflect.Struct, reflect.Slice, reflect.Array:
+		converted, cerr := symbol.ConvertTo(v, target)
+		if cerr != nil {
+			return zero, fmt.Errorf("ads readvalue: symbol %q: %w", info.Name, cerr)
+		}
+		out, ok = converted.(T)
+		if !ok {
+			return zero, fmt.Errorf("ads readvalue: symbol %q decodes to %T, want %T", info.Name, v, zero)
+		}
+		return out, nil
+	}
+	return zero, fmt.Errorf("ads readvalue: symbol %q decodes to %T, want %T", info.Name, v, zero)
 }
 
 // ReadValueByNameAs resolves the symbol name with SymbolInfoByName and reads
@@ -373,6 +411,89 @@ func (c *Client) WriteStringByName(name, s string) error {
 		return err
 	}
 	return c.WriteString(info, s)
+}
+
+/* ===================== TYPED WRITES ===================== */
+
+// WriteValue marshals value into the symbol's raw bytes and writes them —
+// the typed inverse of ReadValue. Structs accept a map[string]any (the
+// dynamic decode form) or a Go struct (fields matched by member name,
+// case-insensitive, `ads:"name"` tag honored); arrays accept slices and
+// nested forms; enums accept their base integer or an enumerator name;
+// primitives accept the Go values ReadValue produces.
+//
+// The symbol's type resolves through the data type table uploaded by
+// UploadDataTypes; symbols whose type is not in the table fall back to
+// primitive encoding by DataType (strings, numbers, BOOL). The raw-byte
+// APIs (Write, WriteByName, WriteByHandle, WriteAny) are unchanged.
+func (c *Client) WriteValue(info *SymbolInfo, value any) error {
+	if info == nil {
+		return errors.New("ads writevalue: nil symbol")
+	}
+	data, err := c.encodeTypedValue(info, value)
+	if err != nil {
+		return err
+	}
+	if info.IndexGroup != 0 {
+		// Fast path: the resolved address allows a single Write.
+		return c.Write(info.IndexGroup, info.IndexOffset, data)
+	}
+	return c.WriteByName(info.Name, data)
+}
+
+// WriteValueByName resolves the symbol name with SymbolInfoByName and
+// writes the marshalled value to it (see WriteValue).
+func (c *Client) WriteValueByName(name string, value any) error {
+	info, err := c.SymbolInfoByName(name)
+	if err != nil {
+		return err
+	}
+	return c.WriteValue(info, value)
+}
+
+// WriteValueAs marshals value of the static type T to the symbol and writes
+// it (see WriteValue). It is a package-level function because Go only
+// allows type parameters on functions: WriteValueAs[Point](c, info, p).
+func WriteValueAs[T any](c *Client, info *SymbolInfo, value T) error {
+	return c.WriteValue(info, value)
+}
+
+// WriteValueByNameAs resolves the symbol name with SymbolInfoByName and
+// writes the marshalled value to it (see WriteValueAs).
+func WriteValueByNameAs[T any](c *Client, name string, value T) error {
+	info, err := c.SymbolInfoByName(name)
+	if err != nil {
+		return err
+	}
+	return c.WriteValue(info, value)
+}
+
+// encodeTypedValue marshals value for the symbol: through the uploaded data
+// type table when its type resolves there, otherwise through the primitive
+// encoder for its DataType.
+func (c *Client) encodeTypedValue(info *SymbolInfo, value any) ([]byte, error) {
+	c.mu.Lock()
+	registry := c.typeRegistry
+	c.mu.Unlock()
+	if registry != nil && info.Type != "" {
+		if entry, ok := registry.Lookup(info.Type); ok {
+			data, err := symbol.Encode(registry, entry, value)
+			if err != nil {
+				return nil, fmt.Errorf("ads writevalue: symbol %q: %w", info.Name, err)
+			}
+			return data, nil
+		}
+	}
+
+	size := int(info.Size)
+	if size == 0 {
+		size = 1 // bit symbols report a size of 0
+	}
+	data, err := symbol.EncodePrimitiveValue(info.DataType, value, size)
+	if err != nil {
+		return nil, fmt.Errorf("ads writevalue: symbol %q: type %q: %w", info.Name, info.Type, err)
+	}
+	return data, nil
 }
 
 /* ===================== SYMBOL UPLOAD ===================== */
@@ -519,6 +640,7 @@ func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 	if info.DataTypeCount == 0 || info.DataTypesBlockSize == 0 {
 		c.mu.Lock()
 		c.cachedDataTypes = nil
+		c.typeRegistry = nil
 		c.mu.Unlock()
 		return nil, nil
 	}
@@ -553,6 +675,7 @@ func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 
 	c.mu.Lock()
 	c.cachedDataTypes = entries
+	c.typeRegistry = symbol.NewTypeRegistry(entries)
 	c.mu.Unlock()
 	return entries, nil
 }
@@ -639,7 +762,9 @@ func (s *Symbol) ReadWrite(readBuf, writeData []byte) error {
 	})
 }
 
-// Value reads the symbol's value and marshals it like Client.ReadValue.
+// Value reads the symbol's value and marshals it like Client.ReadValue
+// (typed through the uploaded data type table when the symbol's type
+// resolves there).
 func (s *Symbol) Value() (any, error) {
 	size := int(s.info.Size)
 	if size == 0 {
@@ -649,7 +774,7 @@ func (s *Symbol) Value() (any, error) {
 	if err := s.Read(buf); err != nil {
 		return nil, err
 	}
-	return symbol.DecodeValue(s.info.DataType, buf), nil
+	return s.c.decodeValue(&s.info, buf)
 }
 
 // Release frees the cached handle with the server. It is safe to call
