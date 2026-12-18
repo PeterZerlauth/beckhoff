@@ -23,6 +23,11 @@ Gaps against the official Beckhoff C# ADS stack (`TwinCAT.Ads` / `TwinCAT.Ads.Se
 
 ## Next
 
+### [P3] secure ads router
+
+  - **Status:** Todo
+  (https://infosys.beckhoff.com/english.php?content=../content/1033/secure_ads/index.html&id= , needs to implemented as the orginal beckhoff one, specs are enough)
+
 ### [P3] Typed device notification samples
 
 - **Status:** Todo
