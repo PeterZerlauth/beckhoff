@@ -1,3 +1,22 @@
+package client
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/allocator"
+	"github.com/PeterZerlauth/beckhoff/ams"
+	"github.com/PeterZerlauth/beckhoff/symbol"
+)
+
 // ConnectAddress establishes a connection to the given ADS device address.
 func (c *Client) ConnectAddress(addr ams.Address) error {
 	c.mu.Lock()
