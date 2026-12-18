@@ -60,6 +60,7 @@ The implementation is experimental. Current areas of work include:
 
 - No per-device authorization: remote AMS traffic has full endpoint access.
 - Secure ADS links exist only between Go routers — the official Beckhoff router does not implement Secure ADS, so interoperability with it is not established.
+  (https://infosys.beckhoff.com/english.php?content=../content/1033/secure_ads/index.html&id= , needs to implemented as the orginal beckhoff one, specs are enough)
 - Notification cleanup on disconnect covers local clients; handles that remote subscribers hold on a local server are not cleaned up when a remote link drops (`router_specs.md` 4.4).
 - NetID connection sharing and the official duplicate-port rules (`0x506`) are not implemented.
 - PLC/TwinCAT-VM and `adstool` remote interop is still open.
