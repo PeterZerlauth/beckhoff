@@ -17,6 +17,15 @@ import (
 	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
+/* ===================== CONNECT ======================== */
+func (c *Client) Connect(netid string, port uint16) error {
+	nid, err := ams.ParseNetId(netid)
+	if err != nil {
+		return err
+	}
+	return c.ConnectAddress(ams.Address{NetId: nid, Port: port})
+}
+
 // ConnectAddress establishes a connection to the given ADS device address.
 func (c *Client) ConnectAddress(addr ams.Address) error {
 	c.mu.Lock()
