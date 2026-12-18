@@ -203,15 +203,6 @@ func (c *Client) SetRouterAddress(addr string) {
 	c.mu.Unlock()
 }
 
-/* ===================== CONNECT ======================== */
-func (c *Client) Connect(netid string, port uint16) error {
-	nid, err := ams.ParseNetId(netid)
-	if err != nil {
-		return err
-	}
-	return c.ConnectAddress(ams.Address{NetId: nid, Port: port})
-}
-
 // register performs the official PortConnect handshake: [cmd=0x1000][len=2]
 // [port (LE16)] with port 0 (UNFIXEDPORT) in, and the router-assigned source
 // address [cmd=0x1000][len=8][netid (6)][port (LE16)] out.
