@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/client"
 	"github.com/PeterZerlauth/beckhoff/logger"
 	"github.com/PeterZerlauth/beckhoff/router"
@@ -123,7 +124,7 @@ func TestStateChangeInterop(t *testing.T) {
 		t.Fatalf("connect control client: %v", err)
 	}
 	defer goCli.Close()
-	if err := goCli.WriteControl(client.StateInfo{AdsState: wantState, DeviceState: wantDevice}); err != nil {
+	if err := goCli.WriteControl(ams.StateInfo{AdsState: wantState, DeviceState: wantDevice}); err != nil {
 		t.Fatalf("WriteControl: %v", err)
 	}
 

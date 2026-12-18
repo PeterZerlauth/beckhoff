@@ -1,5 +1,7 @@
 package ams
 
+import "time"
+
 const (
 	TcpHeaderSize = 6
 	HeaderSize    = 32
@@ -15,6 +17,10 @@ const (
 	// port (Beckhoff specifies TLS 1.2 between routers on TCP 8016,
 	// TwinCAT 3.1 Build 4024.0+). See specifications/router_specs.md §3.8.
 	SecureRouterTcpPort = 8016
+	// defaultRouterAddress is the standard AMS/TCP router endpoint.
+	DefaultRouterAddress = "127.0.0.1:48898"
+
+	DefaultTimeout = 5 * time.Second
 )
 
 // AMS/TCP command words: the first 2 bytes of the 6-byte AMS/TCP header.

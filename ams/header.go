@@ -3,6 +3,8 @@ package ams
 import (
 	"encoding/binary"
 	"fmt"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
 )
 
 // Header is the 32-byte AMS packet header.
@@ -74,4 +76,23 @@ func DecodeInto(data []byte, h *Header) error {
 	h.InvokeID = binary.LittleEndian.Uint32(data[28:32])
 
 	return nil
+}
+
+// StateInfo is the ADS state and the device state of an ADS server.
+type StateInfo struct {
+	AdsState    ads.ADSState
+	DeviceState uint16
+}
+
+// Version is the version of an ADS server.
+type Version struct {
+	Major byte
+	Minor byte
+	Build uint16
+}
+
+// DeviceInfo is the identification and version number of an ADS server.
+type DeviceInfo struct {
+	Name    string
+	Version Version
 }

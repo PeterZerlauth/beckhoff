@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
-	"github.com/PeterZerlauth/beckhoff/client"
+	"github.com/PeterZerlauth/beckhoff/ams"
 )
 
 // TestStateNotificationEndToEnd verifies the device state-change notification
@@ -18,8 +18,8 @@ func TestStateNotificationEndToEnd(t *testing.T) {
 
 	c := connectClient(t, serverPort1)
 
-	states := make(chan client.StateInfo, 8)
-	handle, err := c.RegisterStateNotification(func(info client.StateInfo) { states <- info })
+	states := make(chan ams.StateInfo, 8)
+	handle, err := c.RegisterStateNotification(func(info ams.StateInfo) { states <- info })
 	if err != nil {
 		t.Fatalf("RegisterStateNotification: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestStateNotificationEndToEnd(t *testing.T) {
 
 	// A state change through WriteControl pushes the new state and device
 	// word.
-	if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_STOP, DeviceState: 0x1234}); err != nil {
+	if err := c.WriteControl(ams.StateInfo{AdsState: ads.STATE_STOP, DeviceState: 0x1234}); err != nil {
 		t.Fatalf("WriteControl: %v", err)
 	}
 	select {
@@ -42,7 +42,7 @@ func TestStateNotificationEndToEnd(t *testing.T) {
 	}
 
 	// The same state again must not push (on-change semantics).
-	if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_STOP, DeviceState: 0x1234}); err != nil {
+	if err := c.WriteControl(ams.StateInfo{AdsState: ads.STATE_STOP, DeviceState: 0x1234}); err != nil {
 		t.Fatalf("WriteControl (same): %v", err)
 	}
 	select {
@@ -55,7 +55,7 @@ func TestStateNotificationEndToEnd(t *testing.T) {
 	if err := c.DeleteDeviceNotification(handle); err != nil {
 		t.Fatalf("DeleteDeviceNotification: %v", err)
 	}
-	if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_RUN}); err != nil {
+	if err := c.WriteControl(ams.StateInfo{AdsState: ads.STATE_RUN}); err != nil {
 		t.Fatalf("WriteControl (after delete): %v", err)
 	}
 	select {

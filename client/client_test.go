@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/client"
 	"github.com/PeterZerlauth/beckhoff/logger"
 	"github.com/PeterZerlauth/beckhoff/router"
@@ -269,7 +270,7 @@ func TestClient(t *testing.T) {
 	})
 
 	t.Run("WriteControl", func(t *testing.T) {
-		if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_STOP}); err != nil {
+		if err := c.WriteControl(ams.StateInfo{AdsState: ads.STATE_STOP}); err != nil {
 			t.Fatalf("WriteControl: %v", err)
 		}
 		state, err := c.ReadState()

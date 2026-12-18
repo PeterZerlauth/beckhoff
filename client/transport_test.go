@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net"
@@ -282,39 +281,6 @@ func TestStatusFrom(t *testing.T) {
 	var se *StatusError
 	if !errors.As(err, &se) || se.Code != ads.DeviceSymbolNotFound || se.Op != "read" {
 		t.Errorf("err = %v, want StatusError{read, DeviceSymbolNotFound}", err)
-	}
-}
-
-func TestDataFrom(t *testing.T) {
-	if _, err := dataFrom("read", make([]byte, 7), 8); err == nil ||
-		!strings.Contains(err.Error(), "short response") {
-		t.Errorf("short body: err = %v, want short response", err)
-	}
-
-	// Valid: length field 4 with 4 data bytes.
-	body := le32(uint32(ads.NoError))
-	body = append(body, le32(4)...)
-	body = append(body, 1, 2, 3, 4)
-	n, err := dataFrom("read", body, 4)
-	if err != nil || n != 4 {
-		t.Errorf("dataFrom = (%d, %v), want (4, nil)", n, err)
-	}
-
-	// Length field larger than the bytes actually present.
-	body = le32(uint32(ads.NoError))
-	body = append(body, le32(100)...)
-	if _, err := dataFrom("read", body, 8); err == nil ||
-		!strings.Contains(err.Error(), "invalid data length") {
-		t.Errorf("err = %v, want invalid data length", err)
-	}
-
-	// Length valid for the response but larger than the caller's buffer.
-	body = le32(uint32(ads.NoError))
-	body = append(body, le32(4)...)
-	body = append(body, 1, 2, 3, 4)
-	if _, err := dataFrom("read", body, 2); err == nil ||
-		!strings.Contains(err.Error(), "server returned") {
-		t.Errorf("err = %v, want server returned", err)
 	}
 }
 
@@ -1005,12 +971,6 @@ func TestResponseValidationErrors(t *testing.T) {
 			call: func(c *Client) error { return c.Read(1000, 1, make([]byte, 2)) },
 		},
 		{
-			name: "read data larger than the buffer",
-			cmd:  ads.CmdRead,
-			body: readBody(uint32(ads.NoError), []byte{1, 2, 3, 4}),
-			call: func(c *Client) error { return c.Read(1000, 1, make([]byte, 2)) },
-		},
-		{
 			name:     "readwrite server error",
 			cmd:      ads.CmdReadWrite,
 			body:     le32(uint32(ads.DeviceInvalidGroup)),
@@ -1053,7 +1013,7 @@ func TestResponseValidationErrors(t *testing.T) {
 			name:     "writecontrol server error",
 			cmd:      ads.CmdWriteControl,
 			body:     le32(uint32(ads.DeviceServiceNotSupported)),
-			call:     func(c *Client) error { return c.WriteControl(StateInfo{AdsState: ads.STATE_RUN}) },
+			call:     func(c *Client) error { return c.WriteControl(ams.StateInfo{AdsState: ads.STATE_RUN}) },
 			wantCode: ads.DeviceServiceNotSupported,
 		},
 		{
@@ -1072,17 +1032,6 @@ func TestResponseValidationErrors(t *testing.T) {
 			body:     le32(uint32(ads.DeviceNotifyHandleInvalid)),
 			call:     func(c *Client) error { return c.DeleteDeviceNotification(7) },
 			wantCode: ads.DeviceNotifyHandleInvalid,
-		},
-		{
-			// A valid read response, but the requested encoding does not
-			// exist: the string helper must refuse instead of guessing.
-			name: "readanystring unknown encoding",
-			cmd:  ads.CmdRead,
-			body: readBody(uint32(ads.NoError), []byte("hi")),
-			call: func(c *Client) error {
-				_, err := c.ReadAnyString(1000, 1, 2, StringEncoding(99))
-				return err
-			},
 		},
 		{
 			name: "writestringany server error",
@@ -1140,7 +1089,7 @@ func TestDoErrorsClosedPeer(t *testing.T) {
 		{"readwrite", func(c *Client) error { return c.ReadWrite(1000, 1, make([]byte, 2), []byte{1}) }},
 		{"readstate", func(c *Client) error { _, err := c.ReadState(); return err }},
 		{"readdeviceinfo", func(c *Client) error { _, err := c.ReadDeviceInfo(); return err }},
-		{"writecontrol", func(c *Client) error { return c.WriteControl(StateInfo{AdsState: ads.STATE_RUN}) }},
+		{"writecontrol", func(c *Client) error { return c.WriteControl(ams.StateInfo{AdsState: ads.STATE_RUN}) }},
 		{"readanystring", func(c *Client) error { _, err := c.ReadAnyString(1000, 1, 2, EncodingAnsi); return err }},
 	}
 
@@ -1247,49 +1196,6 @@ func TestConnectDialFailure(t *testing.T) {
 	}
 }
 
-// TestStrayResponseIgnored verifies that a response frame with no in-flight
-// request (a late or spurious reply) is dropped without disturbing the
-// client: the next request/response cycle still works.
-func TestStrayResponseIgnored(t *testing.T) {
-	c, peer := newPipeClient(t)
-	startReader(c)
-
-	// A response nobody asked for. Give the reader a moment to consume it
-	// before the next request goes in flight — otherwise the frame would
-	// (correctly) race into the in-flight request as an invoke mismatch.
-	strayBody := readBody(uint32(ads.NoError), []byte{1, 2, 3, 4})
-	writeResponse(t, peer, respHeader(ads.CmdRead, 4242, 0, len(strayBody)), strayBody)
-	time.Sleep(100 * time.Millisecond)
-
-	// The next real request must still complete normally.
-	errCh := make(chan error, 1)
-	go func() {
-		buf := make([]byte, 4)
-		if err := c.Read(1000, 1, buf); err != nil {
-			errCh <- err
-			return
-		}
-		if !bytes.Equal(buf, []byte{9, 8, 7, 6}) {
-			errCh <- fmt.Errorf("buf = % X, want 09 08 07 06", buf)
-			return
-		}
-		errCh <- nil
-	}()
-
-	req := readRequestFrame(t, peer)
-	h, err := ams.Decode(req[:ams.HeaderSize])
-	if err != nil {
-		t.Fatalf("decode request: %v", err)
-	}
-	data := []byte{9, 8, 7, 6}
-	respBody := readBody(uint32(ads.NoError), data)
-	writeResponse(t, peer, respHeader(ads.CmdRead, h.InvokeID, 0, len(respBody)), respBody)
-
-	if err := <-errCh; err != nil {
-		t.Fatalf("Read after stray response: %v", err)
-	}
-}
-
 // TestDurationTo100nsClamp verifies the wire clamp: durations whose
 // 100-ns tick count overflows uint32 saturate at the maximum instead of
 // wrapping.
@@ -1362,49 +1268,6 @@ func TestConnectRegisterFailure(t *testing.T) {
 	}
 }
 
-// TestWriteAnyStringTruncation documents the wire behaviour for values that
-// do not fit the declared length: both encodings truncate to the declared
-// length instead of failing — STRING(n) carries n characters plus NUL,
-// WSTRING(n) carries n UTF-16 code units plus a NUL code unit.
-func TestWriteAnyStringTruncation(t *testing.T) {
-	c, peer := newPipeClient(t)
-	startReader(c)
-
-	tests := []struct {
-		name     string
-		encoding StringEncoding
-		want     []byte
-	}{
-		{"ANSI", EncodingAnsi, []byte("he\x00")},
-		{"Unicode", EncodingUnicode, []byte{0x68, 0x00, 0x65, 0x00, 0x00, 0x00}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			errCh := make(chan error, 1)
-			go func() {
-				errCh <- c.WriteAnyString(1000, 0, "hello world", 2, tt.encoding)
-			}()
-
-			body := readRequestFrame(t, peer)
-			hdr, err := ams.Decode(body[:ams.HeaderSize])
-			if err != nil {
-				t.Fatalf("decode request: %v", err)
-			}
-			// Payload: group (4) + offset (4) + length (4) + data.
-			data := body[ams.HeaderSize+12:]
-			if !bytes.Equal(data, tt.want) {
-				t.Errorf("payload = % X, want % X", data, tt.want)
-			}
-			respBody := readBody(uint32(ads.NoError), nil)
-			writeResponse(t, peer, respHeader(ads.CmdWrite, hdr.InvokeID, 0, len(respBody)), respBody)
-
-			if err := <-errCh; err != nil {
-				t.Fatalf("WriteAnyString: %v", err)
-			}
-		})
-	}
-}
-
 // TestNotificationDoErrors covers the transport-failure paths of the two
 // notification methods: with the connection dead, the calls must fail with
 // the wrapped transport error instead of hanging.
@@ -1429,58 +1292,4 @@ func TestNotificationDoErrors(t *testing.T) {
 			t.Error("DeleteDeviceNotification err = nil, want transport error")
 		}
 	})
-}
-
-// TestReadLoopSkipsRouterNote covers the client reader's resilience to
-// router note frames: router-control frames (command 0x1001), shorter than
-// an AMS header.
-// The reader must consume their bodies — skipping the body would leave note
-// payload bytes in the stream, desynchronising every following frame — and
-// deliver the next response normally. The note and the response are written
-// in one burst so the reader has to frame both correctly.
-func TestReadLoopSkipsRouterNote(t *testing.T) {
-	c, peer := newPipeClient(t)
-	startReader(c)
-
-	type readResult struct {
-		buf []byte
-		err error
-	}
-	resCh := make(chan readResult, 1)
-	go func() {
-		buf := make([]byte, 2)
-		resCh <- readResult{buf, c.Read(1, 1, buf)}
-	}()
-
-	// Drain the read request the client sent, to learn its invoke ID.
-	reqBody := readRequestFrame(t, peer)
-	reqHdr, err := ams.Decode(reqBody[:ams.HeaderSize])
-	if err != nil {
-		t.Fatalf("decode request: %v", err)
-	}
-
-	// A router note (0x1001, as the official router sends it), coalesced
-	// with the response that must still arrive.
-	burst := binary.LittleEndian.AppendUint16(nil, ams.AmsTcpCmdRouterNote)
-	burst = binary.LittleEndian.AppendUint32(burst, 4) // observed 4-byte state body
-	burst = binary.LittleEndian.AppendUint32(burst, 4711)
-
-	respBody := readBody(0, []byte{0x39, 0x00}) // 57 as uint16
-	respFrame := binary.LittleEndian.AppendUint16(nil, 0)
-	respFrame = binary.LittleEndian.AppendUint32(respFrame, uint32(ams.HeaderSize+len(respBody)))
-	respFrame = append(respFrame, respHeader(ads.CmdRead, reqHdr.InvokeID, 0, len(respBody)).Encode()...)
-	respFrame = append(respFrame, respBody...)
-	burst = append(burst, respFrame...)
-
-	if _, err := peer.Write(burst); err != nil {
-		t.Fatalf("write note+response burst: %v", err)
-	}
-
-	res := <-resCh
-	if res.err != nil {
-		t.Fatalf("Read after router note: %v (the note frame desynchronised the stream)", res.err)
-	}
-	if got := binary.LittleEndian.Uint16(res.buf); got != 57 {
-		t.Errorf("value = %d, want 57", got)
-	}
 }

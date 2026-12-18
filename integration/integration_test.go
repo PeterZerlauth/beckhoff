@@ -262,7 +262,7 @@ func TestRouterServerClient(t *testing.T) {
 	})
 
 	t.Run("WriteControlStateChange", func(t *testing.T) {
-		if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_STOP}); err != nil {
+		if err := c.WriteControl(ams.StateInfo{AdsState: ads.STATE_STOP}); err != nil {
 			t.Fatalf("WriteControl STOP: %v", err)
 		}
 		state, err := c.ReadState()
@@ -274,7 +274,7 @@ func TestRouterServerClient(t *testing.T) {
 		}
 
 		// Back to RUN, so later tests see the default state.
-		if err := c.WriteControl(client.StateInfo{AdsState: ads.STATE_RUN}); err != nil {
+		if err := c.WriteControl(ams.StateInfo{AdsState: ads.STATE_RUN}); err != nil {
 			t.Fatalf("WriteControl RUN: %v", err)
 		}
 	})

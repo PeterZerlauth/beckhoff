@@ -22,9 +22,9 @@ func TestRegisterStateNotification(t *testing.T) {
 		err    error
 	}
 	resCh := make(chan result, 1)
-	got := make(chan StateInfo, 4)
+	got := make(chan ams.StateInfo, 4)
 	go func() {
-		h, err := c.RegisterStateNotification(func(info StateInfo) { got <- info })
+		h, err := c.RegisterStateNotification(func(info ams.StateInfo) { got <- info })
 		resCh <- result{handle: h, err: err}
 	}()
 
@@ -121,7 +121,7 @@ func TestRegisterStateNotificationServerError(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.RegisterStateNotification(func(StateInfo) {})
+		_, err := c.RegisterStateNotification(func(ams.StateInfo) {})
 		errCh <- err
 	}()
 

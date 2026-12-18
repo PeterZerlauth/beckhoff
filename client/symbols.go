@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
-	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/symbol"
 )
 
@@ -75,7 +74,7 @@ func (c *Client) SymbolHandleByName(name string) (uint32, error) {
 	payload := make([]byte, 16+len(nameBytes))
 	binary.LittleEndian.PutUint32(payload[0:4], uint32(ads.IndexGroupSymbolHandleByName))
 	binary.LittleEndian.PutUint32(payload[4:8], 0)
-	binary.LittleEndian.PutUint32(payload[8:12], 4) // read length: the handle
+	binary.LittleEndian.PutUint32(payload[8:12], 4)
 	binary.LittleEndian.PutUint32(payload[12:16], uint32(len(nameBytes)))
 	copy(payload[16:], nameBytes)
 
@@ -83,18 +82,30 @@ func (c *Client) SymbolHandleByName(name string) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
+
 	if err := statusFrom(op, resp); err != nil {
 		return 0, err
 	}
-	// The handle is exactly 4 data bytes: a lying length field must not
-	// index past the body.
-	n, err := dataFrom(op, resp, 4)
-	if err != nil {
-		return 0, err
-	}
-	if n < 4 {
+
+	// Response body: error code (4 bytes) + data length (4 bytes) + data.
+	if len(resp) < 8 {
 		return 0, fmt.Errorf("ads %s: short response (%d bytes)", op, len(resp))
 	}
+
+	n := int(binary.LittleEndian.Uint32(resp[4:8]))
+
+	if n > len(resp)-8 {
+		return 0, fmt.Errorf("ads %s: invalid data length %d", op, n)
+	}
+
+	if n < 4 {
+		return 0, fmt.Errorf("ads %s: short response (%d data bytes)", op, n)
+	}
+
+	if n > 4 {
+		return 0, fmt.Errorf("ads %s: unexpected data length %d (expected 4)", op, n)
+	}
+
 	return binary.LittleEndian.Uint32(resp[8:12]), nil
 }
 
@@ -523,113 +534,71 @@ type UploadInfo struct {
 	Flags uint32
 }
 
-// uploadInfoRecordSizes maps the response lengths of the upload-info record
-// to their versions: official clients detect the version from the read
-// length.
 var uploadInfoRecordSizes = map[int]int{8: 1, 24: 2, 64: 3}
 
-// SymbolUploadInfo queries the server's symbol-table summary with
+// / SymbolUploadInfo queries the server's symbol-table summary with
 // ADSIGRP_SYM_UPLOADINFO2 (0xF00F), falling back to
-// ADSIGRP_SYM_UPLOADINFO (0xF00C) the way official clients do: the version-2
-// read fails with DeviceServiceNotSupported or DeviceSymbolNotFound on a
-// version-1 server. The record version comes from the response length
-// (8 = version 1, 24 = version 2, 64 = version 3).
+// ADSIGRP_SYM_UPLOADINFO (0xF00C) on older servers.
 func (c *Client) SymbolUploadInfo() (*UploadInfo, error) {
 	buf := make([]byte, 64)
-	n, err := c.readInto(uint32(ads.IndexGroupSymbolUploadInfo2), 0, buf)
+	recordSize := len(buf)
+
+	err := c.Read(uint32(ads.IndexGroupSymbolUploadInfo2), 0, buf)
 	if err != nil {
 		var se *StatusError
 		if !errors.As(err, &se) ||
-			(se.Code != ads.DeviceServiceNotSupported && se.Code != ads.DeviceSymbolNotFound) {
+			(se.Code != ads.DeviceServiceNotSupported &&
+				se.Code != ads.DeviceSymbolNotFound) {
 			return nil, err
 		}
+
 		// Version-1 server: the short record over the old index group.
 		buf = make([]byte, 8)
-		if n, err = c.readInto(uint32(ads.IndexGroupSymbolUploadInfo), 0, buf); err != nil {
+		recordSize = len(buf)
+
+		if err := c.Read(uint32(ads.IndexGroupSymbolUploadInfo), 0, buf); err != nil {
 			return nil, err
 		}
 	}
-	if _, ok := uploadInfoRecordSizes[n]; !ok {
-		return nil, fmt.Errorf("ads symboluploadinfo: unexpected record size %d", n)
+
+	if _, ok := uploadInfoRecordSizes[recordSize]; !ok {
+		return nil, fmt.Errorf(
+			"ads symboluploadinfo: unexpected record size %d",
+			recordSize,
+		)
 	}
 
 	info := &UploadInfo{
 		SymbolCount: binary.LittleEndian.Uint32(buf[0:4]),
 		SymbolSize:  binary.LittleEndian.Uint32(buf[4:8]),
 	}
-	if n >= 24 {
+
+	if recordSize >= 24 {
 		info.DataTypeCount = binary.LittleEndian.Uint32(buf[8:12])
 		info.DataTypesBlockSize = binary.LittleEndian.Uint32(buf[12:16])
 		info.MaxDynamicSymbols = binary.LittleEndian.Uint32(buf[16:20])
 		info.UsedDynamicSymbols = binary.LittleEndian.Uint32(buf[20:24])
 	}
-	if n >= 64 {
+
+	if recordSize >= 64 {
 		info.InvalidDynamicSymbols = binary.LittleEndian.Uint32(buf[24:28])
 		info.EncodingCodePage = binary.LittleEndian.Uint32(buf[28:32])
 		info.Flags = binary.LittleEndian.Uint32(buf[32:36])
 	}
+
 	return info, nil
 }
 
-// uploadChunkSize bounds a single ADSIGRP_SYM_UPLOAD read; a variable (not a
-// constant) so tests can exercise the chunked path.
-var uploadChunkSize = uint32(ams.MaxPacketSize)
+// dataTypeUploadChunkSize bounds a single ADSIGRP_SYM_DT_UPLOAD read.
+// Defaults to the official 65536-byte chunk size.
+var dataTypeUploadChunkSize = uint32(65536)
 
 // UploadSymbols downloads the server's whole symbol table with
 // ADSIGRP_SYM_UPLOAD (0xF00B) and parses it into symbol records. The blob is
 // read through the read command's offset/length interface, chunked at
 // uploadChunkSize. An empty table yields a nil slice and no error.
-func (c *Client) UploadSymbols() ([]SymbolInfo, error) {
-	const op = "symbolupload"
-
-	info, err := c.SymbolUploadInfo()
-	if err != nil {
-		return nil, err
-	}
-
-	blob := make([]byte, 0, info.SymbolSize)
-	for uint32(len(blob)) < info.SymbolSize {
-		want := info.SymbolSize - uint32(len(blob))
-		if want > uploadChunkSize {
-			want = uploadChunkSize
-		}
-		buf := make([]byte, want)
-		if err := c.Read(uint32(ads.IndexGroupSymbolUpload), uint32(len(blob)), buf); err != nil {
-			return nil, err
-		}
-		blob = append(blob, buf...)
-	}
-
-	symbols, err := symbol.ParseEntries(blob)
-	if err != nil {
-		return nil, fmt.Errorf("ads %s: %w", op, err)
-	}
-	c.mu.Lock()
-	c.cachedSymbols = symbols
-	c.mu.Unlock()
-	return symbols, nil
-}
-
-// Symbols returns the cached symbol table of the last successful
-// UploadSymbols call, nil until symbols are uploaded (the symbol-loader
-// pattern: upload once, read the list without another round trip).
-func (c *Client) Symbols() []SymbolInfo {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.cachedSymbols
-}
-
-// dataTypeUploadChunkSize bounds a single ADSIGRP_SYM_DT_UPLOAD read in the
-// chunked path (the official 65536-byte chunk); a variable so tests can
-// exercise the chunked path.
-var dataTypeUploadChunkSize = uint32(65536)
-
 // UploadDataTypes downloads the server's data type table with
-// ADSIGRP_SYM_DT_UPLOAD (0xF00E) and parses it into data type entries. The
-// blob size comes from the upload-info record: a block smaller than 65536
-// bytes travels in one read; a larger one is walked chunk by chunk, resuming
-// at the 0x80000000 entry offset the way official clients do. An empty table
-// yields a nil slice and no error. The result is cached for DataTypes().
+// ADSIGRP_SYM_DT_UPLOAD (0xF00E) and parses it into data type entries.
 func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 	const op = "uploadDataTypes"
 
@@ -637,6 +606,7 @@ func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if info.DataTypeCount == 0 || info.DataTypesBlockSize == 0 {
 		c.mu.Lock()
 		c.cachedDataTypes = nil
@@ -646,28 +616,38 @@ func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 	}
 
 	var entries []*symbol.DataTypeEntry
+
 	if info.DataTypesBlockSize < 65536 {
 		buf := make([]byte, info.DataTypesBlockSize)
-		if _, err := c.readInto(uint32(ads.IndexGroupSymbolDataTypeUpload), 0, buf); err != nil {
+
+		if err := c.Read(uint32(ads.IndexGroupSymbolDataTypeUpload), 0, buf); err != nil {
 			return nil, err
 		}
+
 		entries = symbol.ParseDataTypeEntries(buf)
 	} else {
 		// Chunked walk: each read resumes after the entries delivered so
 		// far, so an entry split across reads never goes missing.
 		for count := uint32(0); count < info.DataTypeCount; {
 			buf := make([]byte, dataTypeUploadChunkSize)
-			n, err := c.readInto(uint32(ads.IndexGroupSymbolDataTypeUpload), 0x80000000|count, buf)
-			if err != nil {
+
+			if err := c.Read(
+				uint32(ads.IndexGroupSymbolDataTypeUpload),
+				0x80000000|count,
+				buf,
+			); err != nil {
 				return nil, err
 			}
-			parsed, _ := symbol.ParseDataTypeEntriesPrefix(buf[:n])
+
+			parsed, _ := symbol.ParseDataTypeEntriesPrefix(buf)
+
 			if len(parsed) == 0 {
-				// The server delivered no complete entry: the walk
-				// cannot advance, stop rather than spin.
-				return nil, fmt.Errorf("ads %s: data type upload stalled after %d of %d types",
-					op, count, info.DataTypeCount)
+				return nil, fmt.Errorf(
+					"ads %s: data type upload stalled after %d of %d types",
+					op, count, info.DataTypeCount,
+				)
 			}
+
 			entries = append(entries, parsed...)
 			count += uint32(len(parsed))
 		}
@@ -677,6 +657,7 @@ func (c *Client) UploadDataTypes() ([]*symbol.DataTypeEntry, error) {
 	c.cachedDataTypes = entries
 	c.typeRegistry = symbol.NewTypeRegistry(entries)
 	c.mu.Unlock()
+
 	return entries, nil
 }
 
@@ -881,6 +862,59 @@ func (c *Client) RegisterSymbolVersionChanged(handler NotificationHandler) (uint
 		ads.AdsTransServerOnCha, 0, 0, handler)
 }
 
+// dataTypeUploadChunkSize bounds a single ADSIGRP_SYM_DT_UPLOAD read.
+// Defaults to the official 65536-byte chunk size.
+var uploadChunkSize = uint32(65536)
+
+// UploadSymbols downloads the server's whole symbol table with
+// ADSIGRP_SYM_UPLOAD (0xF00B) and parses it into symbol records. The blob is
+// read through the read command's offset/length interface, chunked at
+// uploadChunkSize. An empty table yields a nil slice and no error.
+func (c *Client) UploadSymbols() ([]SymbolInfo, error) {
+	const op = "symbolupload"
+
+	info, err := c.SymbolUploadInfo()
+	if err != nil {
+		return nil, err
+	}
+
+	blob := make([]byte, 0, info.SymbolSize)
+	for uint32(len(blob)) < info.SymbolSize {
+		want := info.SymbolSize - uint32(len(blob))
+		if want > uploadChunkSize {
+			want = uploadChunkSize
+		}
+		buf := make([]byte, want)
+		if err := c.Read(uint32(ads.IndexGroupSymbolUpload), uint32(len(blob)), buf); err != nil {
+			return nil, err
+		}
+		blob = append(blob, buf...)
+	}
+
+	symbols, err := symbol.ParseEntries(blob)
+	if err != nil {
+		return nil, fmt.Errorf("ads %s: %w", op, err)
+	}
+	c.mu.Lock()
+	c.cachedSymbols = symbols
+	c.mu.Unlock()
+	return symbols, nil
+}
+
+// Symbols returns the cached symbol table, uploading it if necessary.
+func (c *Client) Symbols() []SymbolInfo {
+	if c.cachedSymbols != nil {
+		return c.cachedSymbols
+	}
+
+	symbols, err := c.UploadSymbols()
+	if err != nil {
+		return nil
+	}
+
+	return symbols
+}
+
 // SubscribeAll registers a device notification for every symbol of the
 // server's table, all dispatching to the same handler. It returns the
 // notification handles; pass them to UnsubscribeAll to tear the whole set
@@ -888,6 +922,7 @@ func (c *Client) RegisterSymbolVersionChanged(handler NotificationHandler) (uint
 // length 1. If any registration fails, everything registered so far is
 // rolled back.
 func (c *Client) SubscribeAll(mode ads.AdsTransMode, maxDelay, cycleTime time.Duration, handler NotificationHandler) ([]uint32, error) {
+
 	symbols, err := c.UploadSymbols()
 	if err != nil {
 		return nil, err

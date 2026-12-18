@@ -49,8 +49,6 @@ func (c *Connection) SetNoteHandler(fn func(payload []byte)) {
 	c.noteHandler = fn
 }
 
-const defaultRouterAddress = "127.0.0.1:48898"
-
 // SetRouterAddress overrides the AMS router endpoint (host:port) this
 // connection dials in Start. Must be called before Start.
 func (c *Connection) SetRouterAddress(addr string) {
@@ -70,7 +68,7 @@ func NewConnection(port uint16, h Handler, log *slog.Logger) *Connection {
 func (c *Connection) Start() error {
 	routerAddr := c.routerAddr
 	if routerAddr == "" {
-		routerAddr = defaultRouterAddress
+		routerAddr = DefaultRouterAddress
 	}
 
 	conn, err := net.Dial("tcp", routerAddr)

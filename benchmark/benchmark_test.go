@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/ams"
 	"github.com/PeterZerlauth/beckhoff/client"
 	"github.com/PeterZerlauth/beckhoff/logger"
 	"github.com/PeterZerlauth/beckhoff/router"
@@ -211,7 +212,7 @@ func BenchmarkEndToEndReadState(b *testing.B) {
 // notification is registered, so this measures the command round trip only.
 func BenchmarkEndToEndWriteControl(b *testing.B) {
 	c := startStack(b)
-	state := client.StateInfo{AdsState: ads.STATE_RUN, DeviceState: 0}
+	state := ams.StateInfo{AdsState: ads.STATE_RUN, DeviceState: 0}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if err := c.WriteControl(state); err != nil {

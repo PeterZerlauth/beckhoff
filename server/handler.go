@@ -1,0 +1,415 @@
+package server
+
+import (
+	"encoding/binary"
+	"time"
+
+	"github.com/PeterZerlauth/beckhoff/ads"
+	"github.com/PeterZerlauth/beckhoff/allocator"
+	"github.com/PeterZerlauth/beckhoff/ams"
+)
+
+/* ===================== handler ===================== */
+func (s *Server) HandlePacket(amsPackage []byte) ([]byte, error) {
+
+	if len(amsPackage) < ams.HeaderSize {
+		s.log.Error("AMS package too small", "len", len(amsPackage))
+		return nil, nil
+	}
+
+	// Decode into a stack header: it never escapes to the heap.
+	var header ams.Header
+	if err := ams.DecodeInto(amsPackage, &header); err != nil {
+		s.log.Error("Ams Packet decoding failed", "error", err)
+		return nil, err
+	}
+
+	req := amsPackage[ams.HeaderSize:]
+
+	switch header.CommandID {
+
+	case ads.CmdReadDeviceInfo:
+		return s.buildReadDeviceInfo(&header, s.name, 1, 2, 3), nil
+
+	case ads.CmdReadState:
+		return s.buildReadState(&header), nil
+
+	case ads.CmdRead:
+		return s.handleRead(&header, req), nil
+
+	case ads.CmdWrite:
+		return s.handleWrite(&header, req), nil
+
+	case ads.CmdReadWrite:
+		return s.handleReadWrite(&header, req), nil
+
+	case ads.CmdWriteControl:
+		return s.handleWriteControl(&header, req), nil
+
+	case ads.CmdAddNotification:
+		return s.handleAddDeviceNotification(&header, req), nil
+
+	case ads.CmdDeleteNotification:
+		return s.handleDeleteDeviceNotification(&header, req), nil
+	}
+
+	s.log.Warn("unknown command", "cmd", header.CommandID)
+	return nil, nil
+}
+
+/* ===================== COMMAND HANDLERS ===================== */
+
+func (s *Server) handleRead(header *ams.Header, req []byte) []byte {
+	if len(req) < 12 {
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
+	}
+
+	indexGroup := binary.LittleEndian.Uint32(req[0:4])
+	indexOffset := binary.LittleEndian.Uint32(req[4:8])
+	length := binary.LittleEndian.Uint32(req[8:12])
+
+	// A read larger than a packet can never be answered; reject instead of
+	// allocating.
+	if length > ams.MaxPacketSize {
+		return buildReadResponse(header, ads.DeviceInvalidSize, nil)
+	}
+
+	// The response buffer doubles as the OnRead target: one pooled
+	// allocation.
+	out := respBuffer(8 + int(length))
+	p := beginFrame(out, header, ads.CmdRead, 8+int(length))
+	data := p[8:]
+
+	s.mu.RLock()
+	var err ads.ErrorCode
+	if s.OnRead != nil {
+		err = s.OnRead(indexGroup, indexOffset, data)
+	} else {
+		err = ads.DeviceInvalidOffset
+		s.log.Error("OnRead not implemented")
+	}
+	s.mu.RUnlock()
+
+	binary.LittleEndian.PutUint32(p[0:4], uint32(err))
+	binary.LittleEndian.PutUint32(p[4:8], uint32(length))
+
+	return out
+}
+
+func (s *Server) handleWrite(header *ams.Header, req []byte) []byte {
+	if len(req) < 12 {
+		return buildWriteResponse(header, ads.DeviceInvalidSize)
+	}
+
+	indexGroup := binary.LittleEndian.Uint32(req[0:4])
+	indexOffset := binary.LittleEndian.Uint32(req[4:8])
+	length := binary.LittleEndian.Uint32(req[8:12])
+
+	if uint64(length) > uint64(len(req)-12) {
+		return buildWriteResponse(header, ads.DeviceInvalidSize)
+	}
+
+	data := req[12 : 12+length]
+
+	s.mu.Lock()
+	var err ads.ErrorCode
+	if s.OnWrite != nil {
+		err = s.OnWrite(indexGroup, indexOffset, data)
+	} else {
+		err = ads.DeviceInvalidOffset
+		s.log.Error("OnWrite not implemented")
+	}
+	s.mu.Unlock()
+
+	// Fire on-change device notifications monitoring the written address.
+	if err == ads.NoError {
+		s.checkNotifications(indexGroup, indexOffset)
+	}
+
+	return buildWriteResponse(header, err)
+}
+
+func (s *Server) handleReadWrite(header *ams.Header, req []byte) []byte {
+	if len(req) < 16 {
+		return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil)
+	}
+
+	indexGroup := binary.LittleEndian.Uint32(req[0:4])
+	indexOffset := binary.LittleEndian.Uint32(req[4:8])
+	readLen := binary.LittleEndian.Uint32(req[8:12])
+	writeLen := binary.LittleEndian.Uint32(req[12:16])
+
+	// readLen bounds the response allocation, writeLen the request slice.
+	if readLen > ams.MaxPacketSize || uint64(writeLen) > uint64(len(req)-16) {
+		return buildReadWriteResponse(header, ads.DeviceInvalidSize, nil)
+	}
+
+	writeData := req[16 : 16+writeLen]
+
+	// The response buffer doubles as the read target: one pooled
+	// allocation.
+	out := respBuffer(8 + int(readLen))
+	p := beginFrame(out, header, ads.CmdReadWrite, 8+int(readLen))
+	readData := p[8:]
+
+	s.mu.Lock()
+	var err ads.ErrorCode
+	if s.OnReadWrite != nil {
+		err = s.OnReadWrite(indexGroup, indexOffset, readData, writeData)
+	} else {
+		err = ads.DeviceInvalidOffset
+		s.log.Error("OnReadWrite not implemented")
+	}
+	s.mu.Unlock()
+
+	// Fire on-change device notifications monitoring the written address.
+	if err == ads.NoError {
+		s.checkNotifications(indexGroup, indexOffset)
+	}
+
+	binary.LittleEndian.PutUint32(p[0:4], uint32(err))
+	binary.LittleEndian.PutUint32(p[4:8], uint32(readLen))
+
+	return out
+}
+
+func (s *Server) handleWriteControl(header *ams.Header, req []byte) []byte {
+	if len(req) < 2 {
+		return buildWriteControlResponse(header, ads.DeviceInvalidSize)
+	}
+
+	// Official request layout: [adsState u16][deviceState u16][length u32];
+	// the device word is optional (older clients send the state alone).
+	state := ads.ADSState(binary.LittleEndian.Uint16(req[0:2]))
+	var deviceState uint16
+	hasDevice := len(req) >= 4
+	if hasDevice {
+		deviceState = binary.LittleEndian.Uint16(req[2:4])
+	}
+
+	s.mu.Lock()
+	var err ads.ErrorCode
+	if state < ads.STATE_MAXSTATES {
+		s.state = state
+		if hasDevice {
+			s.deviceState = deviceState
+		}
+		err = ads.NoError
+	} else {
+		err = ads.DeviceInvalidSize
+	}
+	s.mu.Unlock()
+
+	if err == ads.NoError {
+		// State-change notifications watch IndexGroupDeviceData.
+		s.checkNotifications(uint32(ads.IndexGroupDeviceData), 0)
+	}
+
+	return buildWriteControlResponse(header, err)
+}
+
+/* ===================== DEVICE NOTIFICATIONS ===================== */
+
+// handleAddDeviceNotification implements ADS Add Device Notification
+// (command 0x0006; request layout in specifications/router_specs.md §3.4). SERVERONCHA fires
+// when the monitored data changes (checked after every successful write to
+// it); SERVERCYCLE fires every cycle time.
+func (s *Server) handleAddDeviceNotification(header *ams.Header, req []byte) []byte {
+	if len(req) < 24 {
+		return buildAddNotificationResponse(header, ads.DeviceInvalidSize, 0)
+	}
+
+	group := binary.LittleEndian.Uint32(req[0:4])
+	offset := binary.LittleEndian.Uint32(req[4:8])
+	length := binary.LittleEndian.Uint32(req[8:12])
+	transMode := ads.AdsTransMode(binary.LittleEndian.Uint32(req[12:16]))
+	// Max delay and cycle time are 100ns ticks on the wire; the official
+	// client sends value * 10000. Convert to milliseconds.
+	cycleMS := binary.LittleEndian.Uint32(req[20:24]) / 10000
+
+	n, code := s.registerNotification(header, nil, group, offset, length, transMode, cycleMS)
+	if code != ads.NoError {
+		return buildAddNotificationResponse(header, code, 0)
+	}
+	return buildAddNotificationResponse(header, ads.NoError, n.handle)
+}
+
+// registerNotification validates and registers a device notification,
+// establishes the on-change baseline (or starts the cycle push), and returns
+// the notification plus the result code for the response. sym, when non-nil,
+// attaches a symbol-handle registration (ADSIGRP_SYM_VALBYHND).
+func (s *Server) registerNotification(header *ams.Header, sym *Symbol, group, offset, length uint32, transMode ads.AdsTransMode, cycleMS uint32) (*deviceNotification, ads.ErrorCode) {
+	if length == 0 {
+		return nil, ads.DeviceInvalidSize
+	}
+	if length > ams.MaxPacketSize {
+		// Official code for an oversized notification.
+		return nil, ads.DeviceInvalidWatchsize
+	}
+	if group == uint32(ads.IndexGroupDeviceData) && length != 4 {
+		// The device state data is exactly 4 bytes.
+		return nil, ads.DeviceInvalidSize
+	}
+
+	switch transMode {
+	case ads.AdsTransNoTrans, ads.AdsTransServerCycle, ads.AdsTransServerOnCha:
+	default:
+		// Client-driven modes are not supported by this server.
+		return nil, ads.DeviceTransModeNotSupported
+	}
+	if transMode == ads.AdsTransServerCycle && cycleMS == 0 {
+		return nil, ads.DeviceInvalidSize
+	}
+
+	n := &deviceNotification{
+		sym:         sym,
+		group:       group,
+		offset:      offset,
+		length:      length,
+		transMode:   transMode,
+		cycleTime:   time.Duration(cycleMS) * time.Millisecond,
+		targetNetId: header.SourceNetId,
+		targetPort:  header.SourcePort,
+	}
+
+	s.notifMu.Lock()
+	s.nextHandle++
+	n.handle = s.nextHandle
+	s.notifs[n.handle] = n
+	s.notifCount.Add(1)
+	s.notifMu.Unlock()
+
+	// On-change: snapshot the current value as the baseline and send nothing;
+	// the first push happens on the first real change.
+	if transMode == ads.AdsTransServerOnCha {
+		if buf, code := s.readSample(n); code == ads.NoError {
+			s.notifMu.Lock()
+			n.baseline = buf
+			n.hasBaseline = true
+			s.notifMu.Unlock()
+		}
+	}
+
+	// Cycle mode: push a sample every cycle time.
+	if transMode == ads.AdsTransServerCycle {
+		s.startCyclePush(n)
+	}
+
+	s.log.Info("Device notification registered",
+		"handle", n.handle,
+		"ig", group,
+		"io", offset,
+		"len", length,
+		"mode", uint32(transMode),
+	)
+
+	return n, ads.NoError
+}
+
+// readSample reads n.length bytes of the monitored data. Device state
+// registrations (IndexGroupDeviceData) read the server's own state fields;
+// everything else goes through the symRead hook (if set), then
+// symNotifRead for symbol-handle registrations, then OnRead — all under
+// s.mu.RLock.
+//
+// The sample comes from the allocator pool: on success the caller owns it
+// (retain it or Free it); on error it is recycled here and nil returned.
+func (s *Server) readSample(n *deviceNotification) ([]byte, ads.ErrorCode) {
+	buf := allocator.Default.Allocate(int(n.length))
+
+	s.mu.RLock()
+	if n.group == uint32(ads.IndexGroupDeviceData) {
+		// The state data is exactly 4 bytes (registration enforces this):
+		// [adsState u16][deviceState u16].
+		binary.LittleEndian.PutUint16(buf[0:2], uint16(s.state))
+		binary.LittleEndian.PutUint16(buf[2:4], s.deviceState)
+		s.mu.RUnlock()
+		return buf, ads.NoError
+	}
+
+	var err ads.ErrorCode
+	handled := false
+	if s.symRead != nil {
+		if code, ok := s.symRead(n.group, n.offset, buf); ok {
+			err, handled = code, true
+		}
+	}
+	// Symbol-handle registrations read through the symbol callback; a
+	// declining hook falls through to OnRead.
+	if !handled && n.sym != nil && s.symNotifRead != nil {
+		if code, ok := s.symNotifRead(*n.sym, buf); ok {
+			err, handled = code, true
+		}
+	}
+	if !handled {
+		if onRead := s.OnRead; onRead != nil {
+			err = onRead(n.group, n.offset, buf)
+		} else {
+			err = ads.DeviceInvalidOffset
+		}
+	}
+	s.mu.RUnlock()
+
+	if err != ads.NoError {
+		allocator.Default.Free(buf)
+		return nil, err
+	}
+	return buf, ads.NoError
+}
+
+// pushNotification sends one sample to the registering client as an official
+// ADS Device Notification (command 0x0008; wire layout in
+// specifications/router_specs.md §3.5). A failed push removes the
+// notification so it cannot leak.
+func (s *Server) pushNotification(n *deviceNotification, data []byte) {
+	s.notifMu.Lock()
+	_, stillRegistered := s.notifs[n.handle]
+	s.notifMu.Unlock()
+	if !stillRegistered {
+		return
+	}
+
+	// Snapshot the connection under s.mu: Stop may nil it concurrently.
+	s.mu.RLock()
+	conn := s.conn
+	s.mu.RUnlock()
+	if conn == nil {
+		return
+	}
+
+	// One pooled buffer carries the whole frame. Notifications travel as
+	// requests (state flags 0x0004): the official client dispatches command 8
+	// only from its request path and drops response-flagged frames.
+	streamLen := ads.NotificationStreamSize(len(data))
+	out := allocator.Default.Allocate(ams.TcpHeaderSize + ams.HeaderSize + streamLen)
+
+	binary.LittleEndian.PutUint16(out[0:2], ams.AmsTcpCmdPacket)
+	binary.LittleEndian.PutUint32(out[2:6], uint32(ams.HeaderSize+streamLen))
+	var h ams.Header
+	h.TargetNetId = n.targetNetId
+	h.TargetPort = n.targetPort
+	h.SourceNetId = conn.NetId()
+	h.SourcePort = conn.Port()
+	h.CommandID = ads.CmdNotification
+	h.StateFlags = ams.AmsStateRequest
+	h.DataLength = uint32(streamLen)
+	h.EncodeTo(out[ams.TcpHeaderSize:])
+
+	ads.BuildNotificationStreamInto(out[ams.TcpHeaderSize+ams.HeaderSize:],
+		filetimeNow(), ads.NotificationSample{Handle: n.handle, Data: data})
+
+	err := conn.Push(out)
+	allocator.Default.Free(out)
+	if err != nil {
+		s.log.Warn("Device notification push failed, deleting notification",
+			"handle", n.handle,
+			"error", err,
+		)
+		s.notifMu.Lock()
+		if cur, ok := s.notifs[n.handle]; ok && cur == n {
+			delete(s.notifs, n.handle)
+			s.teardownLocked(n)
+		}
+		s.notifMu.Unlock()
+	}
+}
